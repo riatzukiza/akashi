@@ -1,7 +1,7 @@
 # Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
-Docker containers and images) and what you know about it (notes, tags and your own
+Docker containers and images), what your projects depend on, and what you know about it (notes, tags and your own
 connections). Everything is stored as events, so you can scrub back to any earlier
 state.
 
@@ -83,12 +83,24 @@ by missing folder and by Compose project, so one root cause shows up as one grou
   force-killed is not flagged.
 - Problems are worked out from the log and never stored, so they show in the past too.
 
+## Dependencies
+
+"Only dependencies" above the list of kinds hides everything else. Arrows point at what
+is needed.
+
+- **Projects** are folders with a `package.json`, `shadow-cljs.edn` or `deps.edn`.
+- **Packages** come from npm and Maven, including the ones your packages need. Versions
+  and links are read from `package-lock.json` and from what shadow-cljs saved in
+  `.shadow-cljs/classpath.edn`. No package manager is run and nothing is downloaded.
+- **Namespaces** are Clojure and ClojureScript files, linked to the namespaces and
+  packages they require. Clojure's and ClojureScript's own are left out.
+
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, and your notes, tags and commit messages, in plain text and readable only by
-your user. Command lines, environments, file contents and container logs are shown
-in the inspector but never written.
+names, package and namespace names, and your notes, tags and commit messages, in plain
+text and readable only by your user. Command lines, environments, other file contents
+and container logs are shown in the inspector but never written.
 
 ## Limits
 
@@ -97,6 +109,9 @@ in the inspector but never written.
   the last known state of every resource, are always kept.
 - Files ignored by git are left out, unless the folder you add is itself ignored.
 - 5,000 entries per folder, 30 recent commits per repository.
+- 300 packages per project from each of npm and Maven, closest to the project first.
+- Without a lock file, or with only a `deps.edn`, just the packages a project names
+  itself are shown. Source files are linked for Clojure only.
 - Only your own processes, and only once they are 30 seconds old.
 - Processes are not available on Windows.
 - Missing folders are only checked when Docker runs on this machine, and not for

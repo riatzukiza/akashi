@@ -4,6 +4,7 @@
   (:require ["graphology" :refer [MultiDirectedGraph]]
             ["graphology-layout-forceatlas2" :as fa2]
             ["sigma" :default Sigma]
+            ["sigma/rendering" :refer [extremityArrow]]
             [re-frame.core :as rf]
             [reagent.core :as r]))
 
@@ -17,6 +18,9 @@
    :container {:color "#5aa2e0" :size 9   :label "Containers"}
    :image     {:color "#476f99" :size 6   :label "Images"}
    :missing   {:color "#d46ab8" :size 10  :label "Missing folders"}
+   :project   {:color "#a88bea" :size 11  :label "Projects"}
+   :package   {:color "#8672b8" :size 5   :label "Packages"}
+   :namespace {:color "#58b9b3" :size 6   :label "Namespaces"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def ^:private faded "#2a313b")
@@ -45,7 +49,12 @@
                                          :then "visible"
                                          :else #js {:attribute "labels" :defaultValue "auto"}}}
        :edges #js {:size  #js {:attribute "size" :defaultValue 1}
-                   :color #js {:attribute "color" :defaultValue edge-color}}})
+                   :color #js {:attribute "color" :defaultValue edge-color}
+                   :head  #js {:attribute "head" :defaultValue "none"}}})
+
+(def ^:private directed
+  "Relations drawn with an arrow, because which way they point is the point."
+  #{"depends on" "develops with" "requires"})
 
 (defn- emphasis
   "Which nodes stay lit: `matches` (a set of ids), else the selection and its neighbours."
@@ -79,13 +88,14 @@
          :labels (cond (or (= id selected)
                              (and on? (or failing? (= :missing kind)))) "visible" on? "auto" :else "hidden")}))
 
-(defn- edge-attrs [{:keys [from to origin]} selected lit]
+(defn- edge-attrs [{:keys [from to rel origin]} selected lit]
   (let [user? (= :user origin)
         on?   (or (nil? lit)
                   (if selected
                     (or (= from selected) (= to selected))
                     (and (lit from) (lit to))))]
     #js {:size  (if user? 2.5 1)
+         :head  (if (directed rel) "arrow" "none")
          :color (cond (not on?) "#1d232b" user? user-edge-color
                       (and lit on?) "#7b8796" :else edge-color)}))
 
@@ -190,6 +200,9 @@
                                                   :labelDensity               0.6
                                                   :minCameraRatio             0.02
                                                   :maxCameraRatio             4}
+                                   :primitives #js {:edges #js {:extremities
+                                                                    #js [(extremityArrow
+                                                                          #js {:lengthRatio 6 :widthRatio 5})]}}
                                    :styles   styles})]
             (swap! state assoc :sigma sigma)
             (some->> (:camera @state) (.setState (.getCamera sigma)))

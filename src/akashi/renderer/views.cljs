@@ -16,13 +16,21 @@
 ;; --- left: what is in the graph ----------------------------------------------
 
 (def ^:private kind-order
-  [:directory :file :process :repo :branch :commit :container :image :missing :note])
+  [:directory :file :process :repo :branch :commit :container :image :missing
+   :project :package :namespace :note])
+
+(def ^:private dependency-kinds #{:project :package :namespace})
 
 (defn- kinds []
   (let [counts (<sub [:kind-counts])
         hidden (<sub [:hidden-kinds])]
     [:section
      [:h2 "Show"]
+     (let [others (remove dependency-kinds kind-order)
+           only?  (= hidden (set others))]
+       [:button {:aria-pressed only?
+                 :on-click     #(rf/dispatch [:filter/hide (when-not only? others)])}
+        (if only? "Show everything" "Only dependencies")])
      [:ul.kinds
       (for [k kind-order]
         ^{:key k}

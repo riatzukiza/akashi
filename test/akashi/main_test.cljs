@@ -6,6 +6,7 @@
             ["path" :as path]
             [akashi.command :as command]
             [akashi.main.commands :as commands]
+            [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
@@ -358,3 +359,75 @@
                      (shows (conj base "a/x.log" "a/later.log"))))
             (.catch #(is (nil? %)))
             (.finally (fn [] (files/stop!) (rm dir) (done))))))))
+
+(deftest namespaces-are-read-for-both-platforms
+  (is (= {:name "a.b" :requires #{'x.y 'z.core 'only.clj 'only.cljs "react-dom/client"}}
+         (deps/parse-ns
+          "(ns ^:dev a.b \"doc\"
+             (:require [x.y :as y] z.core [alias.only :as-alias o] [\"react-dom/client\" :as c]
+                       #?(:clj [only.clj] :cljs [only.cljs]))
+             (:require-macros [a.b]))
+           (def broken #(")))
+  (is (nil? (deps/parse-ns "{:not :code}"))))
+
+(deftest npm-packages-resolve-like-node
+  (let [lock #js {:packages
+                  (clj->js {"" {}
+                            "node_modules/a" {:version "1.0.0" :dependencies {"b" "^1" "gone" "1"}}
+                            "node_modules/a/node_modules/b" {:version "1.5.0" :dependencies {"c" "1"}}
+                            "node_modules/b" {:version "2.0.0"}
+                            "node_modules/c" {:version "3.0.0" :dependencies {"b" "^2" "a" "1"}}
+                            "node_modules/@s/mac" {:version "1.0.0" :optional true}})}
+        {:keys [direct packages] :as found}
+        (deps/npm #js {:dependencies #js {:a "^1"} :devDependencies #js {:b "^2" :new "^9"}}
+                  lock (constantly false))
+        id #(str "package:npm:" %)]
+    (is (= {(id "a@1.0.0") "depends on" (id "b@2.0.0") "develops with" (id "new@^9") "develops with"}
+           direct))
+    (is (= #{(id "b@1.5.0")} (:needs (packages (id "a@1.0.0")))) "its own copy wins")
+    (is (= #{(id "b@2.0.0") (id "a@1.0.0")} (:needs (packages (id "c@3.0.0")))))
+    (is (not (contains? packages (id "@s/mac@1.0.0"))) "for another platform")
+    (is (= 5 (count (deps/nearest 100 found))) "cycles end")
+    (is (= (set (keys direct)) (deps/nearest 3 found)) "closest first")))
+
+(deftest maven-packages-use-the-resolved-version
+  (let [{:keys [direct packages]}
+        (deps/maven {"re-frame/re-frame" "1.0" "new/new" "2"}
+                    '{:dependencies  [[thheller/shadow-cljs "3" :classifier "aot"] [re-frame/re-frame "1.0"]]
+                      :deps-resolved {[thheller/shadow-cljs "3" :classifier "aot"] #{[nrepl "0.9"]}
+                                      [re-frame "1.0"] nil
+                                      [nrepl "1.3"] nil}})
+        id #(str "package:maven:" %)]
+    (is (= {(id "thheller/shadow-cljs@3") "develops with"
+            (id "re-frame/re-frame@1.0") "depends on"
+            (id "new/new@2") "depends on"}
+           direct))
+    (is (= #{(id "nrepl/nrepl@1.3")} (:needs (packages (id "thheller/shadow-cljs@3")))))))
+
+(deftest dependencies-of-a-workspace
+  (let [dir    (tmp) root (with-store dir)
+        write! (fn [p text]
+                 (let [p (path/join root p)]
+                   (fs/mkdirSync (path/dirname p) #js {:recursive true})
+                   (fs/writeFileSync p text)
+                   p))
+        ps     [(write! "package.json" "{\"name\":\"demo\",\"dependencies\":{\"react-dom\":\"^19\"}}")
+                (write! "src/a.cljs" "(ns a (:require [b] [\"react-dom/client\" :as c] [\"fs\" :as fs]))")
+                (write! "src/b.cljc" "(ns b)")]
+        poll!  (fn [ps] (store/reconcile! :files (map file-snapshot ps)) (deps/poll!))
+        a      (str "namespace:" (path/join root "src/a.cljs"))
+        b      (str "namespace:" (path/join root "src/b.cljc"))
+        needs  #(into #{} (keep (fn [[rel to]] (when (= "requires" rel) to))) (:edges (store/resource a)))]
+    (poll! ps)
+    (is (= "demo" (:resource/label (store/resource (str "project:" root)))))
+    (is (= #{b "package:npm:react-dom@^19"} (needs)))
+    (is (nil? (poll! ps)) "nothing changed, nothing recorded")
+    (testing "a half-written file keeps what was known"
+      (write! "src/a.cljs" "(ns a (:require [b")
+      (is (nil? (deps/poll!))))
+    (write! "src/a.cljs" "(ns a (:require [b]))")
+    (deps/poll!)
+    (is (= #{b} (needs)))
+    (poll! [])
+    (is (empty? (store/resources-from :deps)))
+    (rm dir)))

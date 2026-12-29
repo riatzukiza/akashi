@@ -4,6 +4,7 @@
             ["process" :as process]
             ["url" :as url]
             [akashi.main.commands :as commands]
+            [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
@@ -44,7 +45,8 @@
   (files/sync-roots! (.getPath app "userData")
                      (fn [root state]
                        (set-status! [:root root] {:state state})
-                       (poke! :git))))
+                       (poke! :git)
+                       (poke! :deps))))
 
 (def ^:private ui
   {:confirm
@@ -125,6 +127,7 @@
            :git       (util/poller 5000
                                    #(.then (git/poll!)
                                            (fn [] (set-status! :git {:state :ok}))))
+           :deps      (util/poller 5000 deps/poll!)
            :docker    (util/poller 5000
                                    #(docker/poll!
                                      (fn [state detail]

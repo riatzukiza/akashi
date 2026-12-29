@@ -140,6 +140,8 @@
  (fn [db [_ kind]]
    (update db :hidden-kinds #(if (% kind) (disj % kind) (conj % kind)))))
 
+(rf/reg-event-db :filter/hide (fn [db [_ kinds]] (assoc db :hidden-kinds (set kinds))))
+
 (rf/reg-event-db :filter/search (fn [db [_ text]] (assoc db :search text)))
 
 (rf/reg-event-db
