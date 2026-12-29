@@ -286,6 +286,8 @@
           (.then (fn [snapshots]
                    (is (= {:repo 1} (kinds snapshots)) "no commits yet")
                    (fs/writeFileSync (path/join repo "a b") "1")
+                   (fs/mkdirSync (path/join repo "d"))
+                   (fs/writeFileSync (path/join repo "d" "é") "1")
                    (run "add" ".")
                    (run "-c" "user.name=T" "-c" "user.email=t@example.com"
                         "-c" "commit.gpgsign=false" "commit" "-qm" "First")
@@ -296,6 +298,11 @@
                    (is (contains? (:edges (first snapshots))
                                   ["has changes in" (files/file-id (path/join repo "a b"))]))
                    (is (nil? (:git/conflicts (:attrs (first snapshots)))))
+                   (let [commit (first (filter #(= :commit (:resource/kind %)) snapshots))]
+                     (is (= #{["changed" (files/file-id (path/join repo "a b"))]
+                              ["changed" (files/file-id (path/join repo "d" "é"))]}
+                            (:edges commit)))
+                     (is (= "First" (:git/subject (:attrs commit)))))
                    ;; two branches that change the same line
                    (let [commit #(run "-c" "user.name=T" "-c" "user.email=t@example.com"
                                       "-c" "commit.gpgsign=false" "commit" "-qam" %)]
@@ -309,7 +316,10 @@
                                            #js {:stdio "ignore"})
                           (catch :default _ "exits with 1 on conflicts")))
                    (git/scan repo)))
-          (.then (fn [[snapshot]]
+          (.then (fn [[snapshot :as all]]
+                   (is (= {"First" 2 "Ours" 1 "Theirs" 1}
+                          (into {} (map (comp (juxt :git/subject :git/files-changed) :attrs))
+                                (filter #(= :commit (:resource/kind %)) all))))
                    (is (= ["a b"] (:git/conflicts (:attrs snapshot))))
                    (is (contains? (:edges snapshot)
                                   ["has conflicts in" (files/file-id (path/join repo "a b"))]))))

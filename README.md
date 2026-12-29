@@ -110,7 +110,9 @@ and container logs are shown in the inspector but never written.
   once there are 1,000 of them. Your notes, tags, connections and action history, and
   the last known state of every resource, are always kept.
 - Files ignored by git are left out, unless the folder you add is itself ignored.
-- 5,000 entries per folder, 30 recent commits per repository.
+- 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each.
+- Commits are linked to files that still exist. After a rename, older commits stay with
+  the old name. Merge commits are not linked to files.
 - 300 packages per project from each of npm and Maven, closest to the project first.
 - Without a lock file, or with only a `deps.edn`, just the packages a project names
   itself are shown. Source files are linked for Clojure only.

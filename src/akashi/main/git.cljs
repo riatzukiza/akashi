@@ -8,7 +8,7 @@
             [clojure.string :as str]))
 
 (def ^:private max-commits 30)
-(def ^:private max-changes 200)
+(def ^:private max-changes "Files linked to one repository or commit." 200)
 
 (defn git
   "fsmonitor is a program named by repo config; reading status must not run it."
@@ -49,12 +49,19 @@
                      ["points to" (commit-id repo sha)]])))
 
 (defn- describe-commit [repo record]
-  (let [[sha parents author at subject] (nul-split record)]
+  (let [[header names] (str/split record #"\u001f" 2)
+        [sha parents author at subject] (nul-split header)
+        ;; git puts an empty entry and a line break before the first name
+        changed (remove str/blank? (nul-split (str/replace names #"^\u0000?\n" "")))]
     (store/snapshot (commit-id repo sha) :commit (str (subs sha 0 7) " " subject)
                     {:git/repo repo :git/sha sha :git/subject subject :git/author author
-                     :git/committed (* 1000 (js/parseInt at 10))}
-                    (for [p (str/split parents #" ") :when (seq p)]
-                      ["child of" (commit-id repo p)]))))
+                     :git/committed (* 1000 (js/parseInt at 10))
+                     :git/files-changed (count changed)}
+                    (concat
+                     (for [p (str/split parents #" ") :when (seq p)]
+                       ["child of" (commit-id repo p)])
+                     (for [p (take max-changes changed)]
+                       ["changed" (files/file-id (path/join repo p))])))))
 
 (defn scan
   "Snapshots for one repository, its branches and recent commits."
@@ -69,8 +76,10 @@
            (.then
             ;; with no branches yet there is no history to ask for
             (if (seq branches)
-              (git repo "log" "--branches" "-n" (str max-commits)
-                   "--format=%H%x00%P%x00%an%x00%ct%x00%s%x1e")
+              (git repo "-c" "log.showRoot=true" "log" "--branches" "-n" (str max-commits)
+                   ;; without rename detection both the old and the new name are listed
+                   "--name-only" "--no-renames" "--no-relative" "-z"
+                   "--format=%x1e%H%x00%P%x00%an%x00%ct%x00%s%x1f")
               (js/Promise.resolve ""))
             (fn [log]
               (let [{:keys [head changes conflicts]} (parse-status status)
@@ -87,7 +96,6 @@
                                           (edges "has changes in" changes)))]
                  (map #(describe-branch repo %) branches)
                  (->> (str/split log #"\u001e")
-                      (map str/trim)
                       (remove str/blank?)
                       (map #(describe-commit repo %))))))))))))
 
