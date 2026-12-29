@@ -161,3 +161,7 @@ GitHub only enforces rulesets on public repositories and on paid plans.
 - Missing folders are only checked when Docker runs on this machine, and not for
   temporary folders such as `/tmp`.
 - `datascript` is pinned to 1.5.4: newer versions break posh (see `posh_test.cljs`).
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE).
