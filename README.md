@@ -128,6 +128,19 @@ and container logs are shown in the inspector but never written.
 The text of issues, pull requests, comments, reviews and alerts is fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.
 
+## Checks on pull requests
+
+`.github/workflows/checks.yml` runs three jobs: **Test**, **Build** (a release build; in
+both, a compiler warning is an error) and **Security** (known vulnerabilities in npm
+packages, and secrets anywhere in the history). Dependabot proposes updates weekly.
+
+`.github/ruleset.json` makes them a requirement: `main` only changes through a pull
+request that is up to date, passes all three and has no open review threads. To apply it:
+
+    gh api repos/OWNER/akashi/rulesets --input .github/ruleset.json
+
+GitHub only enforces rulesets on public repositories and on paid plans.
+
 ## Limits
 
 - The timeline goes back 30 days. On startup, older observations are dropped for good
@@ -148,3 +161,8 @@ when you select one, and not written either. Leaked secrets themselves are never
 - Missing folders are only checked when Docker runs on this machine, and not for
   temporary folders such as `/tmp`.
 - `datascript` is pinned to 1.5.4: newer versions break posh (see `posh_test.cljs`).
+
+## License
+
+GPL-3.0, see [LICENSE](LICENSE), with an [exception](LICENSE-EXCEPTION.md) that allows
+combining it with the EPL-licensed libraries it uses.
