@@ -37,7 +37,7 @@
 
 (defonce ^:private token-rejected? (atom false))
 
-(defn- gh
+(defn gh
   "An expired token in the environment hides a login that works, so once GitHub
   rejects it, gh's own login is used."
   [& args]
@@ -53,9 +53,9 @@
                   (do (reset! token-rejected? true) (fallback))
                   (throw e)))))))
 
-(defn- parse [json] (js->clj (js/JSON.parse json) :keywordize-keys true))
+(defn parse [json] (js->clj (js/JSON.parse json) :keywordize-keys true))
 
-(defn- graphql
+(defn graphql
   "`vars` are sent as plain strings (-f): with -F, gh would read files named in them."
   [query vars]
   (.then (apply gh "api" "graphql" "-f" (str "query=" query)
@@ -107,7 +107,7 @@
 
 ;; --- snapshots ---------------------------------------------------------------
 
-(defn- ms [iso] (when iso (js/Date.parse iso)))
+(defn ms [iso] (when iso (js/Date.parse iso)))
 (defn- login [x] (get-in x [:author :login] "ghost")) ; whose account was deleted
 (defn- in-repo [slug] ["in" (repo-id slug)])
 
@@ -389,23 +389,3 @@
     (if (and u (str/starts-with? u "https://github.com/"))
       u
       (throw (js/Error. "It has no page on GitHub")))))
-
-(defn- body-of [node]
-  (.then (graphql "query($id:ID!){node(id:$id){... on Issue{body} ... on PullRequest{body}
-                   ... on IssueComment{body} ... on PullRequestReview{body}
-                   ... on PullRequestReviewComment{body}}}"
-                  {:id node})
-         (comp :body :node)))
-
-(defn inspect [{:keys [attrs] :resource/keys [kind]}]
-  (let [{:github/keys [repo node run alert number advisory]} attrs
-        field (fn [endpoint jq] (gh "api" (str "repos/" repo "/" endpoint) "--jq" jq))]
-    (case kind
-      (:issue :pull-request :comment :review) (body-of node)
-      :run   (gh "run" "view" (str run) "--repo" repo)
-      :alert (case alert
-               "dependabot"    (field (str "dependabot/alerts/" number) ".security_advisory.description")
-               "code-scanning" (field (str "code-scanning/alerts/" number) ".most_recent_instance.message.text")
-               "advisory"      (field (str "security-advisories/" advisory) ".description")
-               nil)
-      nil)))

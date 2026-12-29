@@ -1,32 +1,55 @@
-(ns akashi.renderer.subs
+(ns akashi.main.views
+  "Everything a window can show, worked out here from the one graph and session.
+  Only what someone is watching is kept up to date."
   (:require [akashi.health :as health]
+            [akashi.main.session :as session]
             [akashi.projection :as projection]
             [clojure.string :as str]
+            [datascript.core :as d]
             [re-frame.core :as rf]
-            [re-posh.core :as rp]))
+            [re-posh.core :as rp]
+            [reagent.ratom :refer-macros [reaction]]))
+
+(def for-windows
+  "The views a window may watch. The others only feed these."
+  #{:scene :selected :lit :problems/shown
+    :search :search/results :problems/groups :focus
+    :roots :status :live? :kind-counts :hidden-kinds
+    :inspector :inspection :timeline :linking :toast :detached})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
-(rp/reg-query-sub
- :graph/nodes
- '[:find ?id ?kind ?label ?state
-   :where
-   [?e :resource/kind ?kind]
-   [?e :resource/id ?id]
-   [?e :resource/label ?label]
-   [?e :resource/state ?state]])
+;; These two read the whole graph on every change to it. Straight from the index that
+;; takes a tenth of the time of a query, and all windows wait for it.
 
-(rp/reg-query-sub
- :graph/edges
- '[:find ?key ?from ?to ?rel ?origin
-   :where
-   [?e :edge/id ?key]
-   [?e :edge/from ?a]
-   [?a :resource/id ?from]
-   [?e :edge/to ?b]
-   [?b :resource/id ?to]
-   [?e :edge/rel ?rel]
-   [?e :edge/origin ?origin]])
+(defn- by-entity [db attr]
+  (let [m (js/Map.)]
+    (doseq [datom (d/datoms db :aevt attr)] (.set m (:e datom) (:v datom)))
+    m))
+
+(defn nodes
+  "[id kind label state] of all that was observed or written."
+  [db]
+  (let [ids    (by-entity db :resource/id)
+        labels (by-entity db :resource/label)
+        states (by-entity db :resource/state)]
+    (into [] (map (fn [{e :e kind :v}] [(.get ids e) kind (.get labels e) (.get states e)]))
+          (d/datoms db :aevt :resource/kind))))
+
+(defn edges
+  "[key from to rel origin] of all connections."
+  [db]
+  (let [ids     (by-entity db :resource/id)
+        froms   (by-entity db :edge/from)
+        tos     (by-entity db :edge/to)
+        rels    (by-entity db :edge/rel)
+        origins (by-entity db :edge/origin)]
+    (into [] (map (fn [{e :e k :v}]
+                    [k (.get ids (.get froms e)) (.get ids (.get tos e)) (.get rels e) (.get origins e)]))
+          (d/datoms db :aevt :edge/id))))
+
+(rf/reg-sub-raw :graph/nodes (fn [_ _] (reaction (nodes @session/graph))))
+(rf/reg-sub-raw :graph/edges (fn [_ _] (reaction (edges @session/graph))))
 
 (rp/reg-query-sub
  :graph/tags
@@ -73,7 +96,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :hidden-kinds :search :focus :toast :loaded?]]
+           :hidden-kinds :search :focus :toast :detached]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -81,16 +104,17 @@
 (rf/reg-sub :live? :<- [:cursor] (fn [cursor _] (nil? cursor)))
 
 (rf/reg-sub
- :roots
+ :roots ; nil while the log is loading
  :<- [:events] :<- [:cursor]
  (fn [[events cursor] _]
-   (reduce (fn [roots {:event/keys [type data]}]
-             (case type
-               :workspace/root-added   (conj roots (:path data))
-               :workspace/root-removed (disj roots (:path data))
-               roots))
-           (sorted-set)
-           (if cursor (subvec events 0 cursor) events))))
+   (when events
+     (reduce (fn [roots {:event/keys [type data]}]
+               (case type
+                 :workspace/root-added   (conj roots (:path data))
+                 :workspace/root-removed (disj roots (:path data))
+                 roots))
+             (sorted-set)
+             (if cursor (subvec events 0 cursor) events)))))
 
 ;; --- derived -----------------------------------------------------------------
 
@@ -202,6 +226,20 @@
         (sort-by (juxt (comp #(if (= :user %) 0 1) :origin) (comp not :out?) :rel
                        (comp :label :other))))))
 
+(defn link-groups
+  "By relation and direction, in the order of `links`. Only the first of each group
+  are sent along, so that one with thousands cannot crowd out the others."
+  [links]
+  (let [k      (juxt :out? :rel)
+        groups (group-by k links)]
+    (vec (for [[out? rel :as g] (distinct (map k links)) :let [members (groups g)]]
+           {:out? out? :rel rel :total (count members) :top (vec (take 60 members))}))))
+
+(defn- brief
+  "An event without the observation itself, which can be large and is not shown."
+  [event]
+  (update event :event/data dissoc :attrs :edges))
+
 (defn- mentions? [id {:keys [command] :as data}]
   (some #(= id %) (concat (vals (select-keys data [:resource/id :about :from :to]))
                           (vals (select-keys command [:resource/id])))))
@@ -210,6 +248,61 @@
  :resource/history
  :<- [:events] :<- [:cursor]
  (fn [[events cursor] [_ id]]
-   (->> (rseq (if cursor (subvec events 0 cursor) events))
+   (->> (some-> (if cursor (subvec events 0 cursor) events) rseq)
         (filter #(mentions? id (:event/data %)))
-        (take 30))))
+        (take 30)
+        (mapv brief))))
+
+;; --- panels ------------------------------------------------------------------
+
+(rf/reg-sub
+ :search/results
+ :<- [:matches]
+ (fn [matches _]
+   (when matches
+     {:total (count matches)
+      :top (vec (take 40 (sort-by :label (vals matches))))})))
+
+(rf/reg-sub
+ :problems/shown
+ :<- [:problems]
+ (fn [problems _]
+   (update-vals problems #(select-keys % [:id :label :project :severity :cause]))))
+
+(rf/reg-sub
+ :problems/groups
+ :<- [:problems/by-cause] :<- [:problems/by-folder] :<- [:problems/by-project]
+ (fn [[causes folders projects] _]
+   {:cause (vec causes) :folder (vec folders) :project (vec projects)}))
+
+(rf/reg-sub
+ :timeline
+ :<- [:events] :<- [:cursor] :<- [:earliest]
+ (fn [[events cursor earliest] _]
+   (let [total (count events)
+         shown (or cursor total)]
+     {:start (max 1 earliest)
+      :total total
+      :shown shown
+      :past? (some? cursor)
+      :event (when (pos? shown) (brief (nth events (dec shown))))})))
+
+;; One view, so that picking another resource swaps all of it at once.
+(rf/reg-sub-raw
+ :inspector
+ (fn [_ _]
+   (reaction
+    (when-let [id @(rf/subscribe [:selected])]
+      (let [links   @(rf/subscribe [:resource/links id])
+            problem (get @(rf/subscribe [:problems]) id)
+            nodes   @(rf/subscribe [:nodes-by-id])]
+        {:id         id
+         :live?      @(rf/subscribe [:live?])
+         :entity     @(rf/subscribe [:resource/entity id])
+         :problem    (when problem
+                       {:severity (:severity problem)
+                        :cause    (:cause problem)
+                        :circle   (vec (sort (keep (comp :label nodes)
+                                                   (disj (:circle problem #{}) id))))})
+         :links      (link-groups links)
+         :history    @(rf/subscribe [:resource/history id])})))))

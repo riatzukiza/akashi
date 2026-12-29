@@ -1,0 +1,38 @@
+(ns akashi.renderer.kinds
+  "How each kind of resource looks, on the graph and in the panels alike.")
+
+(def style
+  {:directory {:color "#d9a441" :size 7   :label "Folders"}
+   :file      {:color "#8d8468" :size 4   :label "Files"}
+   :process   {:color "#e0705a" :size 5   :label "Processes"}
+   :repo      {:color "#5fb58c" :size 11  :label "Repositories"}
+   :branch    {:color "#8fd0ae" :size 7   :label "Branches"}
+   :commit    {:color "#4d7f69" :size 4   :label "Commits"}
+   :container {:color "#5aa2e0" :size 9   :label "Containers"}
+   :image     {:color "#476f99" :size 6   :label "Images"}
+   :missing   {:color "#d46ab8" :size 10  :label "Missing folders"}
+   :project   {:color "#a88bea" :size 11  :label "Projects"}
+   :package   {:color "#8672b8" :size 5   :label "Packages"}
+   :namespace {:color "#58b9b3" :size 6   :label "Namespaces"}
+   :github-repo  {:color "#e8e8f0" :size 12 :label "GitHub repositories"}
+   :issue        {:color "#74c365" :size 6  :label "Issues"}
+   :pull-request {:color "#c77be0" :size 7  :label "Pull requests"}
+   :comment      {:color "#7d8796" :size 3  :label "Comments"}
+   :review       {:color "#b59a5c" :size 5  :label "Reviews"}
+   :workflow     {:color "#4f8df0" :size 8  :label "Workflows"}
+   :run          {:color "#3f65a6" :size 4  :label "Workflow runs"}
+   :runner       {:color "#3cc4e0" :size 8  :label "Runners"}
+   :alert        {:color "#ff7a3d" :size 8  :label "Security alerts"}
+   :note      {:color "#f2ede1" :size 8   :label "Notes"}})
+
+(def problem-color {:failing "#ff4b4b" :stopped "#c98a2b"})
+
+(def order
+  [:directory :file :process :repo :branch :commit :container :image :missing
+   :project :package :namespace
+   :github-repo :issue :pull-request :comment :review :workflow :run :runner :alert :note])
+
+(def presets
+  [["Only dependencies" #{:project :package :namespace}]
+   ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review
+                    :workflow :run :runner :alert}]])

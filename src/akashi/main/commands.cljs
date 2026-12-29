@@ -10,6 +10,7 @@
             [akashi.main.git :as git]
             [akashi.main.github :as github]
             [akashi.main.processes :as processes]
+            [akashi.main.review :as review]
             [akashi.main.store :as store]
             [clojure.string :as str]))
 
@@ -18,12 +19,14 @@
    :file/reveal #{:file :directory}
    :file/trash #{:file :directory}
    :file/rename #{:file :directory}
+   :file/write #{:file}
    :process/signal #{:process}
    :git/stage-all #{:repo}
    :git/commit #{:repo}
    :git/fetch #{:repo}
    :git/switch #{:branch}
    :github/open #{:github-repo :issue :pull-request :comment :review :workflow :run :alert}
+   :github/open-link #{:github-repo :issue :pull-request :comment :review :run :alert}
    :docker/start #{:container}
    :docker/stop #{:container}
    :docker/restart #{:container}
@@ -39,7 +42,7 @@
 
 (defn- question
   "Asked by the main process, so no renderer code can skip it."
-  [{:command/keys [type] :keys [signal]} {:resource/keys [label] :keys [attrs]}]
+  [{:command/keys [type] :keys [signal url]} {:resource/keys [label] :keys [attrs]}]
   (case type
     :file/trash     (str "Move “" (:file/path attrs) "” to the trash?")
     ;; to git, staging a conflicted file means its conflict is resolved
@@ -47,6 +50,9 @@
                       (str "Mark conflicts as resolved in " (str/join ", " (take 5 files))
                            (when (> (count files) 5) (str " and " (- (count files) 5) " more"))
                            "? Conflict markers still in the files will be staged too."))
+    ;; whoever wrote the comment chose where this goes
+    :github/open-link (when-not (= "github.com" (.-hostname (js/URL. url)))
+                        (str "Open " url " in your browser?"))
     :docker/stop    (str "Stop container “" label "”?")
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
@@ -61,7 +67,7 @@
 
 (defn- run!*
   "Performs the effect. Resolves to nil, or to [event-type data] to record."
-  [ui {:command/keys [type] :keys [name message signal text about] :as cmd} r]
+  [ui {:command/keys [type] :keys [name message signal text about version url] :as cmd} r]
   (case type
     :workspace/add-root
     (.then ((:choose-directory ui))
@@ -86,6 +92,8 @@
                      (throw (js/Error. (str "“" name "” already exists"))))
                    (fs/renameSync from to))
 
+    :file/write  (do (files/write! r version text) nil)
+
     :process/signal (.then (processes/signal! r signal) (constantly nil))
 
     :git/stage-all (git-in r "add" "--all")
@@ -94,6 +102,7 @@
     :git/switch    (git-in r "switch" (get-in r [:attrs :git/branch]))
 
     :github/open ((:open-url ui) (github/url r))
+    :github/open-link ((:open-url ui) url)
 
     :docker/start   (docker/act! r "start")
     :docker/stop    (docker/act! r "stop")
@@ -114,7 +123,7 @@
   (cond
     (vector? result) (store/emit! :user [result])
     (not (#{"workspace" "knowledge"} (namespace (:command/type cmd))))
-    (store/emit! :user [[:command/succeeded {:command cmd}]])))
+    (store/emit! :user [[:command/succeeded {:command (command/for-log cmd)}]])))
 
 (defn execute!
   "Always resolves, to {:ok true}, {:cancelled true} or {:error message}."
@@ -133,11 +142,12 @@
                    (do (record-success! cmd result) {:ok true}))))
         (.catch (fn [e]
                   (let [message (or (ex-message e) (str e))]
-                    (store/emit! :user [[:command/failed {:command cmd :error message}]])
+                    (store/emit! :user [[:command/failed {:command (command/for-log cmd) :error message}]])
                     {:error message}))))))
 
 (defn inspect
-  "Live detail for the inspector. Read-only, and never logged."
+  "Live detail for the inspector, never logged: {:text}, with :version if it can be
+  edited, or {:look} for what is on GitHub."
   [id]
   (-> (js/Promise.resolve)
       (.then (fn []
@@ -147,7 +157,7 @@
                    :process                (processes/inspect r)
                    (:repo :branch :commit) (git/inspect r)
                    :container              (docker/logs r)
-                   (:issue :pull-request :comment :review :run :alert) (github/inspect r)
+                   (:github-repo :issue :pull-request :comment :review :workflow :run :alert) (review/inspect r)
                    nil))))
-      (.then (fn [text] {:text text}))
+      (.then (fn [found] (if (map? found) found {:text found})))
       (.catch (fn [e] {:error (ex-message e)}))))
