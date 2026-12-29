@@ -41,7 +41,9 @@
          (when (or (nil? s) (and (replaced? s) (empty? source)))
            (loop [p source]
              (let [parent (path/dirname p)]
-               (if (and (not= parent p) (lost? parent)) (recur parent) p)))))
+               ;; "/" cannot be gone, though on a new machine it looks as new as one
+               ;; that Docker made
+               (if (and (not= parent (path/dirname parent)) (lost? parent)) (recur parent) p)))))
        ;; unreadable is not the same as gone
        (catch :default _ nil)))))
 
