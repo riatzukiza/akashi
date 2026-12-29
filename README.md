@@ -164,4 +164,5 @@ GitHub only enforces rulesets on public repositories and on paid plans.
 
 ## License
 
-GPL-3.0, see [LICENSE](LICENSE).
+GPL-3.0, see [LICENSE](LICENSE), with an [exception](LICENSE-EXCEPTION.md) that allows
+combining it with the EPL-licensed libraries it uses.
