@@ -80,6 +80,19 @@
                          [?e :edge/rel ?rel] [?e :edge/origin ?origin]] db)
            (set (views/edges db))))))
 
+(deftest resolved-threads-are-settled-with-their-comments
+  (let [seen (fn [n id state edges]
+               {:event/seq n :event/at n :event/source :github :event/type :resource/observed
+                :event/data {:resource/id id :resource/kind :thread :resource/label id
+                             :attrs (if state {:github/state state} {}) :edges edges}})
+        log  [(seen 1 "t1" "resolved" #{["on" "pr"]}) (seen 2 "t2" "unresolved" #{["on" "pr"]})
+              (seen 3 "c1" nil #{["on" "t1"]}) (seen 4 "c2" nil #{["on" "t2"]})
+              (seen 5 "x" nil #{["about" "t1"]})]
+        db   (projection/replay projection/empty-db log)]
+    (is (= #{"t1" "c1"} (views/settled db)))
+    (is (= #{} (views/settled (projection/replay db [(seen 6 "t1" "unresolved" #{["on" "pr"]})])))
+        "reopened")))
+
 (defn- steps
   "Runs each function once the effects of the one before have reached the windows."
   [done fs]

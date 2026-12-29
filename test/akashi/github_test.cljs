@@ -58,9 +58,22 @@
    {:open {:nodes [{:id "P1" :number 8 :title "Fix" :state "OPEN" :author someone :viewerDidAuthor true
                     :mergeable "CONFLICTING" :headRefOid "abc" :files {:nodes [{:path "src/a.clj"}]}
                     :closingIssuesReferences {:nodes [{:number 7 :repository {:nameWithOwner "O/n"}}]}
-                    :reviews {:nodes [{:id "R1" :state "APPROVED" :author someone
-                                       :comments {:nodes [{:id "C2" :author someone :path "src/a.clj"}]}}
-                                      {:id "R2" :state "PENDING" :author someone}]}}]}}
+                    :comments {:totalCount 1 :nodes [{:id "C4" :author someone :createdAt "2026-01-02T00:00:00Z"}]}
+                    :reviews {:nodes [{:id "R1" :state "APPROVED" :author someone :createdAt "2026-01-01T00:00:00Z"}
+                                      {:id "R2" :state "PENDING" :author someone}]}
+                    :reviewThreads
+                    {:nodes [{:id "T1" :isResolved true :isOutdated true :path "src/a.clj" :originalLine 12
+                              :comments {:totalCount 3
+                                         :nodes [{:id "C2" :author someone :createdAt "2026-01-01T00:00:00Z"
+                                                  :pullRequestReview {:id "R1" :state "APPROVED"}}
+                                                 {:id "C3" :author {:login "bob"} :createdAt "2026-01-03T00:00:00Z"
+                                                  :pullRequestReview {:id "R3" :state "COMMENTED"}}
+                                                 {:id "C5" :author someone
+                                                  :pullRequestReview {:id "R2" :state "PENDING"}}]}}
+                             {:id "T2" :isResolved false :path "src/a.clj"
+                              :comments {:totalCount 1
+                                         :nodes [{:id "C6" :author someone
+                                                  :pullRequestReview {:id "R2" :state "PENDING"}}]}}]}}]}}
    {:workflows       {:found {:workflows [{:id 1 :name "CI" :state "active" :path ".github/workflows/ci.yml"}
                                           {:id 2 :name "Pages" :state "active" :path "dynamic/pages"}]}}
     :default-runs    {:found {:workflow_runs [{:workflow_id 1 :conclusion "failure" :event "push"}]}}
@@ -77,7 +90,7 @@
   (let [all   (vec (described))
         by-id (into {} (map (juxt :resource/id identity)) all)
         edges #(:edges (by-id %))]
-    (is (= {:github-repo 1 :issue 1 :comment 2 :pull-request 1 :review 1 :workflow 2 :run 1
+    (is (= {:github-repo 1 :issue 1 :comment 4 :pull-request 1 :review 1 :thread 1 :workflow 2 :run 1
             :runner 1 :alert 2}
            (frequencies (map :resource/kind all))))
     (is (= (count all) (count by-id)))
@@ -87,7 +100,15 @@
     (is (= #{["in" "github:o/n"] ["closes" "issue:o/n#7"] ["ends at" "commit:/w/n#abc"]
              ["changes" (files/file-id "/w/n/src/a.clj")]}
            (edges "pr:o/n#8")))
-    (is (= #{["on" "review:R1"] ["about" (files/file-id "/w/n/src/a.clj")]} (edges "comment:C2")))
+    (testing "a conversation keeps its threads and its order, without drafts"
+      (is (= #{["on" "pr:o/n#8"] ["about" (files/file-id "/w/n/src/a.clj")]} (edges "thread:T1")))
+      (is (= #{["on" "thread:T1"] ["part of" "review:R1"]} (edges "comment:C2")))
+      (is (= #{["on" "thread:T1"] ["part of" "review:R3"] ["follows" "comment:C2"]} (edges "comment:C3")))
+      (is (= #{["on" "pr:o/n#8"] ["follows" "review:R1"]} (edges "comment:C4")))
+      (is (= "a.clj:12" (:resource/label (by-id "thread:T1"))))
+      (is (= {:github/state "resolved" :github/outdated? true :github/comments 2 :github/line 12}
+             (select-keys (:attrs (by-id "thread:T1"))
+                          [:github/state :github/outdated? :github/comments :github/line]))))
     (is (= #{["run of" "workflow:1"] ["ran on" "commit:/w/n#abc"] ["checks" "pr:o/n#8"]} (edges "run:5")))
     (is (= #{["in" "github:o/n"]} (edges "workflow:2")) "has no file")
     (is (= #{["fork of" "github:up/n"]} (edges "github:o/n")))
@@ -100,6 +121,18 @@
              (into {} (keep (fn [s] (when-let [p (health/problem (:attrs s))]
                                       [(:resource/id s) (:severity p)])))
                    all))))))
+
+(deftest people-are-shared-between-repositories
+  (let [by  (fn [id who] (store/snapshot id :comment id {:github/author who} [["on" "x#1"]]))
+        all (github/with-people [(by "c:1" "Ann") (by "c:2" "Ann") (by "c:3" "ghost")
+                                 (store/snapshot "github:o/n" :github-repo "o/n" {} [])])]
+    (is (= [["person:ann" "Ann"]]
+           (map (juxt :resource/id :resource/label) (filter #(= :person (:resource/kind %)) all))))
+    (is (= [#{["on" "x#1"] ["written by" "person:ann"]} #{["on" "x#1"] ["written by" "person:ann"]}
+            #{["on" "x#1"]} #{}]
+           (map :edges (take 4 all))))
+    (is (= (set all) (set (github/with-people (remove #(= :person (:resource/kind %)) all))))
+        "what was known before can go through again")))
 
 (deftest unknown-mergeability-changes-nothing
   (let [dir  (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))

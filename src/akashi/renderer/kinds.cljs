@@ -19,6 +19,8 @@
    :pull-request {:color "#c77be0" :size 7  :label "Pull requests"}
    :comment      {:color "#7d8796" :size 3  :label "Comments"}
    :review       {:color "#b59a5c" :size 5  :label "Reviews"}
+   :thread       {:color "#d08fa8" :size 4  :label "Review threads"}
+   :person       {:color "#9fb4ff" :size 8  :label "People"}
    :workflow     {:color "#4f8df0" :size 8  :label "Workflows"}
    :run          {:color "#3f65a6" :size 4  :label "Workflow runs"}
    :runner       {:color "#3cc4e0" :size 8  :label "Runners"}
@@ -30,9 +32,9 @@
 (def order
   [:directory :file :process :repo :branch :commit :container :image :missing
    :project :package :namespace
-   :github-repo :issue :pull-request :comment :review :workflow :run :runner :alert :note])
+   :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert :note])
 
 (def presets
   [["Only dependencies" #{:project :package :namespace}]
-   ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review
+   ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review :thread :person
                     :workflow :run :runner :alert}]])

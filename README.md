@@ -136,12 +136,17 @@ github.com. Pictures are not loaded and become links.
 ## GitHub
 
 Repositories with a remote on github.com also show their issues, pull requests,
-comments, reviews, workflows with their runs, self-hosted runners, and security alerts
+comments, reviews, review threads, workflows with their runs, self-hosted runners, and security alerts
 (Dependabot, code scanning, secret scanning and advisories). "Only GitHub" hides the
 rest. Pull requests are linked to the files they change and the issues they close,
-review comments to their file, workflows to the file that defines them, and runs to
+review threads to their file, workflows to the file that defines them, and runs to
 their commit.
 
+- A conversation is drawn message by message: each comment or review points at the one
+  it follows. Review comments sit around their thread, which says whether it is resolved
+  or outdated, and are linked to the review they were part of. Resolved threads are dimmed.
+- People are everyone who wrote something, bots included. Select one to see the lines to
+  what they wrote, in all repositories.
 - Akashi asks through `gh`, with its login, and never changes anything on GitHub. If
   GitHub rejects a token in `GH_TOKEN` or `GITHUB_TOKEN`, it uses gh's own login.
 - It asks every two minutes, or less often with more than four repositories.
@@ -182,7 +187,8 @@ GitHub only enforces rulesets on public repositories and on paid plans.
   the old name. Merge commits are not linked to files.
 - Per GitHub repository: the 50 open issues and 50 open pull requests updated last, 20
   merged pull requests, 20 workflow runs and 50 alerts of each type. Per issue or pull
-  request: the last 5 comments, 10 reviews and 50 files. Selecting one shows up to 50
+  request: the last 30 comments, 30 reviews, 50 review threads with their first 20
+  comments, and 50 files. Selecting one shows up to 50
   comments, 50 reviews, 100 threads and 100 files. Only github.com.
 - 300 packages per project from each of npm and Maven, closest to the project first.
 - Without a lock file, or with only a `deps.edn`, just the packages a project names

@@ -7,6 +7,7 @@
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.layout :as layout]
             [akashi.renderer.remote :refer [<sub dispatch!]]
+            [clojure.string :as str]
             [reagent.core :as r]))
 
 (def ^:private faded "#2a313b")
@@ -40,11 +41,17 @@
                                          :else #js {:attribute "labels" :defaultValue "auto"}}}
        :edges #js {:size  #js {:attribute "size" :defaultValue 1}
                    :color #js {:attribute "color" :defaultValue edge-color}
-                   :head  #js {:attribute "head" :defaultValue "none"}}})
+                   :head  #js {:attribute "head" :defaultValue "none"}
+                   :visibility #js {:attribute "visibility" :defaultValue "visible"}}})
+
+(def ^:private on-demand
+  "Relations only drawn while one of their ends is selected: a few people wrote
+  thousands of comments, all over the map."
+  #{"written by"})
 
 (def ^:private directed
   "Relations drawn with an arrow, because which way they point is the point."
-  #{"depends on" "develops with" "requires" "uses macros from"})
+  #{"depends on" "develops with" "requires" "uses macros from" "follows"})
 
 (defn- emphasis
   "Which nodes stay lit: `matches` (a set of ids), else the selection and its neighbours."
@@ -73,7 +80,14 @@
     lit?      (max size (* 0.004 span))
     :else     size))
 
-(defn- node-attrs [{:keys [id kind label state]} size span selected lit severity]
+(defn- muted
+  "Most of the way to the background, but still recognizably the same color."
+  [color]
+  (let [parts (fn [hex] (map #(js/parseInt (subs hex % (+ 2 %)) 16) [1 3 5]))]
+    (str "rgb(" (str/join "," (map #(js/Math.round (+ (* 0.35 %1) (* 0.65 %2)))
+                                   (parts color) (parts "#12161d"))) ")")))
+
+(defn- node-attrs [{:keys [id kind label state settled?]} size span selected lit severity]
   (let [{:keys [color]} (kinds/style kind)
         failing? (= :failing severity)
         on? (or (nil? lit) (contains? lit id))]
@@ -81,19 +95,24 @@
          :size   (node-size size span (= id selected) (and lit (contains? lit id)) failing?)
          :ring      (if (and on? severity) "visible" "hidden")
          :ringColor (kinds/problem-color severity "#000")
-         :color  (cond (not on?) faded (= :gone state) "#6b7280" :else color)
+         :color  (cond (not on?) faded (= :gone state) "#6b7280"
+                       ;; full color again once you ask for it
+                       (and settled? (nil? lit)) (muted color) :else color)
          :z      (if on? 1 0)
          :labels (cond (or (= id selected)
                              (and on? (or failing? (= :missing kind)))) "visible" on? "auto" :else "hidden")}))
 
 (defn- edge-attrs [{:keys [from to rel origin]} parents selected lit]
   (let [user? (= :user origin)
-        home? (or (= to (parents from)) (= from (parents to)))
+        home? (or (= to (parents from)) (= from (parents to))
+                  ;; the course of a conversation, which stays within one area
+                  (= "follows" rel))
         on?   (or (nil? lit)
                   (if selected
                     (or (= from selected) (= to selected))
                     (and (lit from) (lit to))))]
     #js {:size  (if user? 0.5 0.15)
+         :visibility (if (and (on-demand rel) (not (and lit on?))) "hidden" "visible")
          :head  (if (directed rel) "arrow" "none")
          :color (cond (not on?) "#1d232b" user? user-edge-color
                       (and lit on?) "#7b8796"

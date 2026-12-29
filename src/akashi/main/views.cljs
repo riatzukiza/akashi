@@ -48,6 +48,20 @@
                     [k (.get ids (.get froms e)) (.get ids (.get tos e)) (.get rels e) (.get origins e)]))
           (d/datoms db :aevt :edge/id))))
 
+(defn settled
+  "Ids of the review threads that were resolved, and of the comments in them."
+  [db]
+  (into #{}
+        (comp (filter #(= "resolved" (:v %)))
+              (mapcat (fn [{e :e}]
+                        (cons e (for [edge (d/datoms db :avet :edge/to e)
+                                      :let [edge (d/entity db (:e edge))]
+                                      :when (= ["on" :observed] [(:edge/rel edge) (:edge/origin edge)])]
+                                  (:db/id (:edge/from edge))))))
+              (map #(:resource/id (d/entity db %))))
+        (d/datoms db :aevt :github/state)))
+
+(rf/reg-sub-raw :graph/settled (fn [_ _] (reaction (settled @session/graph))))
 (rf/reg-sub-raw :graph/nodes (fn [_ _] (reaction (nodes @session/graph))))
 (rf/reg-sub-raw :graph/edges (fn [_ _] (reaction (edges @session/graph))))
 
@@ -204,9 +218,11 @@
 
 (rf/reg-sub
  :scene
- :<- [:nodes-by-id] :<- [:graph/edges] :<- [:hidden-kinds]
- (fn [[nodes edges hidden] _]
-   (let [shown (into {} (remove (comp hidden :kind val)) nodes)]
+ :<- [:nodes-by-id] :<- [:graph/edges] :<- [:hidden-kinds] :<- [:graph/settled]
+ (fn [[nodes edges hidden settled] _]
+   (let [shown (into {} (comp (remove (comp hidden :kind val))
+                              (map (fn [[id n]] [id (cond-> n (settled id) (assoc :settled? true))])))
+                     nodes)]
      {:nodes shown
       :edges (into {} (keep (fn [[key from to rel origin]]
                               (when (and (shown from) (shown to))

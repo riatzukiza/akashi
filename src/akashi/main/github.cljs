@@ -88,7 +88,7 @@
      issues(first:50,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
        id number title url state createdAt author{login}
        labels(first:10){nodes{name}}
-       comments(last:5){totalCount nodes{id url createdAt author{login}}}}}}}")
+       comments(last:30){totalCount nodes{id url createdAt author{login}}}}}}}")
 
 (def ^:private pulls-query
   "query($o:String!,$n:String!){repository(owner:$o,name:$n){
@@ -101,9 +101,16 @@
      labels(first:10){nodes{name}}
      files(first:50){nodes{path}}
      closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}
-     comments(last:5){totalCount nodes{id url createdAt author{login}}}
-     reviews(last:10){nodes{id url state createdAt author{login}
-       comments(first:5){nodes{id url path createdAt author{login}}}}}}")
+     comments(last:30){totalCount nodes{id url createdAt author{login}}}
+     reviews(last:30){nodes{id url state createdAt author{login}}}
+     reviewThreads{totalCount}}")
+
+(def ^:private threads-query
+  "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{
+     id reviewThreads(last:50){nodes{
+       id isResolved isOutdated path line originalLine
+       comments(first:20){totalCount nodes{
+         id url createdAt author{login} pullRequestReview{id state}}}}}}}}")
 
 ;; --- snapshots ---------------------------------------------------------------
 
@@ -122,12 +129,24 @@
 (defn- to-commit [clones rel sha]
   (when sha (in-clones clones rel #(str "commit:" % "#" sha))))
 
-(defn- describe-comment [slug clones n on {:keys [id url createdAt] :as c}]
-  (store/snapshot (str "comment:" id) :comment (str (login c) " on #" n)
+(defn- comment-id [{:keys [id]}] (str "comment:" id))
+(defn- review-id [{:keys [id]}] (str "review:" id))
+
+(defn- describe-comment
+  "`about` says what it is on, in words. `edges` lead to what else it belongs to."
+  [slug on about edges {:keys [id url createdAt] :as c}]
+  (store/snapshot (comment-id c) :comment (str (login c) " on " about)
                   {:github/repo slug :github/node id :github/url url
-                   :github/author (login c) :github/created (ms createdAt)
-                   :github/file (:path c)}
-                  (cons ["on" on] (to-file clones "about" (:path c)))))
+                   :github/author (login c) :github/created (ms createdAt)}
+                  (cons ["on" on] edges)))
+
+(defn- in-order
+  "Links each of `snapshots`, which are of one conversation, to the one before it."
+  [snapshots]
+  (let [sorted (sort-by (juxt (comp :github/created :attrs) :resource/id) snapshots)]
+    (map (fn [before s]
+           (cond-> s before (update :edges conj ["follows" (:resource/id before)])))
+         (cons nil sorted) sorted)))
 
 (defn- thread-attrs [slug {:keys [id number title url state createdAt labels comments] :as x}]
   {:github/repo slug :github/node id :github/number number :github/title title :github/url url
@@ -139,20 +158,41 @@
   (let [id (issue-id slug number)]
     (cons (store/snapshot id :issue (str "#" number " " title)
                           (thread-attrs slug issue) [(in-repo slug)])
-          (map #(describe-comment slug clones number id %) (:nodes comments)))))
+          (in-order (map #(describe-comment slug id (str "#" number) nil %) (:nodes comments))))))
 
 (def ^:private verdicts
   {"APPROVED" "approved" "CHANGES_REQUESTED" "requested changes on"
    "COMMENTED" "reviewed" "DISMISSED" "had a review dismissed on"})
 
-(defn- describe-review [slug clones n {:keys [id url state createdAt comments] :as review}]
-  (let [rid (str "review:" id)]
-    (cons (store/snapshot rid :review (str (login review) " " (verdicts state) " #" n)
-                          {:github/repo slug :github/node id :github/url url
-                           :github/author (login review) :github/created (ms createdAt)
-                           :github/verdict (str/lower-case (str/replace state "_" " "))}
-                          [["reviews" (pr-id slug n)]])
-          (map #(describe-comment slug clones n rid %) (:nodes comments)))))
+(defn- draft? [review] (= "PENDING" (:state review))) ; your own, not sent yet
+
+(defn- describe-review [slug n {:keys [id url state createdAt] :as review}]
+  (store/snapshot (review-id review) :review (str (login review) " " (verdicts state) " #" n)
+                  {:github/repo slug :github/node id :github/url url
+                   :github/author (login review) :github/created (ms createdAt)
+                   :github/verdict (str/lower-case (str/replace state "_" " "))}
+                  [["reviews" (pr-id slug n)]]))
+
+(defn- describe-thread
+  "Review comments about the same lines, or nil if none has been sent yet."
+  [slug clones n {:keys [id isResolved isOutdated line originalLine comments] file :path}]
+  (when-let [[start :as said] (seq (remove (comp draft? :pullRequestReview) (:nodes comments)))]
+    (let [tid   (str "thread:" id)
+          ;; outdated ones have no line in the file as it is now
+          line  (or line originalLine)
+          about (cond-> (path/basename file) line (str ":" line))]
+      (cons (store/snapshot tid :thread about
+                            {:github/repo slug :github/node id :github/url (:url start)
+                             :github/state (if isResolved "resolved" "unresolved")
+                             :github/outdated? (when isOutdated true)
+                             :github/author (login start) :github/created (ms (:createdAt start))
+                             :github/file file :github/line line
+                             :github/comments (- (:totalCount comments)
+                                                 (- (count (:nodes comments)) (count said)))}
+                            (cons ["on" (pr-id slug n)] (to-file clones "about" file)))
+            (in-order (for [{review :pullRequestReview :as c} said]
+                        (describe-comment slug tid about
+                                          (when review [["part of" (review-id review)]]) c)))))))
 
 (defn- mergeable
   "GitHub works this out after being asked and says UNKNOWN until then, which is
@@ -165,7 +205,8 @@
 
 (defn describe-pull
   [slug clones {:keys [number title state isDraft viewerDidAuthor reviewDecision headRefName headRefOid
-                       mergeCommit statusCheckRollup files closingIssuesReferences comments reviews]
+                       mergeCommit statusCheckRollup files closingIssuesReferences comments reviews
+                       reviewThreads]
                 :as pull}]
   (let [id    (pr-id slug number)
         open? (= "OPEN" state)]
@@ -186,10 +227,9 @@
                               (mapcat #(to-file clones "changes" (:path %)) (:nodes files))
                               (for [{:keys [number repository]} (:nodes closingIssuesReferences)]
                                 ["closes" (issue-id (:nameWithOwner repository) number)])))]
-     (map #(describe-comment slug clones number id %) (:nodes comments))
-     (->> (:nodes reviews)
-          (remove #(= "PENDING" (:state %))) ; your own, not sent yet
-          (mapcat #(describe-review slug clones number %))))))
+     (in-order (concat (map #(describe-comment slug id (str "#" number) nil %) (:nodes comments))
+                       (map #(describe-review slug number %) (remove draft? (:nodes reviews)))))
+     (mapcat #(describe-thread slug clones number %) (:nodes reviewThreads)))))
 
 (defn failing-workflows
   "Ids of workflows whose newest finished run on the default branch failed. `runs`
@@ -308,6 +348,21 @@
      :secret-scanning (at "secret-scanning/alerts?state=open&per_page=50&hide_secret=true")
      :advisories      (at "security-advisories?per_page=30")}))
 
+(defn- with-threads
+  "`pulls` with their review threads. Those are asked for separately, and only where
+  there are any: GitHub charges for every pull request that might have some."
+  [pulls]
+  (let [ids (for [{:keys [id reviewThreads]} (mapcat :nodes (vals pulls))
+                  :when (pos? (:totalCount reviewThreads))]
+              id)]
+    (if (empty? ids)
+      (js/Promise.resolve pulls)
+      (.then (graphql threads-query (map #(vector "ids[]" %) ids))
+             (fn [{:keys [nodes]}]
+               (let [threads (into {} (map (juxt :id :reviewThreads)) nodes)
+                     add     (fn [pull] (update pull :reviewThreads #(get threads (:id pull) %)))]
+                 (update-vals pulls (fn [group] (update group :nodes #(mapv add %))))))))))
+
 (defn- scan [slug clones]
   (let [[owner name] (str/split slug #"/")
         vars {:o owner :n name}]
@@ -316,8 +371,9 @@
          (fn [{overview :repository}]
            (let [asked (seq (topics slug (get-in overview [:defaultBranchRef :name])))]
              (.then (js/Promise.all
-                     (into-array (cons (graphql pulls-query vars) (map (comp ask val) asked))))
-                    (fn [[{pulls :repository} & answers]]
+                     (into-array (cons (.then (graphql pulls-query vars) (comp with-threads :repository))
+                                       (map (comp ask val) asked))))
+                    (fn [[pulls & answers]]
                       (doall (describe slug clones overview pulls
                                        (zipmap (map key asked) answers))))))))
         (.catch
@@ -328,6 +384,18 @@
                                :github/not-shown ["Everything: it doesn't exist, or your account may not see it"]}
                               [])]
              (throw e)))))))
+
+(defn with-people
+  "Links each of `snapshots` to who wrote it, and adds those people. They belong to no
+  repository, so this is for all of them together."
+  [snapshots]
+  (let [author #(let [who (get-in % [:attrs :github/author])]
+                  (when (not= "ghost" who) who)) ; many accounts, all deleted
+        id     #(str "person:" (str/lower-case %))]
+    (concat (for [s snapshots :let [who (author s)]]
+              (cond-> s who (update :edges conj ["written by" (id who)])))
+            (for [who (distinct (keep author snapshots))]
+              (store/snapshot (id who) :person who {} [])))))
 
 ;; --- polling -----------------------------------------------------------------
 
@@ -375,7 +443,10 @@
                   repos)
           (.then (fn [{:keys [snapshots errors]}]
                    ;; a renamed repository can be found under both names
-                   (store/reconcile! :github (vals (into {} (map (juxt :resource/id identity)) snapshots)))
+                   (->> (with-people snapshots)
+                        (into {} (map (juxt :resource/id identity)))
+                        vals
+                        (store/reconcile! :github))
                    (if (seq errors)
                      (on-status :unavailable (str/join "\n" errors))
                      (on-status :ok nil))))))))

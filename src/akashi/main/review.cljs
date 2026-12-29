@@ -6,11 +6,14 @@
 
 (def ^:private said "id author{login} createdAt bodyHTML")
 
+(def ^:private thread-fields
+  (str "id isResolved isOutdated path line startLine diffSide
+       comments(first:50){nodes{" said " diffHunk}}"))
+
 (def ^:private pull-query
   (str "query($id:ID!){node(id:$id){... on PullRequest{" said "
      additions deletions changedFiles baseRefName headRefName
-     reviewThreads(first:100){nodes{id isResolved isOutdated path line startLine diffSide
-       comments(first:50){nodes{" said " diffHunk}}}}
+     reviewThreads(first:100){nodes{" thread-fields "}}
      comments(last:50){nodes{" said "}}
      reviews(last:50){nodes{" said " state}}
      commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
@@ -21,6 +24,7 @@
      ... on Issue{" said " comments(last:50){nodes{" said "}}}
      ... on IssueComment{" said "}
      ... on PullRequestReview{" said " state comments(first:50){nodes{" said " path line diffHunk}}}
+     ... on PullRequestReviewThread{" thread-fields "}
      ... on PullRequestReviewComment{" said " path line diffHunk}}}"))
 
 (defn- words [s] (some-> s str/lower-case (str/replace "_" " ")))
@@ -97,6 +101,7 @@
                     (= :issue kind)  {:talk (into [(comment-of x)] (talk-of x))}
                     (= :review kind) {:talk    [(comment-of x)]
                                       :threads (mapv lone-thread (get-in x [:comments :nodes]))}
+                    (= :thread kind) {:threads [(thread-of x)]}
                     (:path x)        {:threads [(lone-thread x)]}
                     :else            {:talk [(comment-of x)]})})))
 
@@ -115,7 +120,7 @@
         field (fn [endpoint jq] (gh "api" (at endpoint) "--jq" jq))]
     (case kind
       :pull-request (pull repo number node)
-      (:issue :comment :review) (written kind node)
+      (:issue :comment :review :thread) (written kind node)
       :run          (.then (gh "api" (at (str "actions/runs/" run "/jobs?per_page=100")))
                            (fn [json] {:look {:jobs (jobs-of (parse json))}}))
       :workflow     (when file
