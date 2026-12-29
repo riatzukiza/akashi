@@ -1,6 +1,7 @@
 (ns akashi.main.docker
   "Containers and images, through the docker CLI."
   (:require [akashi.main.files :as files]
+            [akashi.main.mounts :as mounts]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [clojure.string :as str]))
@@ -26,7 +27,7 @@
 (defn describe-container
   "Picks named fields. The rest of `inspect` includes the environment, which is
   where secrets live, and must not reach the log."
-  [c now]
+  [c now lost]
   (let [id     (:Id c)
         name   (str/replace (:Name c) #"^/" "")
         state  (:State c)
@@ -43,12 +44,16 @@
                      :docker/status     status
                      :docker/exit-code  (when (#{"restarting" "exited" "dead"} status) code)
                      :docker/oom?       (when (and (not up?) (:OOMKilled state)) true)
+                     :docker/lost-mounts  (not-empty (mapv :source lost))
+                     :docker/lost-folders (not-empty (vec (distinct (map (comp mounts/label :root)
+                                                                         lost))))
                      ;; a stopped container keeps its last health forever: stale
                      :docker/unhealthy? (when (and (= "running" status)
                                                    (= "unhealthy" (get-in state [:Health :Status])))
                                           true)}
                     (concat
                      [["runs image" (image-id (:Image c))]]
+                     (for [{:keys [root]} lost] ["needs" (mounts/missing-id root)])
                      (for [m (:Mounts c)
                            :when (and (= "bind" (:Type m)) (files/root-of (:Source m)))]
                        ["mounts" (files/file-id (:Source m))])))))
@@ -61,13 +66,28 @@
                     {:docker/id ID :docker/size Size}
                     [])))
 
+(defn- describe-missing [root]
+  (store/snapshot (mounts/missing-id root) :missing (mounts/label root) {:missing/path root} []))
+
+(defn- describe-all [local? containers]
+  (let [found (for [c containers] [c (when local? (vec (mounts/lost c)))])]
+    (concat (for [[c lost] found] (describe-container c (js/Date.now) lost))
+            (map describe-missing (distinct (mapcat #(map :root (second %)) found))))))
+
+(defn- local?
+  "Whether mounts refer to this machine's disk, rather than a remote Docker host's."
+  []
+  (-> (docker "context" "inspect" "--format" "{{.Endpoints.docker.Host}}")
+      (.then #(str/starts-with? (str/trim %) "unix://"))
+      (.catch (constantly false))))
+
 (defn- containers []
   (.then (docker "ps" "-aq" "--no-trunc")
          (fn [out]
            (if-let [ids (seq (lines out))]
-             (.then (apply docker "container" "inspect" ids)
-                    #(map (fn [c] (describe-container c (js/Date.now)))
-                          (js->clj (js/JSON.parse %) :keywordize-keys true)))
+             (.then (js/Promise.all #js [(local?) (apply docker "container" "inspect" ids)])
+                    (fn [[local? json]]
+                      (describe-all local? (js->clj (js/JSON.parse json) :keywordize-keys true))))
              []))))
 
 (defn- images []

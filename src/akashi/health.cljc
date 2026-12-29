@@ -20,7 +20,7 @@
 (defn problem
   "nil, or {:severity :failing | :stopped, :cause text}. Resources with the same
   problem get the same cause, which is what makes a pattern visible."
-  [{:docker/keys [status exit-code oom? unhealthy?]}]
+  [{:docker/keys [status exit-code oom? unhealthy? lost-folders]}]
   (cond
     (= "restarting" status)
     {:severity :failing :cause (because "Keeps crashing" exit-code)}
@@ -35,7 +35,14 @@
     {:severity :stopped :cause "Ran out of memory"}
 
     (and (= "exited" status) exit-code (not (told-to-stop exit-code)))
-    {:severity :stopped :cause (because "Stopped" exit-code)}))
+    {:severity :stopped :cause (because "Stopped" exit-code)}
+
+    ;; the least specific: a container that failed says so itself
+    (seq lost-folders)
+    {:severity :stopped
+     :cause    (if (= "running" status)
+                 "Running, but a mounted folder is gone"
+                 "Stopped, and a mounted folder is gone")}))
 
 (defn- failing-first [groups]
   (sort-by (juxt #(if (pos? (:failing %)) 0 1) (comp - count :ids) :title) groups))
@@ -47,6 +54,11 @@
      :ids     (into #{} (map :id) ps)}))
 
 (defn by-cause [problems] (failing-first (group :cause problems)))
+
+(defn by-folder
+  "Which vanished folder is behind which containers."
+  [problems]
+  (failing-first (group :folder (for [p problems, f (:folders p)] (assoc p :folder f)))))
 
 (defn by-project
   "Only projects with several problems: one is not a pattern."

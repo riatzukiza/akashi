@@ -103,21 +103,29 @@
  (fn [facts _]
    (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} facts)]
      (into {}
-           (keep (fn [[id {:resource/keys [label state] :docker/keys [project] :as e}]]
+           (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders] :as e}]]
                    (when-let [p (and (= :present state) (health/problem e))]
-                     [id (assoc p :id id :label label :project project)])))
+                     [id (assoc p :id id :label label :project project
+                                :folders lost-folders)])))
            entities))))
 
 (rf/reg-sub :problems/by-cause :<- [:problems] (fn [ps _] (health/by-cause (vals ps))))
+(rf/reg-sub :problems/by-folder :<- [:problems] (fn [ps _] (health/by-folder (vals ps))))
 (rf/reg-sub :problems/by-project :<- [:problems] (fn [ps _] (health/by-project (vals ps))))
 
 (rf/reg-sub
  :focused-ids ; members of the group picked in the problems list
- :<- [:focus] :<- [:problems/by-cause] :<- [:problems/by-project]
- (fn [[[k title] causes projects] _]
+ :<- [:focus] :<- [:problems/by-cause] :<- [:problems/by-folder] :<- [:problems/by-project]
+ :<- [:nodes-by-id]
+ (fn [[[k title] causes folders projects nodes] _]
    (when k
-     (some #(when (= title (:title %)) (:ids %))
-           (case k :cause causes :project projects)))))
+     (let [ids (some #(when (= title (:title %)) (:ids %))
+                     (case k :cause causes :folder folders :project projects))]
+       (if (= :folder k)
+         (into (set ids) (keep (fn [[id n]]
+                                 (when (and (= :missing (:kind n)) (= title (:label n))) id)))
+               nodes)
+         ids)))))
 
 (rf/reg-sub
  :lit ; what stays bright on the graph: a search, or else the picked group

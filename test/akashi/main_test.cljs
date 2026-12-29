@@ -10,6 +10,7 @@
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.log :as log]
+            [akashi.main.mounts :as mounts]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
             [cljs.test :refer [async deftest is testing]]
@@ -115,7 +116,7 @@
   (let [s (docker/describe-container
            {:Id "abc" :Name "/web" :Image "sha256:1" :State {:Status "running"}
             :Config {:Image "web:1" :Env ["TOKEN=hunter2"]} :Mounts []}
-           0)]
+           0 nil)]
     (is (= "web" (:resource/label s)))
     (is (not (str/includes? (pr-str s) "hunter2")))))
 
@@ -125,7 +126,7 @@
                 (-> {:Id "abc" :Name "/web" :Image "i" :Config {} :Mounts []
                      :State (merge {:StartedAt (.toISOString (js/Date. (- now 1000)))} state)
                      :RestartCount restarts}
-                    (docker/describe-container now)
+                    (docker/describe-container now nil)
                     :attrs
                     (dissoc :docker/id)))
         dir   (tmp)]
@@ -145,6 +146,41 @@
     (is (= {:docker/status "exited" :docker/exit-code 0}
            (attrs {:Status "exited" :ExitCode 0 :Health {:Status "unhealthy"}} 0)))
     (rm dir)))
+
+(deftest vanished-mounts-are-traced-to-their-root
+  (let [minute 60000
+        docker-made {:dir? true :uid 0 :born (* 100 minute)}
+        fake   {"/"               {:dir? true :uid 0 :born 0}
+                "/home"           {:dir? true :uid 0 :born 0}
+                "/home/u"         {:dir? true :uid 1000 :born 0}
+                "/home/u/keep"    {:dir? true :uid 1000 :born (* 200 minute)}
+                "/home/u/data"    {:dir? true :uid 0 :born (* 10.5 minute)}
+                "/home/u/dev"     docker-made
+                "/home/u/dev/a"   docker-made
+                "/home/u/dev/a/nginx.conf" docker-made
+                "/home/u/used"    docker-made}
+        root   #(mounts/lost-root {:stat   (fn [p] (if (= "/home/u/secret" p)
+                                                     (throw (js/Error. "EACCES"))
+                                                     (fake p)))
+                                   :empty? (fn [p] (not= "/home/u/used" p))}
+                                  % (* 10 minute))]
+    (is (= "/home/u/dev" (root "/home/u/dev/a/nginx.conf")) "replaced by an empty folder")
+    (is (= "/home/u/dev" (root "/home/u/dev/b/c")) "missing below a replaced folder")
+    (is (= "/home/u/gone" (root "/home/u/gone/x/y")) "simply missing")
+    (is (nil? (root "/home/u/keep")) "the user's own, even if newer")
+    (is (nil? (root "/home/u/data")) "created with the container")
+    (is (nil? (root "/home/u/used")) "has something in it")
+    (is (nil? (root "/home/u/secret")) "cannot tell")))
+
+(deftest lost-mounts-of-a-container
+  (let [c {:Created "2026-01-01T00:00:00Z" :State {:Status "exited"}
+           :Mounts [{:Type "bind" :Source "/nonexistent-akashi/a/b"}
+                    {:Type "bind" :Source "/tmp/nonexistent-akashi"}
+                    {:Type "volume" :Source "/nonexistent-akashi/v"}
+                    {:Type "bind" :Source js/__dirname}]}]
+    (is (= [{:source "/nonexistent-akashi/a/b" :root "/nonexistent-akashi"}] (mounts/lost c)))
+    (is (= "/x" (mounts/label "/x")))
+    (is (= "~/x" (mounts/label (str (os/homedir) "/x"))))))
 
 (deftest docker-errors-lead-with-the-cause
   (let [first-line #(first (str/split-lines (docker/readable-error %)))]

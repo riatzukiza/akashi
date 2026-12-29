@@ -73,6 +73,7 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
 .group .count { margin-left: 8px; }
 .group[aria-expanded=true] .group-title { font-weight: 600; }
 .members { margin: 0 0 6px 18px; }
+.members button.link { white-space: normal; overflow-wrap: anywhere; }
 .problems ul + h2 { margin-top: 12px; }
 .roots { margin-bottom: 6px; }
 .links .rel { color: var(--muted); flex: none; }
@@ -87,7 +88,7 @@ input[type=checkbox], input[type=range] { accent-color: var(--accent); }
 dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; }
 dl:empty { display: none; }
 dt { color: var(--muted); }
-dd { overflow-wrap: anywhere; }
+dd { overflow-wrap: anywhere; white-space: pre-line; }
 pre {
   max-height: 320px; overflow: auto; padding: 10px; border-radius: 5px;
   background: var(--ground); font: 12px/1.5 ui-monospace, monospace;

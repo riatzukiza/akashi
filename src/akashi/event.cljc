@@ -7,7 +7,9 @@
 (def ResourceId [:string {:min 3}])
 
 (def Kind
-  [:enum :file :directory :process :repo :branch :commit :container :image :note])
+  [:enum :file :directory :process :repo :branch :commit :container :image
+   :missing ; a folder that containers mount but that is gone
+   :note])
 
 (def Snapshot
   "Everything an adapter currently knows about one resource. An observation is

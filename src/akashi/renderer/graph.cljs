@@ -16,6 +16,7 @@
    :commit    {:color "#4d7f69" :size 4   :label "Commits"}
    :container {:color "#5aa2e0" :size 9   :label "Containers"}
    :image     {:color "#476f99" :size 6   :label "Images"}
+   :missing   {:color "#d46ab8" :size 10  :label "Missing folders"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def ^:private faded "#2a313b")
@@ -75,7 +76,8 @@
          :ringColor (problem-color severity "#000")
          :color  (cond (not on?) faded (= :gone state) "#6b7280" :else color)
          :z      (if on? 1 0)
-         :labels (cond (or (= id selected) (and on? failing?)) "visible" on? "auto" :else "hidden")}))
+         :labels (cond (or (= id selected)
+                             (and on? (or failing? (= :missing kind)))) "visible" on? "auto" :else "hidden")}))
 
 (defn- edge-attrs [{:keys [from to origin]} selected lit]
   (let [user? (= :user origin)

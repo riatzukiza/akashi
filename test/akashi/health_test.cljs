@@ -15,6 +15,9 @@
   (is (= "Ran out of memory" (:cause (problem "exited" 137 :docker/oom? true))))
   (doseq [code [0 130 137 143 nil]] (is (nil? (problem "exited" code))))
   (is (nil? (problem "running" nil)))
+  (is (= "Stopped (exit 1)" (:cause (problem "exited" 1 :docker/lost-folders ["/a"]))))
+  (is (= "Stopped, and a mounted folder is gone"
+         (:cause (problem "exited" 0 :docker/lost-folders ["/a"]))))
   (is (nil? (problem "created" 0)))
   (is (nil? (health/problem {:file/path "/a"}))))
 
@@ -26,4 +29,9 @@
             {:id 5 :cause "c" :severity :stopped}]]
     (is (= [["b" 1 #{3}] ["a" 0 #{1 2}] ["c" 0 #{4 5}]]
            (map (juxt :title :failing :ids) (health/by-cause ps))))
+    (is (= [["/x" #{1 2}] ["/y" #{2}]]
+           (map (juxt :title :ids)
+                (health/by-folder [{:id 1 :severity :stopped :folders ["/x"]}
+                                   {:id 2 :severity :stopped :folders ["/x" "/y"]}
+                                   {:id 3 :severity :stopped}]))))
     (is (= ["p"] (map :title (health/by-project ps))))))

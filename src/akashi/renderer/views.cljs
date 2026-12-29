@@ -16,7 +16,7 @@
 ;; --- left: what is in the graph ----------------------------------------------
 
 (def ^:private kind-order
-  [:directory :file :process :repo :branch :commit :container :image :note])
+  [:directory :file :process :repo :branch :commit :container :image :missing :note])
 
 (defn- kinds []
   (let [counts (<sub [:kind-counts])
@@ -118,12 +118,17 @@
 
 (defn- problems []
   (let [causes   (<sub [:problems/by-cause])
+        folders  (<sub [:problems/by-folder])
         projects (<sub [:problems/by-project])
         failing  (reduce + (map :failing causes))]
     (when (seq causes)
       [:section.problems
        [:h2 (if (pos? failing) (str "Problems, " failing " failing now") "Problems")]
        [:ul (for [g causes] ^{:key (:title g)} [problem-group :cause g])]
+       (when (seq folders)
+         [:<>
+          [:h2 "Missing folders they need"]
+          [:ul (for [g folders] ^{:key (:title g)} [problem-group :folder g])]])
        (when (seq projects)
          [:<>
           [:h2 "Projects with several"]
@@ -220,6 +225,7 @@
 (defn- format-attr [k v]
   (case k
     (:file/modified :git/committed) (date-time-of v)
+    (:docker/lost-mounts :docker/lost-folders) (str/join "\n" v)
     :file/size (str (.toLocaleString v) " bytes")
     (str v)))
 
@@ -323,6 +329,8 @@
             [:p.problem "Gone, or no longer watched. Kept because of what you recorded about it."])
           (when-let [{:keys [severity cause]} (get (<sub [:problems]) id)]
             [:p {:class (if (= :failing severity) "problem" "warn")} cause])
+          (when (= :missing kind)
+            [:p "This folder is gone, but the containers below still mount it. Docker may have put an empty folder in its place."])
           (when text [:p.note text])
           (when (and live? (= :present state)) [actions entity])
           [attributes entity]
