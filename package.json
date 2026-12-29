@@ -2,6 +2,7 @@
   "name": "akashi",
   "version": "0.1.0",
   "private": true,
+  "license": "GPL-3.0-only",
   "description": "An event-sourced graph of local resources and what you know about them",
   "main": "app/main.js",
   "scripts": {

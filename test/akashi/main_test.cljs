@@ -171,7 +171,10 @@
     (is (nil? (root "/home/u/keep")) "the user's own, even if newer")
     (is (nil? (root "/home/u/data")) "created with the container")
     (is (nil? (root "/home/u/used")) "has something in it")
-    (is (nil? (root "/home/u/secret")) "cannot tell")))
+    (is (nil? (root "/home/u/secret")) "cannot tell")
+    (is (= "/gone" (mounts/lost-root {:stat {"/" docker-made} :empty? (constantly false)}
+                                     "/gone/x" (* 10 minute)))
+        "a disk newer than the container is not itself missing")))
 
 (deftest lost-mounts-of-a-container
   (let [c {:Created "2026-01-01T00:00:00Z" :State {:Status "exited"}
