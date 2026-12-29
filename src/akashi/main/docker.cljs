@@ -62,8 +62,24 @@
                (on-status :ok nil)))
       (.catch (fn [e] (on-status :unavailable (.-message e))))))
 
+(defn readable-error
+  "Docker wraps the cause in layers, `outer: inner: cause`, so the useful part comes
+  last. Puts it on the first line, with the full message below it."
+  [message]
+  (let [full  (->> (str/split-lines message)
+                   (remove #(re-find #"^(Error: )?failed to (start|stop|restart|remove) containers" %))
+                   (str/join "\n")
+                   str/trim)
+        full  (str/replace full #"^Error response from daemon: " "")
+        parts (str/split (str/replace full #": unknown$" "") #": ")]
+    (cond
+      (str/blank? full)    message
+      (> (count parts) 3) (str (str/join ": " (take-last 2 parts)) "\n\nDocker said: " full)
+      :else               full)))
+
 (defn act! [resource & args]
-  (util/exec "docker" (concat args [(get-in resource [:attrs :docker/id])]) {:timeout 60000}))
+  (-> (util/exec "docker" (concat args [(get-in resource [:attrs :docker/id])]) {:timeout 60000})
+      (.catch #(throw (js/Error. (readable-error (.-message %)))))))
 
 (defn logs [resource]
   (util/exec "docker" ["logs" "--tail" "200" (get-in resource [:attrs :docker/id])]

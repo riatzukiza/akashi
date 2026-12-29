@@ -168,10 +168,13 @@
 
       :container
       [:div.actions
-       (if (= "running" status)
+       (case status
+         ;; restarting: a crash loop, which only Stop can end
+         ("running" "restarting" "paused")
          [:<>
           [action "Stop" (cmd :docker/stop)]
           [action "Restart" (cmd :docker/restart)]]
+         "removing" nil
          [:<>
           [action "Start" (cmd :docker/start)]
           [action "Remove" (cmd :docker/remove)]])]
@@ -242,7 +245,7 @@
     :resource/removed      "Gone"
     :command/succeeded     (str "Ran " (subs (str (get-in data [:command :command/type])) 1))
     :command/failed        (str "Failed " (subs (str (get-in data [:command :command/type])) 1)
-                                ": " (:error data))
+                                ": " (first (str/split-lines (:error data))))
     :knowledge/tagged      (str "Tagged “" (:tag data) "”")
     :knowledge/untagged    (str "Removed tag “" (:tag data) "”")
     :knowledge/related     (str "Connected as “" (:rel data) "”")

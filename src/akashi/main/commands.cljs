@@ -40,6 +40,7 @@
   (case type
     :file/trash     (str "Move “" (:file/path attrs) "” to the trash?")
     :docker/stop    (str "Stop container “" label "”?")
+    :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
     :process/signal (when-not (= "SIGCONT" signal)
                       (str "Send " signal " to “" label "” (pid " (:process/pid attrs) ")?"))

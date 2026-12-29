@@ -98,7 +98,7 @@ pre {
   padding: 8px 12px; border-radius: 6px; background: var(--raised); border: 1px solid var(--accent);
 }
 .banner.error { border-color: var(--danger); }
-.banner span { max-height: 120px; overflow: auto; overflow-wrap: anywhere; }
+.banner span { max-height: 120px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .empty {
   position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%);
   width: 340px; text-align: center; display: grid; gap: 12px; justify-items: center;

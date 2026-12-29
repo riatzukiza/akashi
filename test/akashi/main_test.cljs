@@ -118,6 +118,21 @@
     (is (= "web" (:resource/label s)))
     (is (not (str/includes? (pr-str s) "hunter2")))))
 
+(deftest docker-errors-lead-with-the-cause
+  (let [first-line #(first (str/split-lines (docker/readable-error %)))]
+    (is (= "failed to bind host port 127.0.0.1:80/tcp: address already in use"
+           (first-line (str "Error response from daemon: failed to set up container networking: "
+                            "driver failed programming external connectivity on endpoint web (ab12): "
+                            "failed to bind host port 127.0.0.1:80/tcp: address already in use\n"
+                            "failed to start containers: 9042"))))
+    (is (= "\"foo\": executable file not found in $PATH"
+           (first-line (str "Error response from daemon: failed to create task for container: "
+                            "OCI runtime create failed: runc create failed: exec: \"foo\": "
+                            "executable file not found in $PATH: unknown"))))
+    (is (= "No such container: x"
+           (docker/readable-error "Error response from daemon: No such container: x")))
+    (is (= "timed out" (docker/readable-error "timed out")))))
+
 (deftest command-validation
   (is (nil? (command/problems {:command/type :file/rename :resource/id "file:/a" :name "b.txt"})))
   (doseq [bad [{:command/type :file/rename :resource/id "file:/a" :name "../b"}
@@ -166,6 +181,29 @@
           (.then (fn [r]
                    (is (:error r))
                    (is (= :command/failed (last-type)))))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (rm dir) (done)))))))
+
+(deftest interrupting-actions-ask-first
+  (async done
+    (let [dir   (tmp) _ (with-store dir)
+          asked (atom [])
+          ui    {:confirm (fn [q] (swap! asked conj q) (js/Promise.resolve false))}
+          c     (store/snapshot "container:x" :container "web" {:docker/id "x"} [])
+          proc  (store/snapshot "process:1@s" :process "vim" {:process/pid 1} [])
+          run   #(commands/execute! ui %)]
+      (store/reconcile! :docker [c])
+      (store/reconcile! :processes [proc])
+      (-> (js/Promise.all
+           (into-array
+            (concat (for [t [:docker/stop :docker/restart :docker/remove]]
+                      (run {:command/type t :resource/id "container:x"}))
+                    [(run {:command/type :process/signal :resource/id "process:1@s"
+                           :signal "SIGTERM"})])))
+          (.then (fn [results]
+                   (is (every? #{{:cancelled true}} results))
+                   (is (= 4 (count @asked)))
+                   (is (every? #(re-find #"web|vim" %) @asked))))
           (.catch #(is (nil? %)))
           (.finally (fn [] (rm dir) (done)))))))
 

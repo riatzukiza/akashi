@@ -115,8 +115,9 @@
 
 (rf/reg-event-fx
  :command/run
- (fn [_ [_ command]]
-   {:ipc/command {:command command :on-result [:command/done command]}}))
+ (fn [{:keys [db]} [_ command]]
+   {:db          (assoc db :toast nil) ; an old error says nothing about this attempt
+    :ipc/command {:command command :on-result [:command/done command]}}))
 
 (rf/reg-event-fx
  :command/done
