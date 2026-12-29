@@ -60,8 +60,28 @@ user data directory, for example to try things out without touching your real lo
 |--------------------|--------|
 | a resource kind    | `Kind` in `event.cljc`, an adapter calling `store/reconcile!`, `kind-style` in `graph.cljs`, `kind-order` in `views.cljs` |
 | an action          | `fields` in `command.cljc`, `run!*` in `main/commands.cljs`, a button in `views.cljs` |
-| a kind of problem  | a rule in `health.cljc` |
+| a kind of problem  | a rule in `health.cljc`, and a query feeding `:problems` in `subs.cljs` if it reads new attributes |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
+
+## Problems
+
+Resources in trouble get a ring on the graph: red for something failing now, amber for
+something that ended or needs a look. The problems panel groups them by shared cause,
+by missing folder and by Compose project, so one root cause shows up as one group.
+
+| Resource   | Flagged when |
+|------------|--------------|
+| Container  | it keeps crashing, fails its health check, is dead, ran out of memory, or stopped with an error |
+| Container  | a folder it mounts is gone; the folder appears on the graph, linked to everything that needs it |
+| Repository | it has unresolved merge conflicts |
+| Process    | it ended but its parent never cleaned it up (a zombie) |
+
+- When Docker starts a container whose folder is gone, it creates an empty one owned by
+  root. Akashi still counts that folder as missing.
+- "Stage all" asks first during a merge conflict, because staging marks it resolved.
+- Exit codes 0, 130, 137 and 143 count as a deliberate stop, so a container that was
+  force-killed is not flagged.
+- Problems are worked out from the log and never stored, so they show in the past too.
 
 ## What is recorded
 
@@ -79,4 +99,6 @@ in the inspector but never written.
 - 5,000 entries per folder, 30 recent commits per repository.
 - Only your own processes, and only once they are 30 seconds old.
 - Processes are not available on Windows.
+- Missing folders are only checked when Docker runs on this machine, and not for
+  temporary folders such as `/tmp`.
 - `datascript` is pinned to 1.5.4: newer versions break posh (see `posh_test.cljs`).
