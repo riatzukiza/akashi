@@ -9,8 +9,22 @@
 
 (defonce ^:private listener (atom nil))
 
-(defn open! [file]
-  (let [events (log/open! file)]
+(def ^:private keep-ms "Thirty days" (* 30 24 60 60 1000))
+
+(def ^:private worth-trimming
+  "Fewer dropped events than this do not justify rewriting the log on startup."
+  1000)
+
+(defn- trim! [file events]
+  (let [trimmed (projection/trim events (- (js/Date.now) keep-ms))]
+    (if (and trimmed (>= (- (count events) (count trimmed)) worth-trimming))
+      (do (log/replace! file trimmed) trimmed)
+      events)))
+
+(defn open!
+  "Reads the log, first trimming what is older than thirty days."
+  [file]
+  (let [events (trim! file (log/open! file))]
     (reset! state {:file   file
                    :events events
                    :known  (reduce projection/track projection/empty-known events)})))

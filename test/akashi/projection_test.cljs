@@ -71,3 +71,70 @@
 (deftest invalid-events-are-refused
   (is (thrown? js/Error (events [:resource/removed {}])))
   (is (thrown? js/Error (events (observed "f:a" {:file/size nil} #{})))))
+
+;; --- trimming ----------------------------------------------------------------
+
+(defn- visible
+  "What a user can tell apart: entity ids and unobserved stubs do not count."
+  [db]
+  {:resources (into {} (map (fn [[id e]]
+                              [id (update (dissoc (d/pull db '[*] e) :db/id) :resource/tags set)]))
+                    (d/q '[:find ?id ?e :where [?e :resource/kind] [?e :resource/id ?id]] db))
+   :edges     (edges db)})
+
+(defn- random-log
+  "Only what the app can produce: users act on resources that are on the graph."
+  [n]
+  (loop [log [] db p/empty-db]
+    (if (= n (count log))
+      log
+      (let [ids    ["f:a" "f:b" "f:c" "f:d"]
+            on     (for [{e :e} (d/datoms db :aevt :resource/kind)]
+                     (:resource/id (d/entity db e)))
+            id     (rand-nth ids)
+            target (when (seq on) (rand-nth on))
+            seen?  (= :present (:resource/state (pull db id)))
+            [source type data]
+            (case (rand-int (if target 9 1))
+              (0 1 2 3) [:files :resource/observed
+                         (second (observed id (rand-nth [{} {:file/size (rand-int 3)} {:file/path id}])
+                                           (into #{} (repeatedly (rand-int 3) #(vector "in" (rand-nth ids))))))]
+              (4 5)     (when seen? [:files :resource/removed {:resource/id id}])
+              6         [:user (rand-nth [:knowledge/tagged :knowledge/untagged])
+                         {:resource/id target :tag (rand-nth ["x" "y"])}]
+              7         [:user (rand-nth [:knowledge/related :knowledge/unrelated])
+                         {:from target :rel "r" :to (rand-nth on)}]
+              8         [:user :knowledge/note-added
+                         {:resource/id (str "note:" (count log)) :text "n" :about target}])
+            event  (when type
+                     (event/check {:event/seq (inc (count log)) :event/at (inc (count log))
+                                   :event/source source :event/type type :event/data data}))]
+        (if event
+          (recur (conj log event) (p/replay db [event]))
+          (recur log db))))))
+
+(deftest trimming-never-changes-the-graph
+  (dotimes [_ 150]
+    (let [log     (random-log 40)
+          cutoff  (+ 2 (rand-int 38))
+          trimmed (p/trim log cutoff)
+          ;; a second pass over an already trimmed log, later on
+          again   (when trimmed (p/trim trimmed (min 40 (+ cutoff 5))))
+          ;; the graph after each prefix, built one event at a time
+          graphs  (fn [log] (mapv visible (reductions #(p/replay %1 [%2]) p/empty-db log)))
+          full    (graphs log)]
+      (doseq [t (remove nil? [trimmed again])]
+        (event/check (first t))
+        (let [short (graphs t)
+              upto  #(max (:event/seq (t (dec %))) (get-in t [0 :event/data :through]))]
+          (is (every? #(= (short %) (full (upto %))) (range (p/earliest t) (inc (count t))))
+              (pr-str cutoff log)))
+        (is (= (filter #(= :user (:event/source %)) log)
+               (filter #(= :user (:event/source %)) t)))
+        (is (= (count log) (+ (dec (count t)) (get-in t [0 :event/data :dropped]))))))))
+
+(deftest nothing-to-trim
+  (is (nil? (p/trim [] 100)))
+  (is (nil? (p/trim (events (observed "f:a" {} #{})) 9999)) "the newest event stays")
+  (is (= 0 (p/earliest [])))
+  (is (= 1 (p/earliest (events (observed "f:a" {} #{}))))))

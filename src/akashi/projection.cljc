@@ -148,6 +148,59 @@
               (assoc m a v)))
           {} facts))
 
+;; --- trimming ----------------------------------------------------------------
+
+(defn trim
+  "Drops events from before `cutoff` (ms) that no longer matter, or returns nil if
+  there are none. Everything the user did stays. Of what adapters saw, the latest
+  observation of each resource that still existed stays, and also the last sighting
+  and removal of those the user recorded something about.
+  Replaying the result gives the same graph at the cutoff and at any later point."
+  [events cutoff]
+  (let [marker     (when (= :log/trimmed (:event/type (first events))) (first events))
+        events     (if marker (rest events) events)
+        [old more] (split-with #(< (:event/at %) cutoff) events)
+        ;; the newest event always stays, since numbering continues from it
+        [old more] (if (seq more) [old more] [(butlast old) (take-last 1 old)])
+        user?      #(= :user (:event/source %))
+        known      (into #{}
+                         (comp (filter user?)
+                               (mapcat #(vals (select-keys (:event/data %)
+                                                           [:resource/id :about :from :to]))))
+                         events)
+        needed     (reduce (fn [m {:event/keys [type data] :as e}]
+                             (let [id (:resource/id data)]
+                               (cond
+                                 (user? e)                  m
+                                 (= :resource/observed type) (assoc m id [e])
+                                 (known id)                  (update m id #(conj (vec (take 1 %)) e))
+                                 :else                       (dissoc m id))))
+                           {} old)
+        needed     (into #{} (comp cat (map :event/seq)) (vals needed))
+        kept       (filter #(or (user? %) (needed (:event/seq %))) old)
+        dropped    (- (count old) (count kept))]
+    (when (pos? dropped)
+      (into [{:event/seq    0
+              :event/at     cutoff
+              :event/source :log
+              :event/type   :log/trimmed
+              :event/data   {:through (:event/seq (last old))
+                             :dropped (+ dropped (get-in marker [:event/data :dropped] 0))}}]
+            cat [kept more]))))
+
+(defn position
+  "How many events at the start of the log have a seq up to and including `n`."
+  [events n]
+  (count (take-while #(<= (:event/seq %) n) events)))
+
+(defn earliest
+  "The first position on the timeline where the whole graph is still known."
+  [events]
+  (let [{:event/keys [type data]} (first events)]
+    (if (= :log/trimmed type)
+      (position events (:through data))
+      (min 1 (count events)))))
+
 ;; --- what adapters diff against (main) ---------------------------------------
 
 (def empty-known {:roots #{} :resources {}})

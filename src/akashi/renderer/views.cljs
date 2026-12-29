@@ -250,6 +250,7 @@
     :knowledge/note-added  "Note added"
     :knowledge/note-removed "Note deleted"
     :workspace/root-added   (str "Started watching " (:path data))
+    :log/trimmed            "Older history trimmed"
     :workspace/root-removed (str "Stopped watching " (:path data))))
 
 (defn- history [id]
@@ -259,7 +260,7 @@
     (for [{:event/keys [seq at] :as e} (<sub [:resource/history id])]
       ^{:key seq}
       [:li [:button.link {:title    (str "See the graph at event " seq)
-                          :on-click #(rf/dispatch [:timeline/seek seq])}
+                          :on-click #(rf/dispatch [:timeline/seek-event seq])}
             [:time (time-of at)] (event-text e)]])]])
 
 (defn- inspection []
@@ -300,14 +301,15 @@
   (let [events (<sub [:events])
         cursor (<sub [:cursor])
         total  (count events)
+        start  (max 1 (<sub [:earliest]))
         shown  (or cursor total)
         event  (when (pos? shown) (nth events (dec shown)))]
     [:footer.timeline {:class (when cursor "past")}
      [:input {:type       "range"
-              :min        1
-              :max        (max 1 total)
-              :value      (max 1 shown)
-              :disabled   (< total 2)
+              :min        start
+              :max        (max start total)
+              :value      (max start shown)
+              :disabled   (<= total start)
               :aria-label "Point in time"
               :on-change  #(let [n (js/parseInt (.. % -target -value) 10)]
                              (rf/dispatch-sync (if (= n total) [:timeline/live] [:timeline/seek n])))}]

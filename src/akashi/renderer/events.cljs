@@ -57,10 +57,17 @@
 (rf/reg-event-fx
  :timeline/seek
  (fn [{:keys [db]} [_ n]]
-   (when (not= n (:cursor db))
+   (when (and (not= n (:cursor db)) (>= n (projection/earliest (:events db))))
      {:db             (assoc db :cursor n :linking nil)
       ;; dragging fires far faster than a long log can be replayed
       :dispatch-later {:ms 60 :dispatch [:timeline/settle n]}})))
+
+(rf/reg-event-fx
+ :timeline/seek-event ; by seq, which is not a position once the log was trimmed
+ (fn [{:keys [db]} [_ n]]
+   (let [events (:events db)]
+     {:dispatch [:timeline/seek (max (projection/earliest events)
+                                     (projection/position events n))]})))
 
 (rf/reg-event-fx
  :timeline/settle

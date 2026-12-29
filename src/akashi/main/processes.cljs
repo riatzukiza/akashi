@@ -29,9 +29,15 @@
 (def ^:private boot-id
   (delay (subs (or (slurp "/proc/sys/kernel/random/boot_id") "--------") 0 8)))
 
+(defn- uptime [] (js/parseFloat (or (slurp "/proc/uptime") "0")))
+
 (defn- read-linux [pid]
   (when-let [stat (slurp (str "/proc/" pid "/stat"))]
-    (update (parse-stat stat) :start #(str @boot-id "-" %))))
+    (let [{:keys [start] :as p} (parse-stat stat)]
+      (assoc p
+             :start (str @boot-id "-" start)
+             ;; in clock ticks since boot; Linux reports 100 a second to programs
+             :age   (- (uptime) (/ (js/parseInt start 10) 100))))))
 
 (defn- list-linux []
   (let [uid (process/getuid)]
@@ -53,12 +59,13 @@
     {:pid   (js/parseInt pid 10)
      :ppid  (js/parseInt ppid 10)
      :start (str/replace start #"\s+" "-")
+     :age   (/ (- (js/Date.now) (js/Date.parse start)) 1000)
      :name  (last (str/split (str/trim comm) #"/"))
      :exe   (str/trim comm)}))
 
 (def ^:private ps-format ["-o" "pid=,ppid=,lstart=,comm="])
 
-(defn- list-all []
+(defn list-all []
   (if linux?
     (js/Promise.resolve (doall (list-linux)))
     (.then (util/exec "ps" (into ["-U" (str (process/getuid))] ps-format)) parse-ps)))
@@ -75,13 +82,13 @@
   [{:keys [pid start]}]
   (str "process:" pid "@" start))
 
-(defonce ^:private previous (atom #{}))
+(def ^:private min-age-s 30)
 
 (defn settled
-  "Only processes already present in the previous poll, or already recorded.
-  Without this every short-lived shell command would be two events forever."
-  [previous-ids known? processes]
-  (filter #(let [id (process-id %)] (or (previous-ids id) (known? id))) processes))
+  "Leaves out processes younger than 30 seconds, unless already recorded. Most
+  processes are shell commands that end sooner; each would be two events."
+  [known? processes]
+  (filter #(or (>= (:age %) min-age-s) (known? (process-id %))) processes))
 
 (defn- describe [by-pid {:keys [pid ppid name exe cwd] :as p}]
   (store/snapshot (process-id p) :process name
@@ -93,9 +100,8 @@
 (defn poll! []
   (.then (list-all)
          (fn [all]
-           (let [stable (settled @previous store/resource all)
+           (let [stable (settled store/resource all)
                  by-pid (into {} (map (juxt :pid identity)) stable)]
-             (reset! previous (into #{} (map process-id) all))
              (store/reconcile! :processes (map #(describe by-pid %) stable))))))
 
 (defn- live-pid

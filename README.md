@@ -71,9 +71,11 @@ in the inspector but never written.
 
 ## Limits
 
-- The log only grows; there is no compaction yet.
+- The timeline goes back 30 days. On startup, older observations are dropped for good
+  once there are 1,000 of them. Your notes, tags, connections and action history, and
+  the last known state of every resource, are always kept.
 - Files ignored by git are left out, unless the folder you add is itself ignored.
 - 5,000 entries per folder, 30 recent commits per repository.
-- Only your own processes, and only those that live longer than one 4-second poll.
+- Only your own processes, and only once they are 30 seconds old.
 - Processes are not available on Windows.
 - `datascript` is pinned to 1.5.4: newer versions break posh (see `posh_test.cljs`).

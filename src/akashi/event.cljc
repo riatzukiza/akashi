@@ -45,6 +45,9 @@
    :knowledge/untagged      Tagging
    :knowledge/related       Relation
    :knowledge/unrelated     Relation
+   ;; always the first event of a log that has been trimmed: up to and including
+   ;; seq `through`, only what is needed to rebuild the graph is left
+   :log/trimmed             [:map {:closed true} [:through pos-int?] [:dropped pos-int?]]
    ;; the audit trail: what the user asked the system to do, and how it went
    :command/succeeded       [:map {:closed true} [:command :map]]
    :command/failed          [:map {:closed true} [:command :map] [:error :string]]})
@@ -53,9 +56,9 @@
   (into [:multi {:dispatch :event/type}]
         (for [[type data] data-schemas]
           [type [:map {:closed true}
-                 [:event/seq pos-int?]
+                 [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker]]
+                 [:event/source [:enum :user :files :processes :git :docker :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

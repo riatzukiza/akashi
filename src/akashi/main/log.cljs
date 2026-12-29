@@ -31,6 +31,17 @@
       (fs/truncateSync file (js/Buffer.byteLength complete "utf8")))
     (parse-lines file (remove str/blank? (.split complete "\n")))))
 
+(defn- serialize [events]
+  (str (str/join "\n" (map (comp pr-str event/check) events)) "\n"))
+
+(defn replace!
+  "Swaps in a new log in one step: a crash leaves either the old one or the new one."
+  [file events]
+  (let [tmp (str file ".tmp")]
+    (fs/rmSync tmp #js {:force true})
+    (fs/writeFileSync tmp (serialize events) #js {:mode 0600 :flush true})
+    (fs/renameSync tmp file)))
+
 (defn append! [file events]
   (when (seq events)
-    (fs/appendFileSync file (str (str/join "\n" (map (comp pr-str event/check) events)) "\n"))))
+    (fs/appendFileSync file (serialize events))))

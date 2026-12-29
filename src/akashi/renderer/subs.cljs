@@ -46,6 +46,8 @@
            :hidden-kinds :search :toast :loaded?]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
+(rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
+
 (rf/reg-sub :live? :<- [:cursor] (fn [cursor _] (nil? cursor)))
 
 (rf/reg-sub

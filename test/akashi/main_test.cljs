@@ -57,8 +57,10 @@
   (is (= {:pid 42 :name "a) (b" :ppid 7 :start "999"}
          (processes/parse-stat
           (str "42 (a) (b) S 7 " (str/join " " (repeat 17 "0")) " 999 0 0\n"))))
-  (is (= [{:pid 1 :ppid 0 :start "Mon-Jan-5-10:00:00-2026" :name "My App" :exe "/x/My App"}]
-         (processes/parse-ps "  1  0 Mon Jan  5 10:00:00 2026 /x/My App\n")))
+  (let [[p] (processes/parse-ps "  1  0 Mon Jan  5 10:00:00 2026 /x/My App\n")]
+    (is (= {:pid 1 :ppid 0 :start "Mon-Jan-5-10:00:00-2026" :name "My App" :exe "/x/My App"}
+           (dissoc p :age)))
+    (is (pos? (:age p))))
   (is (= {:head "main" :changes ["a b.txt" "new" "dir"]}
          (git/parse-status
           (str/join "\u0000" ["# branch.head main"
@@ -67,9 +69,47 @@
                               "? dir/" ""])))))
 
 (deftest short-lived-processes-are-skipped
-  (let [p {:pid 1 :start "s"}]
-    (is (empty? (processes/settled #{} (constantly nil) [p])))
-    (is (= [p] (processes/settled #{"process:1@s"} (constantly nil) [p])))))
+  (let [young {:pid 1 :start "s" :age 5} old {:pid 2 :start "s" :age 31}]
+    (is (= [old] (processes/settled (constantly nil) [young old])))
+    (is (= [young old] (processes/settled #{"process:1@s"} [young old])))))
+
+(deftest process-age-is-real
+  (async done
+    ;; the test runner itself: older than nothing, younger than an hour
+    (-> (processes/list-all)
+        (.then (fn [ps]
+                 (let [me (first (filter #(= js/process.pid (:pid %)) ps))]
+                   (is (< (js/Math.abs (- (:age me) (.uptime js/process))) 2)))))
+        (.catch #(is (nil? %)))
+        (.finally done))))
+
+(deftest old-history-is-trimmed-on-open
+  (let [dir (tmp) file (path/join dir "events.edn")
+        day (* 24 60 60 1000) now (js/Date.now)
+        event (fn [n days-ago source type data]
+                {:event/seq n :event/at (- now (* days-ago day)) :event/source source
+                 :event/type type :event/data data})
+        seen  (fn [n days-ago]
+                (event n days-ago :files :resource/observed
+                       (store/snapshot "file:/a" :file "a" {:file/size n} [])))
+        old   (mapv #(seen % 40) (range 1 1200))
+        note  (event 1200 35 :user :knowledge/note-added {:resource/id "note:1" :text "keep"})
+        fresh [(seen 1201 2) (seen 1202 1)]]
+    (log/open! file)
+    (log/append! file (concat old [note] fresh))
+    (store/open! file)
+    (let [on-disk (log/open! file)]
+      (is (= [0 1199 1200 1201 1202] (map :event/seq on-disk) (map :event/seq (store/events))))
+      (is (= {:through 1200 :dropped 1198} (:event/data (first on-disk))))
+      (is (= 0600 (bit-and 0777 (.-mode (fs/statSync file)))))
+      (is (= ["events.edn"] (vec (fs/readdirSync dir)))))
+    (store/emit! :user [[:knowledge/tagged {:resource/id "file:/a" :tag "t"}]])
+    (is (= 1203 (:event/seq (peek (log/open! file)))) "numbering continues")
+    (testing "too little to be worth a rewrite"
+      (let [before (fs/readFileSync file "utf8")]
+        (store/open! file)
+        (is (= before (fs/readFileSync file "utf8")))))
+    (rm dir)))
 
 (deftest container-environment-is-not-recorded
   (let [s (docker/describe-container
