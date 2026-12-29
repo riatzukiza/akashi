@@ -9,7 +9,8 @@
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.processes :as processes]
-            [akashi.main.store :as store]))
+            [akashi.main.store :as store]
+            [clojure.string :as str]))
 
 (def ^:private expected-kinds
   {:file/open #{:file :directory}
@@ -39,6 +40,11 @@
   [{:command/keys [type] :keys [signal]} {:resource/keys [label] :keys [attrs]}]
   (case type
     :file/trash     (str "Move “" (:file/path attrs) "” to the trash?")
+    ;; to git, staging a conflicted file means its conflict is resolved
+    :git/stage-all  (when-let [files (seq (:git/conflicts attrs))]
+                      (str "Mark conflicts as resolved in " (str/join ", " (take 5 files))
+                           (when (> (count files) 5) (str " and " (- (count files) 5) " more"))
+                           "? Conflict markers still in the files will be staged too."))
     :docker/stop    (str "Stop container “" label "”?")
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")

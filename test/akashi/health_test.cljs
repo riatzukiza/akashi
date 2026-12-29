@@ -19,6 +19,9 @@
   (is (= "Stopped, and a mounted folder is gone"
          (:cause (problem "exited" 0 :docker/lost-folders ["/a"]))))
   (is (nil? (problem "created" 0)))
+  (is (= :failing (:severity (health/problem {:git/repo "/r" :git/conflicts ["a"]}))))
+  (is (= :stopped (:severity (health/problem {:process/pid 1 :process/zombie? true}))))
+  (is (nil? (health/problem {:git/repo "/r" :git/changes 3})))
   (is (nil? (health/problem {:file/path "/a"}))))
 
 (deftest patterns

@@ -23,6 +23,7 @@
         rest* (str/split (str/trim (subs text (inc close))) #"\s+")]
     {:pid   (js/parseInt text 10)
      :name  (subs text (inc open) close)
+     :state (nth rest* 0)
      :ppid  (js/parseInt (nth rest* 1) 10)
      :start (nth rest* 19)}))
 
@@ -53,17 +54,18 @@
 
 (defn parse-ps [text]
   (for [line (str/split-lines text)
-        :let [[_ pid ppid start comm]
-              (re-matches #"\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)" line)]
+        :let [[_ pid ppid state start comm]
+              (re-matches #"\s*(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.+)" line)]
         :when pid]
     {:pid   (js/parseInt pid 10)
      :ppid  (js/parseInt ppid 10)
+     :state (subs state 0 1)
      :start (str/replace start #"\s+" "-")
      :age   (/ (- (js/Date.now) (js/Date.parse start)) 1000)
      :name  (last (str/split (str/trim comm) #"/"))
      :exe   (str/trim comm)}))
 
-(def ^:private ps-format ["-o" "pid=,ppid=,lstart=,comm="])
+(def ^:private ps-format ["-o" "pid=,ppid=,stat=,lstart=,comm="])
 
 (defn list-all []
   (if linux?
@@ -90,9 +92,21 @@
   [known? processes]
   (filter #(or (>= (:age %) min-age-s) (known? (process-id %))) processes))
 
-(defn- describe [by-pid {:keys [pid ppid name exe cwd] :as p}]
+(defonce ^:private zombies (atom #{}))
+
+(defn- lasting-zombies!
+  "Ids of processes that had exited by the previous poll too and were still not
+  collected. Every process is a zombie for an instant when it ends."
+  [processes]
+  (let [now  (into #{} (comp (filter #(= "Z" (:state %))) (map process-id)) processes)
+        both (into #{} (filter @zombies) now)]
+    (reset! zombies now)
+    both))
+
+(defn- describe [by-pid zombie? {:keys [pid ppid name exe cwd] :as p}]
   (store/snapshot (process-id p) :process name
-                  {:process/pid pid :process/name name :process/exe exe}
+                  {:process/pid pid :process/name name :process/exe exe
+                   :process/zombie? (when (zombie? (process-id p)) true)}
                   (cond-> []
                     (by-pid ppid) (conj ["child of" (process-id (by-pid ppid))])
                     (and cwd (files/root-of cwd)) (conj ["working in" (files/file-id cwd)]))))
@@ -101,8 +115,9 @@
   (.then (list-all)
          (fn [all]
            (let [stable (settled store/resource all)
-                 by-pid (into {} (map (juxt :pid identity)) stable)]
-             (store/reconcile! :processes (map #(describe by-pid %) stable))))))
+                 by-pid (into {} (map (juxt :pid identity)) stable)
+                 zombie? (lasting-zombies! stable)]
+             (store/reconcile! :processes (map #(describe by-pid zombie? %) stable))))))
 
 (defn- live-pid
   "The pid, if it still belongs to the process that was observed."

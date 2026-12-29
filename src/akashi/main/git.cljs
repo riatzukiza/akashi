@@ -32,7 +32,8 @@
       (str/starts-with? entry "2 ")
       (recur (rest more) (update acc :changes conj (str/join " " (drop 9 (str/split entry #" " -1)))))
       (str/starts-with? entry "u ")
-      (recur more (update acc :changes conj (str/join " " (drop 10 (str/split entry #" " -1)))))
+      (recur more (update acc :conflicts (fnil conj [])
+                          (str/join " " (drop 10 (str/split entry #" " -1)))))
       (str/starts-with? entry "? ")
       (recur more (update acc :changes conj (str/replace (subs entry 2) #"/$" "")))
       :else (recur more acc))))
@@ -72,14 +73,18 @@
                    "--format=%H%x00%P%x00%an%x00%ct%x00%s%x1e")
               (js/Promise.resolve ""))
             (fn [log]
-              (let [{:keys [head changes]} (parse-status status)]
+              (let [{:keys [head changes conflicts]} (parse-status status)
+                    edges (fn [rel paths]
+                            (for [p (take max-changes paths)]
+                              [rel (files/file-id (path/join repo p))]))]
                 (concat
                  [(store/snapshot (repo-id repo) :repo (path/basename repo)
                                   {:git/repo repo :git/head head
-                                   :git/changes (count changes)}
-                                  (cons ["located at" (files/file-id repo)]
-                                        (for [c (take max-changes changes)]
-                                          ["has changes in" (files/file-id (path/join repo c))])))]
+                                   :git/changes (+ (count changes) (count conflicts))
+                                   :git/conflicts (not-empty conflicts)}
+                                  (concat [["located at" (files/file-id repo)]]
+                                          (edges "has conflicts in" conflicts)
+                                          (edges "has changes in" changes)))]
                  (map #(describe-branch repo %) branches)
                  (->> (str/split log #"\u001e")
                       (map str/trim)

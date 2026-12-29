@@ -45,6 +45,14 @@
  :graph/containers
  '[:find ?id ?a ?v :where [?e :docker/id] [?e :resource/id ?id] [?e ?a ?v]])
 
+(rp/reg-query-sub
+ :graph/conflicts
+ '[:find ?id ?a ?v :where [?e :git/conflicts] [?e :resource/id ?id] [?e ?a ?v]])
+
+(rp/reg-query-sub
+ :graph/zombies
+ '[:find ?id ?a ?v :where [?e :process/zombie? true] [?e :resource/id ?id] [?e ?a ?v]])
+
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
@@ -99,9 +107,9 @@
 
 (rf/reg-sub
  :problems ; by resource id
- :<- [:graph/containers]
+ :<- [:graph/containers] :<- [:graph/conflicts] :<- [:graph/zombies]
  (fn [facts _]
-   (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} facts)]
+   (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} (apply concat facts))]
      (into {}
            (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders] :as e}]]
                    (when-let [p (and (= :present state) (health/problem e))]

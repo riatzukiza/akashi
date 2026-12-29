@@ -55,11 +55,11 @@
     (rm dir)))
 
 (deftest parsing
-  (is (= {:pid 42 :name "a) (b" :ppid 7 :start "999"}
+  (is (= {:pid 42 :name "a) (b" :state "S" :ppid 7 :start "999"}
          (processes/parse-stat
           (str "42 (a) (b) S 7 " (str/join " " (repeat 17 "0")) " 999 0 0\n"))))
-  (let [[p] (processes/parse-ps "  1  0 Mon Jan  5 10:00:00 2026 /x/My App\n")]
-    (is (= {:pid 1 :ppid 0 :start "Mon-Jan-5-10:00:00-2026" :name "My App" :exe "/x/My App"}
+  (let [[p] (processes/parse-ps "  1  0 Ss+ Mon Jan  5 10:00:00 2026 /x/My App\n")]
+    (is (= {:pid 1 :ppid 0 :state "S" :start "Mon-Jan-5-10:00:00-2026" :name "My App" :exe "/x/My App"}
            (dissoc p :age)))
     (is (pos? (:age p))))
   (is (= {:head "main" :changes ["a b.txt" "new" "dir"]}
@@ -255,19 +255,22 @@
           ui    {:confirm (fn [q] (swap! asked conj q) (js/Promise.resolve false))}
           c     (store/snapshot "container:x" :container "web" {:docker/id "x"} [])
           proc  (store/snapshot "process:1@s" :process "vim" {:process/pid 1} [])
-          run   #(commands/execute! ui %)]
+          run   #(commands/execute! ui %)
+          repo  (store/snapshot "repo:/r" :repo "vim-config" {:git/repo "/r" :git/conflicts ["a"]} [])]
+      (store/reconcile! :git [repo])
       (store/reconcile! :docker [c])
       (store/reconcile! :processes [proc])
       (-> (js/Promise.all
            (into-array
             (concat (for [t [:docker/stop :docker/restart :docker/remove]]
                       (run {:command/type t :resource/id "container:x"}))
-                    [(run {:command/type :process/signal :resource/id "process:1@s"
+                    [(run {:command/type :git/stage-all :resource/id "repo:/r"})
+                     (run {:command/type :process/signal :resource/id "process:1@s"
                            :signal "SIGTERM"})])))
           (.then (fn [results]
                    (is (every? #{{:cancelled true}} results))
-                   (is (= 4 (count @asked)))
-                   (is (every? #(re-find #"web|vim" %) @asked))))
+                   (is (= 5 (count @asked)))
+                   (is (every? #(re-find #"web|vim|resolved in a\?" %) @asked))))
           (.catch #(is (nil? %)))
           (.finally (fn [] (rm dir) (done)))))))
 
@@ -290,7 +293,25 @@
           (.then (fn [snapshots]
                    (is (= {:repo 1 :branch 1 :commit 1} (kinds snapshots)))
                    (is (contains? (:edges (first snapshots))
-                                  ["has changes in" (files/file-id (path/join repo "a b"))]))))
+                                  ["has changes in" (files/file-id (path/join repo "a b"))]))
+                   (is (nil? (:git/conflicts (:attrs (first snapshots)))))
+                   ;; two branches that change the same line
+                   (let [commit #(run "-c" "user.name=T" "-c" "user.email=t@example.com"
+                                      "-c" "commit.gpgsign=false" "commit" "-qam" %)]
+                     (commit "Ours")
+                     (run "switch" "-qc" "other" "HEAD~1")
+                     (fs/writeFileSync (path/join repo "a b") "3")
+                     (commit "Theirs")
+                     (try (cp/execFileSync "git" #js ["-C" repo "-c" "user.name=T"
+                                                      "-c" "user.email=t@example.com"
+                                                      "merge" "-q" "main"]
+                                           #js {:stdio "ignore"})
+                          (catch :default _ "exits with 1 on conflicts")))
+                   (git/scan repo)))
+          (.then (fn [[snapshot]]
+                   (is (= ["a b"] (:git/conflicts (:attrs snapshot))))
+                   (is (contains? (:edges snapshot)
+                                  ["has conflicts in" (files/file-id (path/join repo "a b"))]))))
           (.catch #(is (nil? %)))
           (.finally (fn [] (rm dir) (done)))))))
 

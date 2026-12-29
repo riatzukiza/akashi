@@ -112,7 +112,7 @@
        [:ul.links.members
         (for [{:keys [id label project cause]} (sort-by :label (map all ids))]
           ^{:key id}
-          [:li [:button.link {:title    (if (= k :cause) (or project "No Compose project") cause)
+          [:li [:button.link {:title    (if (= k :cause) (or project label) cause)
                               :on-click #(rf/dispatch [:resource/select id])}
                 label]])])]))
 
@@ -174,7 +174,8 @@
                 :on-change   #(reset! text (.. % -target -value))}]
        [:button {:type "submit"} button]])))
 
-(defn- actions [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]}]
+(defn- actions [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
+                 :process/keys [zombie?]}]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))
         run (fn [type k] #(vector :command/run (cmd type k %)))]
     (case kind
@@ -187,11 +188,13 @@
        [prompt-form {:button "Rename" :placeholder "New name" :initial label} (run :file/rename :name)]]
 
       :process
-      [:div.actions
-       [action "Terminate" (cmd :process/signal :signal "SIGTERM")]
-       [action "Kill" (cmd :process/signal :signal "SIGKILL")]
-       [action "Pause" (cmd :process/signal :signal "SIGSTOP")]
-       [action "Resume" (cmd :process/signal :signal "SIGCONT")]]
+      (if zombie?
+        [:p.muted "It has already ended, so signals do nothing. It goes away when its parent, listed under Connections, collects it or ends."]
+        [:div.actions
+         [action "Terminate" (cmd :process/signal :signal "SIGTERM")]
+         [action "Kill" (cmd :process/signal :signal "SIGKILL")]
+         [action "Pause" (cmd :process/signal :signal "SIGSTOP")]
+         [action "Resume" (cmd :process/signal :signal "SIGCONT")]])
 
       :repo
       [:<>
@@ -225,7 +228,7 @@
 (defn- format-attr [k v]
   (case k
     (:file/modified :git/committed) (date-time-of v)
-    (:docker/lost-mounts :docker/lost-folders) (str/join "\n" v)
+    (:docker/lost-mounts :docker/lost-folders :git/conflicts) (str/join "\n" v)
     :file/size (str (.toLocaleString v) " bytes")
     (str v)))
 

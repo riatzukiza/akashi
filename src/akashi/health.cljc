@@ -20,8 +20,16 @@
 (defn problem
   "nil, or {:severity :failing | :stopped, :cause text}. Resources with the same
   problem get the same cause, which is what makes a pattern visible."
-  [{:docker/keys [status exit-code oom? unhealthy? lost-folders]}]
+  [{:docker/keys  [status exit-code oom? unhealthy? lost-folders]
+    :git/keys     [conflicts]
+    :process/keys [zombie?]}]
   (cond
+    (seq conflicts)
+    {:severity :failing :cause "Unresolved merge conflicts"}
+
+    zombie?
+    {:severity :stopped :cause "Process ended, but its parent never cleaned it up"}
+
     (= "restarting" status)
     {:severity :failing :cause (because "Keeps crashing" exit-code)}
 
