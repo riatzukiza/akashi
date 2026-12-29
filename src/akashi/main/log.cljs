@@ -1,0 +1,36 @@
+(ns akashi.main.log
+  "Append-only event log: one EDN map per line."
+  (:require ["fs" :as fs]
+            ["path" :as path]
+            [akashi.event :as event]
+            [cljs.reader :as reader]
+            [clojure.string :as str]))
+
+(defn- parse-lines [file lines]
+  (into []
+        (map-indexed
+         (fn [i line]
+           (try
+             (reader/read-string line)
+             (catch :default e
+               (throw (js/Error. (str "Corrupt event log " file ", line " (inc i)
+                                      ": " (ex-message e))))))))
+        lines))
+
+(defn open!
+  "Reads the log at `file`, creating it if needed. A final line without a newline
+  is a write cut short by a crash: it was never acknowledged, so it is dropped.
+  Damage anywhere else throws instead of silently losing history."
+  [file]
+  (fs/mkdirSync (path/dirname file) #js {:recursive true})
+  (when-not (fs/existsSync file)
+    (fs/writeFileSync file "" #js {:mode 0600}))
+  (let [text     (fs/readFileSync file "utf8")
+        complete (subs text 0 (inc (.lastIndexOf text "\n")))]
+    (when (not= text complete)
+      (fs/truncateSync file (js/Buffer.byteLength complete "utf8")))
+    (parse-lines file (remove str/blank? (.split complete "\n")))))
+
+(defn append! [file events]
+  (when (seq events)
+    (fs/appendFileSync file (str (str/join "\n" (map (comp pr-str event/check) events)) "\n"))))

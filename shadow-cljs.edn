@@ -1,0 +1,30 @@
+{:source-paths ["src" "test"]
+
+ :dependencies [[reagent/reagent "2.0.1"]
+                [re-frame/re-frame "1.4.7"]
+                [re-posh/re-posh "0.3.3"]
+                [denistakeda/posh "0.5.9"]
+                ;; Newest that posh 0.5.9 works with: 1.6 moved conn listeners out of
+                ;; metadata, where posh looks for them. See posh_test.cljs.
+                [datascript/datascript "1.5.4"]
+                [metosin/malli "0.20.4"]]
+
+ ;; Debug builds load the page from here: shadow-cljs refuses its hot-reload
+ ;; socket to file:// pages.
+ :dev-http {8280 {:root "app/public" :host "localhost"}}
+
+ :builds
+ {:main     {:target           :node-script
+             :main             akashi.main.core/main
+             :output-to        "app/main.js"
+             :compiler-options {:infer-externs :auto}}
+
+  :renderer {:target           :browser
+             :output-dir       "app/public/js"
+             :asset-path       "js"
+             :modules          {:renderer {:init-fn akashi.renderer.core/init}}
+             :compiler-options {:infer-externs :auto}}
+
+  :test     {:target    :node-test
+             :output-to "out/test.js"
+             :ns-regexp "-test$"}}}

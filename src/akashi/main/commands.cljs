@@ -1,0 +1,141 @@
+(ns akashi.main.commands
+  "Turns validated commands into effects. `ui` supplies what needs Electron:
+  :confirm, :choose-directory, :open-path, :reveal, :trash."
+  (:require ["crypto" :as crypto]
+            ["fs" :as fs]
+            ["path" :as path]
+            [akashi.command :as command]
+            [akashi.main.docker :as docker]
+            [akashi.main.files :as files]
+            [akashi.main.git :as git]
+            [akashi.main.processes :as processes]
+            [akashi.main.store :as store]))
+
+(def ^:private expected-kinds
+  {:file/open #{:file :directory}
+   :file/reveal #{:file :directory}
+   :file/trash #{:file :directory}
+   :file/rename #{:file :directory}
+   :process/signal #{:process}
+   :git/stage-all #{:repo}
+   :git/commit #{:repo}
+   :git/fetch #{:repo}
+   :git/switch #{:branch}
+   :docker/start #{:container}
+   :docker/stop #{:container}
+   :docker/restart #{:container}
+   :docker/remove #{:container}
+   :knowledge/remove-note #{:note}})
+
+(defn- target [{:command/keys [type] :resource/keys [id]}]
+  (when-let [kinds (expected-kinds type)]
+    (let [r (store/resource id)]
+      (when-not (contains? kinds (:resource/kind r))
+        (throw (js/Error. "That resource no longer exists")))
+      r)))
+
+(defn- question
+  "Asked by the main process, so no renderer code can skip it."
+  [{:command/keys [type] :keys [signal]} {:resource/keys [label] :keys [attrs]}]
+  (case type
+    :file/trash     (str "Move “" (:file/path attrs) "” to the trash?")
+    :docker/stop    (str "Stop container “" label "”?")
+    :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
+    :process/signal (when-not (= "SIGCONT" signal)
+                      (str "Send " signal " to “" label "” (pid " (:process/pid attrs) ")?"))
+    nil))
+
+(defn- git-in [resource & args]
+  (apply git/git (get-in resource [:attrs :git/repo]) args))
+
+(defn- pick [m & ks] (select-keys m ks))
+
+(defn- run!*
+  "Performs the effect. Resolves to nil, or to [event-type data] to record."
+  [ui {:command/keys [type] :keys [name message signal text about] :as cmd} r]
+  (case type
+    :workspace/add-root
+    (.then ((:choose-directory ui))
+           (fn [dir]
+             (if-not dir
+               ::cancelled
+               (let [dir (fs/realpathSync dir)]
+                 (when-not ((store/roots) dir)
+                   [:workspace/root-added {:path dir}])))))
+
+    :workspace/remove-root (when ((store/roots) (:path cmd))
+                             [:workspace/root-removed (pick cmd :path)])
+
+    :file/open   ((:open-path ui) (files/safe-path r))
+    :file/reveal (do ((:reveal ui) (files/safe-path r)) nil)
+    :file/trash  ((:trash ui) (files/safe-path r))
+    :file/rename (let [from (files/safe-path r)
+                       to   (path/join (path/dirname from) name)]
+                   (when ((store/roots) from)
+                     (throw (js/Error. "A workspace root cannot be renamed here")))
+                   (when (fs/existsSync to)
+                     (throw (js/Error. (str "“" name "” already exists"))))
+                   (fs/renameSync from to))
+
+    :process/signal (.then (processes/signal! r signal) (constantly nil))
+
+    :git/stage-all (git-in r "add" "--all")
+    :git/commit    (git-in r "commit" "-m" message)
+    :git/fetch     (git-in r "fetch" "--prune")
+    :git/switch    (git-in r "switch" (get-in r [:attrs :git/branch]))
+
+    :docker/start   (docker/act! r "start")
+    :docker/stop    (docker/act! r "stop")
+    :docker/restart (docker/act! r "restart")
+    :docker/remove  (docker/act! r "rm")
+
+    :knowledge/add-note    [:knowledge/note-added
+                            (cond-> {:resource/id (str "note:" (crypto/randomUUID)) :text text}
+                              about (assoc :about about))]
+    :knowledge/remove-note [:knowledge/note-removed (pick cmd :resource/id)]
+    :knowledge/tag         [:knowledge/tagged (pick cmd :resource/id :tag)]
+    :knowledge/untag       [:knowledge/untagged (pick cmd :resource/id :tag)]
+    :knowledge/relate      [:knowledge/related (pick cmd :from :rel :to)]
+    :knowledge/unrelate    [:knowledge/unrelated (pick cmd :from :rel :to)]))
+
+(defn- record-success! [cmd result]
+  ;; workspace and knowledge commands are fully described by their own event
+  (cond
+    (vector? result) (store/emit! :user [result])
+    (not (#{"workspace" "knowledge"} (namespace (:command/type cmd))))
+    (store/emit! :user [[:command/succeeded {:command cmd}]])))
+
+(defn execute!
+  "Always resolves, to {:ok true}, {:cancelled true} or {:error message}."
+  [ui cmd]
+  (if-let [problems (command/problems cmd)]
+    (js/Promise.resolve {:error (str "Invalid command: " problems)})
+    (-> (js/Promise.resolve)
+        (.then (fn []
+                 (let [r (target cmd)
+                       q (question cmd r)]
+                   (.then (js/Promise.resolve (if q ((:confirm ui) q) true))
+                          (fn [yes?] (if yes? (run!* ui cmd r) ::cancelled))))))
+        (.then (fn [result]
+                 (if (= ::cancelled result)
+                   {:cancelled true}
+                   (do (record-success! cmd result) {:ok true}))))
+        (.catch (fn [e]
+                  (let [message (or (ex-message e) (str e))]
+                    (store/emit! :user [[:command/failed {:command cmd :error message}]])
+                    {:error message}))))))
+
+(defn inspect
+  "Live detail for the inspector. Read-only, and never logged."
+  [id]
+  (-> (js/Promise.resolve)
+      (.then (fn []
+               (let [{:resource/keys [kind] :as r} (store/resource id)]
+                 (case kind
+                   :file                   (files/preview r)
+                   :process                (processes/inspect r)
+                   (:repo :branch :commit) (git/inspect r)
+                   :container              (docker/logs r)
+                   nil))))
+      (.then (fn [text] {:text text}))
+      (.catch (fn [e] {:error (ex-message e)}))))

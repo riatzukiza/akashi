@@ -1,0 +1,25 @@
+{
+  "name": "akashi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "An event-sourced graph of local resources and what you know about them",
+  "main": "app/main.js",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "start": "electron .",
+    "build": "shadow-cljs release main renderer",
+    "test": "shadow-cljs compile test && node out/test.js"
+  },
+  "dependencies": {
+    "chokidar": "^6.0.1",
+    "graphology": "^0.26.0",
+    "graphology-layout-forceatlas2": "^0.10.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sigma": "^4.1.4"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "shadow-cljs": "^3.7.1"
+  }
+}

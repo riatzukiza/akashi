@@ -1,0 +1,197 @@
+(ns akashi.main-test
+  "Main-process code against real temporary directories and a real git."
+  (:require ["child_process" :as cp]
+            ["fs" :as fs]
+            ["os" :as os]
+            ["path" :as path]
+            [akashi.command :as command]
+            [akashi.main.commands :as commands]
+            [akashi.main.docker :as docker]
+            [akashi.main.files :as files]
+            [akashi.main.git :as git]
+            [akashi.main.log :as log]
+            [akashi.main.processes :as processes]
+            [akashi.main.store :as store]
+            [cljs.test :refer [async deftest is testing]]
+            [clojure.string :as str]))
+
+(defn- tmp [] (fs/realpathSync (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))))
+(defn- rm [d] (fs/rmSync d #js {:recursive true :force true}))
+
+(defn- file-snapshot [p]
+  (store/snapshot (files/file-id p) :file (path/basename p) {:file/path p} []))
+
+(defn- with-store
+  "Opens a fresh store with a workspace root; returns the root."
+  [dir]
+  (let [root (path/join dir "work")]
+    (fs/mkdirSync root)
+    (store/open! (path/join dir "events.edn"))
+    (store/emit! :user [[:workspace/root-added {:path root}]])
+    root))
+
+(deftest log-survives-a-torn-write
+  (let [dir (tmp) file (path/join dir "events.edn")]
+    (store/open! file)
+    (store/emit! :user [[:workspace/root-added {:path "/é"}] [:workspace/root-added {:path "/b"}]])
+    (fs/appendFileSync file "{:event/seq 3, :event/a")
+    (is (= [1 2] (map :event/seq (log/open! file))))
+    (store/open! file)
+    (store/emit! :user [[:workspace/root-removed {:path "/b"}]])
+    (is (= [1 2 3] (map :event/seq (log/open! file))))
+    (is (= #{"/é"} (store/roots)))
+    (testing "damage in the middle is reported"
+      (fs/writeFileSync file "{:broken\n{:event/seq 2}\n")
+      (is (thrown-with-msg? js/Error #"line 1" (log/open! file))))
+    (rm dir)))
+
+(deftest reconcile-records-only-changes
+  (let [dir (tmp) root (with-store dir)
+        a (file-snapshot (path/join root "a")) b (file-snapshot (path/join root "b"))]
+    (store/reconcile! :files [a b])
+    (is (nil? (store/reconcile! :files [a b])))
+    (is (= [:resource/removed] (map :event/type (store/reconcile! :files [a]))))
+    (rm dir)))
+
+(deftest parsing
+  (is (= {:pid 42 :name "a) (b" :ppid 7 :start "999"}
+         (processes/parse-stat
+          (str "42 (a) (b) S 7 " (str/join " " (repeat 17 "0")) " 999 0 0\n"))))
+  (is (= [{:pid 1 :ppid 0 :start "Mon-Jan-5-10:00:00-2026" :name "My App" :exe "/x/My App"}]
+         (processes/parse-ps "  1  0 Mon Jan  5 10:00:00 2026 /x/My App\n")))
+  (is (= {:head "main" :changes ["a b.txt" "new" "dir"]}
+         (git/parse-status
+          (str/join "\u0000" ["# branch.head main"
+                              "1 .M N... 100644 100644 100644 aa bb a b.txt"
+                              "2 R. N... 100644 100644 100644 aa bb R100 new" "old"
+                              "? dir/" ""])))))
+
+(deftest short-lived-processes-are-skipped
+  (let [p {:pid 1 :start "s"}]
+    (is (empty? (processes/settled #{} (constantly nil) [p])))
+    (is (= [p] (processes/settled #{"process:1@s"} (constantly nil) [p])))))
+
+(deftest container-environment-is-not-recorded
+  (let [s (docker/describe-container
+           {:Id "abc" :Name "/web" :Image "sha256:1" :State {:Status "running"}
+            :Config {:Image "web:1" :Env ["TOKEN=hunter2"]} :Mounts []})]
+    (is (= "web" (:resource/label s)))
+    (is (not (str/includes? (pr-str s) "hunter2")))))
+
+(deftest command-validation
+  (is (nil? (command/problems {:command/type :file/rename :resource/id "file:/a" :name "b.txt"})))
+  (doseq [bad [{:command/type :file/rename :resource/id "file:/a" :name "../b"}
+               {:command/type :file/rename :resource/id "file:/a" :name ".."}
+               {:command/type :git/commit :resource/id "repo:/a" :message "  "}
+               {:command/type :process/signal :resource/id "process:1" :signal "SIGSEGV"}
+               {:command/type :file/open :resource/id "file:/a" :path "/etc/passwd"}
+               {:command/type :nope}
+               nil]]
+    (is (some? (command/problems bad)) (pr-str bad))))
+
+(deftest paths-cannot-leave-the-workspace
+  (let [dir (tmp) root (with-store dir)
+        outside (path/join dir "outside") link (path/join root "link")]
+    (fs/mkdirSync outside)
+    (fs/writeFileSync (path/join outside "secret") "s")
+    (fs/writeFileSync (path/join root "ok") "hello")
+    (fs/symlinkSync outside link)
+    (is (= "hello" (files/preview (file-snapshot (path/join root "ok")))))
+    (is (thrown? js/Error (files/preview (file-snapshot (path/join outside "secret")))))
+    (is (thrown? js/Error (files/preview (file-snapshot (path/join link "secret")))))
+    (rm dir)))
+
+(deftest commands-are-confirmed-and-audited
+  (async done
+    (let [dir (tmp) root (with-store dir) p (path/join root "a")
+          asked (atom []) trashed (atom [])
+          ui  (fn [answer] {:confirm (fn [q] (swap! asked conj q) (js/Promise.resolve answer))
+                            :trash   (fn [p] (swap! trashed conj p) (js/Promise.resolve))})
+          cmd {:command/type :file/trash :resource/id (files/file-id p)}
+          last-type #(:event/type (peek (store/events)))]
+      (fs/writeFileSync p "x")
+      (store/reconcile! :files [(file-snapshot p)])
+      (-> (commands/execute! (ui false) cmd)
+          (.then (fn [r]
+                   (is (= {:cancelled true} r))
+                   (is (= [] @trashed))
+                   (is (= :resource/observed (last-type)))
+                   (commands/execute! (ui true) cmd)))
+          (.then (fn [r]
+                   (is (= {:ok true} r))
+                   (is (= [p] @trashed))
+                   (is (= 2 (count @asked)))
+                   (is (= :command/succeeded (last-type)))
+                   (commands/execute! (ui true) (assoc cmd :resource/id "file:/nope"))))
+          (.then (fn [r]
+                   (is (:error r))
+                   (is (= :command/failed (last-type)))))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (rm dir) (done)))))))
+
+(deftest git-scan
+  (async done
+    (let [dir  (tmp) repo (path/join dir "r")
+          run  (fn [& args] (cp/execFileSync "git" (into-array (concat ["-C" repo] args))))
+          kinds #(frequencies (map :resource/kind %))]
+      (fs/mkdirSync repo)
+      (run "init" "-q" "-b" "main")
+      (-> (git/scan repo)
+          (.then (fn [snapshots]
+                   (is (= {:repo 1} (kinds snapshots)) "no commits yet")
+                   (fs/writeFileSync (path/join repo "a b") "1")
+                   (run "add" ".")
+                   (run "-c" "user.name=T" "-c" "user.email=t@example.com"
+                        "-c" "commit.gpgsign=false" "commit" "-qm" "First")
+                   (fs/writeFileSync (path/join repo "a b") "2")
+                   (git/scan repo)))
+          (.then (fn [snapshots]
+                   (is (= {:repo 1 :branch 1 :commit 1} (kinds snapshots)))
+                   (is (contains? (:edges (first snapshots))
+                                  ["has changes in" (files/file-id (path/join repo "a b"))]))))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (rm dir) (done)))))))
+
+(defn- until
+  "Resolves once `f` is truthy, or after `ms`, to the last value of `f`."
+  [ms f]
+  (let [deadline (+ (js/Date.now) ms)]
+    (js/Promise.
+     (fn [resolve _]
+       ((fn poll []
+          (let [v (f)]
+            (if (or v (> (js/Date.now) deadline))
+              (resolve v)
+              (js/setTimeout poll 50)))))))))
+
+(deftest git-ignored-files-are-left-out
+  (async done
+    (let [dir    (tmp) root (with-store dir)
+          write! (fn [p text]
+                   (let [p (path/join root p)]
+                     (fs/mkdirSync (path/dirname p) #js {:recursive true})
+                     (fs/writeFileSync p text)))
+          init!  (fn [p] (cp/execFileSync "git" #js ["init" "-q" (path/join root p)]))
+          shown  (fn [] (into #{} (map #(path/relative root (get-in % [:attrs :file/path])))
+                              (store/resources-from :files)))
+          shows  (fn [expected]
+                   (.then (until 5000 #(= expected (shown)))
+                          (fn [_] (is (= expected (shown))))))]
+      ;; the root is no repo itself; the two repos have opposite rules
+      (init! "a") (init! "b")
+      (write! "a/.gitignore" "*.log\nbuild/\n")
+      (write! "a/x.log" "") (write! "a/build/out.js" "") (write! "a/keep.log" "")
+      (cp/execFileSync "git" #js ["-C" (path/join root "a") "add" "-f" "keep.log"])
+      (write! "b/x.log" "")
+      (write! "loose.log" "")
+      (files/sync-roots! (path/join dir "private") (fn [_ _]))
+      (let [base #{"" "a" "a/.gitignore" "a/keep.log" "b" "b/x.log" "loose.log"}]
+        (-> (shows base)
+            (.then (fn []
+                     (write! "a/later.log" "") (write! "a/later.txt" "")
+                     (shows (conj base "a/later.txt"))))
+            (.then (fn []
+                     (write! "a/.gitignore" "*.txt\nbuild/\n")
+                     (shows (conj base "a/x.log" "a/later.log"))))
+            (.catch #(is (nil? %)))
+            (.finally (fn [] (files/stop!) (rm dir) (done))))))))

@@ -1,0 +1,71 @@
+(ns akashi.event
+  "The event vocabulary. The log of these events is the only source of truth;
+  everything else (DataScript, the graph, main's `known` map) is a fold over it."
+  (:require [malli.core :as m]
+            [malli.error :as me]))
+
+(def ResourceId [:string {:min 3}])
+
+(def Kind
+  [:enum :file :directory :process :repo :branch :commit :container :image :note])
+
+(def Snapshot
+  "Everything an adapter currently knows about one resource. An observation is
+  always complete: attrs and edges missing from it are no longer true."
+  [:map {:closed true}
+   [:resource/id ResourceId]
+   [:resource/kind Kind]
+   [:resource/label :string]
+   [:attrs [:map-of :qualified-keyword [:not :nil]]]
+   ;; outgoing edges, as [relation target-id]
+   [:edges [:set [:tuple :string ResourceId]]]])
+
+(def Relation
+  [:map {:closed true}
+   [:from ResourceId]
+   [:rel [:string {:min 1 :max 60}]]
+   [:to ResourceId]])
+
+(def Tagging
+  [:map {:closed true}
+   [:resource/id ResourceId]
+   [:tag [:string {:min 1 :max 60}]]])
+
+(def data-schemas
+  {:workspace/root-added    [:map {:closed true} [:path :string]]
+   :workspace/root-removed  [:map {:closed true} [:path :string]]
+   :resource/observed       Snapshot
+   :resource/removed        [:map {:closed true} [:resource/id ResourceId]]
+   :knowledge/note-added    [:map {:closed true}
+                             [:resource/id ResourceId]
+                             [:text [:string {:min 1}]]
+                             [:about {:optional true} ResourceId]]
+   :knowledge/note-removed  [:map {:closed true} [:resource/id ResourceId]]
+   :knowledge/tagged        Tagging
+   :knowledge/untagged      Tagging
+   :knowledge/related       Relation
+   :knowledge/unrelated     Relation
+   ;; the audit trail: what the user asked the system to do, and how it went
+   :command/succeeded       [:map {:closed true} [:command :map]]
+   :command/failed          [:map {:closed true} [:command :map] [:error :string]]})
+
+(def Event
+  (into [:multi {:dispatch :event/type}]
+        (for [[type data] data-schemas]
+          [type [:map {:closed true}
+                 [:event/seq pos-int?]
+                 [:event/at pos-int?]
+                 [:event/source [:enum :user :files :processes :git :docker]]
+                 [:event/type [:= type]]
+                 [:event/data data]]])))
+
+(def ^:private valid-event? (m/validator Event))
+(def ^:private explain-event (m/explainer Event))
+
+(defn check
+  "Returns the event, or throws. Nothing invalid may reach the log."
+  [event]
+  (if (valid-event? event)
+    event
+    (throw (ex-info "Invalid event"
+                    {:event event :errors (me/humanize (explain-event event))}))))

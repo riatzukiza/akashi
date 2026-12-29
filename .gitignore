@@ -1,0 +1,12 @@
+node_modules/
+.shadow-cljs/
+.cpcache/
+.clj-kondo/.cache/
+.lsp/
+.nrepl-port
+out/
+.dev/
+app/main.js
+app/main.js.map
+app/cljs-runtime/
+app/public/js/

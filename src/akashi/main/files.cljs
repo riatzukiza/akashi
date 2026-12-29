@@ -1,0 +1,167 @@
+(ns akashi.main.files
+  "Watches the workspace roots."
+  (:require ["chokidar" :as chokidar]
+            ["fs" :as fs]
+            ["path" :as path]
+            [akashi.main.ignore :as ignore]
+            [akashi.main.store :as store]
+            [akashi.main.util :as util]))
+
+(def max-entries
+  "Per root. Beyond this the graph stops being readable and watches get costly."
+  5000)
+
+(def ignored-names
+  "Skipped everywhere, also outside git repositories."
+  #{".git" "node_modules" ".shadow-cljs" ".cpcache" ".venv" "__pycache__" ".cache"})
+
+(defn file-id [p] (str "file:" p))
+
+(defonce ^:private watchers (atom {}))
+
+(defn root-of [p]
+  (first (filter #(util/inside? % p) (store/roots))))
+
+(defn- describe [root p]
+  (when-let [stat (try (fs/lstatSync p) (catch :default _ nil))]
+    (let [dir? (.isDirectory stat)]
+      (store/snapshot (file-id p)
+                      (if dir? :directory :file)
+                      (path/basename p)
+                      (cond-> {:file/path p}
+                        (not dir?) (assoc :file/size (.-size stat)
+                                          :file/modified (js/Math.round (.-mtimeMs stat))))
+                      (when (not= p root)
+                        [["in" (file-id (path/dirname p))]])))))
+
+(defn- known-under [root]
+  (filter #(util/inside? root (get-in % [:attrs :file/path]))
+          (store/resources-from :files)))
+
+(defn- watch-root! [root private-dir on-status on-rules-changed]
+  (let [seen    (atom #{})
+        pending (atom #{})
+        ready?  (atom false)
+        closed? (atom false)
+        full?   (atom false)
+        repos   (atom #{root})
+        hidden  (atom (ignore/existing root))
+        ;; someone who adds an ignored folder by hand wants to see what is in it
+        filter? (not (contains? @hidden root))
+        enter-repo! (fn [p]
+                      (when (and (not (@repos p)) (fs/existsSync (path/join p ".git")))
+                        (swap! repos conj p)
+                        (swap! hidden into (ignore/existing p))))
+        ignored (fn [p _stats]
+                  (cond
+                    (= p root) false
+                    (contains? ignored-names (path/basename p)) true
+                    ;; our own log: watching it would record itself forever
+                    (util/inside? private-dir p) true
+                    (and filter? (contains? @hidden p)) true
+                    (contains? @seen p) false
+                    (>= (count @seen) max-entries) (do (reset! full? true) true)
+                    :else (do (enter-repo! p) (swap! seen conj p) false)))
+        watcher (chokidar/watch root #js {:ignored                ignored
+                                          :followSymlinks         false
+                                          :ignorePermissionErrors true})
+        record! (fn [paths ignored-paths]
+                  (when-not @closed?
+                    (doseq [p ignored-paths]
+                      (swap! seen disj p)
+                      (.unwatch watcher p))
+                    (let [news (map (juxt identity #(when-not (ignored-paths %) (describe root %)))
+                                    paths)]
+                      (store/update! :files
+                                     (keep second news)
+                                     (keep (fn [[p s]] (when-not s (file-id p))) news)))))
+        ;; batching turns a burst of writes to one file into one event a second
+        flush!  (fn []
+                  (when (and @ready? (seq @pending))
+                    (let [paths @pending]
+                      (reset! pending #{})
+                      (-> (if filter?
+                            (ignore/check @repos (disj paths root))
+                            (js/Promise.resolve #{}))
+                          (.then #(record! paths %))
+                          (.catch #(js/console.error "could not record files:" %))))))
+        timer   (js/setInterval flush! 1000)
+        note!   (fn [p]
+                  (swap! pending conj p)
+                  (when (and @ready? filter? (= ".gitignore" (path/basename p)))
+                    (on-rules-changed root)))]
+    (doto watcher
+      (.on "add" note!)
+      (.on "addDir" note!)
+      (.on "change" note!)
+      (.on "unlink" (fn [p] (swap! seen disj p) (note! p)))
+      (.on "unlinkDir" (fn [p] (swap! seen disj p) (note! p)))
+      (.on "error" (fn [e] (js/console.error "watch error:" (.-message e))))
+      (.on "ready"
+           (fn []
+             ;; deleted while we were not running, or ignored since
+             (doseq [r (known-under root)] (note! (get-in r [:attrs :file/path])))
+             (reset! ready? true)
+             (flush!)
+             (on-status root (if @full? :limited :ok)))))
+    {:close (fn []
+              (reset! closed? true)
+              (js/clearInterval timer)
+              (.close watcher))}))
+
+(defn sync-roots!
+  "Starts and stops watchers to match the roots in the log."
+  [private-dir on-status]
+  (let [roots (store/roots)]
+    (doseq [[root {:keys [close]}] @watchers :when (not (roots root))]
+      (close)
+      (swap! watchers dissoc root)
+      ;; nested roots: keep what another root still covers
+      (store/update! :files []
+                     (->> (known-under root)
+                          (remove #(root-of (get-in % [:attrs :file/path])))
+                          (map :resource/id))))
+    (doseq [root roots :when (not (@watchers root))]
+      (if (fs/existsSync root)
+        (swap! watchers assoc root
+               (watch-root! root private-dir on-status
+                            ;; different rules can reveal files as well as hide them
+                            (fn [root]
+                              (when-let [{:keys [close]} (@watchers root)]
+                                (close)
+                                (swap! watchers dissoc root)
+                                (sync-roots! private-dir on-status)))))
+        (on-status root :missing)))))
+
+(defn stop! []
+  (doseq [{:keys [close]} (vals @watchers)] (close))
+  (reset! watchers {}))
+
+(defn safe-path
+  "Path of a known file, re-checked at the moment of use: a parent directory may
+  have been swapped for a symlink leading out of the workspace."
+  [resource]
+  (let [p    (get-in resource [:attrs :file/path])
+        real (path/join (fs/realpathSync (path/dirname p)) (path/basename p))]
+    (when-not (root-of p)
+      (throw (js/Error. "That file is outside the workspace")))
+    (when-not (or (contains? (store/roots) p) (root-of real))
+      (throw (js/Error. "That path now leads outside the workspace")))
+    p))
+
+(def ^:private preview-bytes 65536)
+
+(defn preview [resource]
+  (let [p    (safe-path resource)
+        stat (fs/lstatSync p)]
+    (when (.isFile stat)
+      (let [fd  (fs/openSync p "r")
+            buf (js/Buffer.alloc (min preview-bytes (.-size stat)))]
+        (try
+          (let [n (fs/readSync fd buf 0 (.-length buf) 0)]
+            (cond
+              (zero? n)                          "(empty file)"
+              (.includes (.subarray buf 0 n) 0)  "(binary file)"
+              :else (cond-> (.toString buf "utf8" 0 n)
+                      (> (.-size stat) n) (str "\n… (preview cut at 64 KB)"))))
+          (finally (fs/closeSync fd)))))))
