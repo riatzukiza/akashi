@@ -237,6 +237,7 @@
   (case k
     (:file/modified :git/committed) (date-time-of v)
     (:docker/lost-mounts :docker/lost-folders :git/conflicts) (str/join "\n" v)
+    :project/duplicates (str/join "\n" (map #(str/replace % #"^package:npm:" "") v))
     :file/size (str (.toLocaleString v) " bytes")
     (str v)))
 
@@ -338,8 +339,12 @@
            [:button.quiet {:aria-label "Close" :on-click #(rf/dispatch [:resource/select nil])} "×"]]
           (when (= :gone state)
             [:p.problem "Gone, or no longer watched. Kept because of what you recorded about it."])
-          (when-let [{:keys [severity cause]} (get (<sub [:problems]) id)]
-            [:p {:class (if (= :failing severity) "problem" "warn")} cause])
+          (when-let [{:keys [severity cause circle]} (get (<sub [:problems]) id)]
+            [:<>
+             [:p {:class (if (= :failing severity) "problem" "warn")} cause]
+             (when circle
+               [:p "This one needs, and is needed by, "
+                (str/join ", " (sort (map (comp :label (<sub [:nodes-by-id])) (disj circle id)))) "."])])
           (when (= :missing kind)
             [:p "This folder is gone, but the containers below still mount it. Docker may have put an empty folder in its place."])
           (when text [:p.note text])

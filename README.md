@@ -74,6 +74,8 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 | Container  | it keeps crashing, fails its health check, is dead, ran out of memory, or stopped with an error |
 | Container  | a folder it mounts is gone; the folder appears on the graph, linked to everything that needs it |
 | Repository | it has unresolved merge conflicts |
+| Namespace  | it is part of a circle of namespaces that require each other |
+| Project    | npm installed several versions of the same package for it |
 | Process    | it ended but its parent never cleaned it up (a zombie) |
 
 - When Docker starts a container whose folder is gone, it creates an empty one owned by
@@ -93,7 +95,7 @@ is needed.
   and links are read from `package-lock.json` and from what shadow-cljs saved in
   `.shadow-cljs/classpath.edn`. No package manager is run and nothing is downloaded.
 - **Namespaces** are Clojure and ClojureScript files, linked to the namespaces and
-  packages they require. Clojure's and ClojureScript's own are left out.
+  packages they require. Macros are a separate link, "uses macros from". Clojure's and ClojureScript's own are left out.
 
 ## What is recorded
 

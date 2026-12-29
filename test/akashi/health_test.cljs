@@ -38,3 +38,10 @@
                                    {:id 2 :severity :stopped :folders ["/x" "/y"]}
                                    {:id 3 :severity :stopped}]))))
     (is (= ["p"] (map :title (health/by-project ps))))))
+
+(deftest circles-are-found
+  (is (= {} (health/circles [[:a :b] [:b :c] [:a :c]])))
+  (is (= {:a #{:a :b} :b #{:a :b} :d #{:d :e :f} :e #{:d :e :f} :f #{:d :e :f}}
+         (health/circles [[:x :a] [:a :b] [:b :a] [:b :between] [:between :d]
+                          [:d :e] [:e :f] [:f :d] [:f :y]]))
+      "a node between two circles is on neither"))

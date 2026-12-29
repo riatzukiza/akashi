@@ -53,6 +53,10 @@
  :graph/zombies
  '[:find ?id ?a ?v :where [?e :process/zombie? true] [?e :resource/id ?id] [?e ?a ?v]])
 
+(rp/reg-query-sub
+ :graph/duplicates
+ '[:find ?id ?a ?v :where [?e :project/duplicates] [?e :resource/id ?id] [?e ?a ?v]])
+
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
@@ -106,8 +110,26 @@
 ;; --- problems ----------------------------------------------------------------
 
 (rf/reg-sub
+ :requires
+ :<- [:graph/edges]
+ (fn [edges _]
+   (into #{} (keep (fn [[_ from to rel origin]]
+                     (when (and (= "requires" rel) (= :observed origin)) [from to])))
+         edges)))
+
+(rf/reg-sub :circles :<- [:requires] (fn [edges _] (health/circles edges)))
+
+(rf/reg-sub
  :problems ; by resource id
- :<- [:graph/containers] :<- [:graph/conflicts] :<- [:graph/zombies]
+ :<- [:problems/of-one] :<- [:circles] :<- [:nodes-by-id]
+ (fn [[problems circles nodes] _]
+   (into problems
+         (for [[id ids] circles :let [{:keys [label]} (nodes id)] :when label]
+           [id (assoc (health/circular ids) :id id :label label)]))))
+
+(rf/reg-sub
+ :problems/of-one ; those a resource shows by itself
+ :<- [:graph/containers] :<- [:graph/conflicts] :<- [:graph/zombies] :<- [:graph/duplicates]
  (fn [facts _]
    (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} (apply concat facts))]
      (into {}
@@ -124,8 +146,8 @@
 (rf/reg-sub
  :focused-ids ; members of the group picked in the problems list
  :<- [:focus] :<- [:problems/by-cause] :<- [:problems/by-folder] :<- [:problems/by-project]
- :<- [:nodes-by-id]
- (fn [[[k title] causes folders projects nodes] _]
+ :<- [:nodes-by-id] :<- [:problems]
+ (fn [[[k title] causes folders projects nodes problems] _]
    (when k
      (let [ids (some #(when (= title (:title %)) (:ids %))
                      (case k :cause causes :folder folders :project projects))]
@@ -133,7 +155,7 @@
          (into (set ids) (keep (fn [[id n]]
                                  (when (and (= :missing (:kind n)) (= title (:label n))) id)))
                nodes)
-         ids)))))
+         (into (set ids) (mapcat (comp :involves problems)) ids))))))
 
 (rf/reg-sub
  :lit ; what stays bright on the graph: a search, or else the picked group

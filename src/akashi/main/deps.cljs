@@ -154,9 +154,9 @@
           (let [form (reader/read {:read-cond :allow :features features :eof nil} in)]
             (if (and (seq? form) (= 'ns (first form))) form (recur (dec tries)))))))))
 
-(defn- required [form]
+(defn- required [form clauses]
   (for [[clause & specs] (filter seq? form)
-        :when (#{:require :require-macros :use :use-macros} clause)
+        :when (clauses clause)
         spec  specs
         :let  [lib (if (vector? spec) (first spec) spec)]
         :when (and (or (symbol? lib) (string? lib))
@@ -165,11 +165,23 @@
     lib))
 
 (defn parse-ns
-  "{:name :requires}, for both Clojure and ClojureScript, or nil."
-  [text]
-  (let [forms (keep #(read-ns-form text %) [#{:cljs} #{:clj}])]
-    (when-let [n (second (first forms))]
-      {:name (str n) :requires (disj (into #{} (mapcat required) forms) n)})))
+  "{:name :needs}, or nil. `platforms` are those the file is for. :needs has
+  [platform lib] pairs; :macros is a platform of its own, since macros are Clojure
+  code that ClojureScript only uses while compiling."
+  [text platforms]
+  (let [forms (keep (fn [p] (when-let [f (read-ns-form text #{p})] [p f])) platforms)]
+    (when-let [n (second (second (first forms)))]
+      {:name  (str n)
+       :needs (into #{}
+                    (remove #(= n (second %)))
+                    (for [[platform form] forms
+                          [as clauses]    {platform #{:require :use}
+                                           :macros  #{:require-macros :use-macros}}
+                          lib             (required form clauses)]
+                      [as lib]))})))
+
+(defn- platforms-of [p]
+  (case (path/extname p) ".clj" [:clj] ".cljs" [:cljs] [:cljs :clj]))
 
 (def ^:private language
   "What every namespace uses says nothing about any of them."
@@ -221,6 +233,18 @@
          (for [[sym version] (:dependencies (read-edn (path/join dir "shadow-cljs.edn")))]
            [(maven-name sym) (str version)]))))
 
+(defn duplicates
+  "Ids of npm packages that a project has in more than one version. Maven always
+  settles on one."
+  [{:keys [packages] :as ecosystem}]
+  (->> (nearest js/Infinity ecosystem)
+       (group-by #(:name (packages %)))
+       vals
+       (filter next)
+       (into [] cat)
+       sort
+       vec))
+
 (defn- read-project [dir manifest-paths]
   (let [^js manifest (or (read-json (path/join dir "package.json")) #js {})
         classpath    (when (some #(= "shadow-cljs.edn" (path/basename %)) manifest-paths)
@@ -233,6 +257,7 @@
      :label     (or (.-name manifest) (path/basename dir))
      :manifests manifest-paths
      :total     (reduce + (map #(count (nearest js/Infinity %)) (vals ecosystems)))
+     :duplicates (not-empty (duplicates (:npm ecosystems)))
      :direct    (for [[k e] ecosystems, [id rel] (:direct e) :when ((shown k) id)] [rel id])
      :packages  (into {} (for [[k e] ecosystems, id (shown k)]
                            [id (-> (get-in e [:packages id])
@@ -248,10 +273,11 @@
                         :when (and (ids n) (not (language n)))]
                     [jar (ids n)]))}))
 
-(defn- describe-project [{:keys [dir label manifests total direct packages]}]
+(defn- describe-project [{:keys [dir label manifests total direct packages duplicates]}]
   (store/snapshot (project-id dir) :project label
                   {:project/path dir
                    :project/packages total
+                   :project/duplicates duplicates
                    :project/packages-shown (when (< (count packages) total) (count packages))}
                   (concat direct (map #(vector "described by" (files/file-id %)) manifests))))
 
@@ -272,30 +298,33 @@
                        (or (by-dir dir)
                            (let [parent (path/dirname dir)] (when (not= parent dir) (recur parent))))))
         parsed     (for [p sources
-                         :let [n (cached p (comp parse-ns slurp))]
+                         :let [n (cached p #(parse-ns (slurp %) (platforms-of %)))]
                          :when n]
                      (assoc n :path p :project (project-of p)))
         by-name    (group-by :name parsed)
         in-jars    (into {} (for [{:keys [dir jars]} projects]
                               [dir (into {} (for [[jar id] jars, n (cached jar jar-namespaces)]
                                               [n id]))]))]
-    (for [{:keys [name requires path project]} parsed]
+    (for [{:keys [name needs path project]} parsed]
       (store/snapshot
        (ns-id path) :namespace name
        {:namespace/name name :namespace/path path}
        (cons ["defined in" (files/file-id path)]
-             (mapcat (fn [lib]
+             (mapcat (fn [[platform lib]]
                        (if (string? lib)
                          (when-let [id (get (:npm-names project) (npm-name lib))]
                            [["requires" id]])
-                         (let [found (by-name (str lib))
+                         (let [rel   (if (= :macros platform) "uses macros from" "requires")
+                               runs? (fn [f] (some #{(if (= :macros platform) :clj platform)}
+                                                   (platforms-of (:path f))))
+                               found (filter runs? (by-name (str lib)))
                                ours  (filter #(= (:dir project) (:dir (:project %))) found)]
                            (if (seq found)
                              (for [f (if (seq ours) ours found) :when (not= path (:path f))]
-                               ["requires" (ns-id (:path f))])
+                               [rel (ns-id (:path f))])
                              (when-let [id (get-in in-jars [(:dir project) (str lib)])]
-                               [["requires" id]])))))
-                     requires))))))
+                               [[rel id]])))))
+                     needs))))))
 
 (defn describe
   "Snapshots for everything the files at `paths` declare or require."

@@ -361,14 +361,16 @@
             (.finally (fn [] (files/stop!) (rm dir) (done))))))))
 
 (deftest namespaces-are-read-for-both-platforms
-  (is (= {:name "a.b" :requires #{'x.y 'z.core 'only.clj 'only.cljs "react-dom/client"}}
+  (is (= {:name "a.b" :needs #{[:cljs 'x.y] [:clj 'x.y] [:cljs 'z.core] [:clj 'z.core]
+                                [:clj 'only.clj] [:cljs 'only.cljs] [:macros 'm.n]
+                                [:cljs "react-dom/client"] [:clj "react-dom/client"]}}
          (deps/parse-ns
           "(ns ^:dev a.b \"doc\"
              (:require [x.y :as y] z.core [alias.only :as-alias o] [\"react-dom/client\" :as c]
                        #?(:clj [only.clj] :cljs [only.cljs]))
-             (:require-macros [a.b]))
-           (def broken #(")))
-  (is (nil? (deps/parse-ns "{:not :code}"))))
+             (:require-macros [a.b] [m.n]))
+           (def broken #(" [:cljs :clj])))
+  (is (nil? (deps/parse-ns "{:not :code}" [:clj]))))
 
 (deftest npm-packages-resolve-like-node
   (let [lock #js {:packages
@@ -387,6 +389,7 @@
     (is (= #{(id "b@1.5.0")} (:needs (packages (id "a@1.0.0")))) "its own copy wins")
     (is (= #{(id "b@2.0.0") (id "a@1.0.0")} (:needs (packages (id "c@3.0.0")))))
     (is (not (contains? packages (id "@s/mac@1.0.0"))) "for another platform")
+    (is (= [(id "b@1.5.0") (id "b@2.0.0")] (deps/duplicates found)))
     (is (= 5 (count (deps/nearest 100 found))) "cycles end")
     (is (= (set (keys direct)) (deps/nearest 3 found)) "closest first")))
 
@@ -430,4 +433,18 @@
     (is (= #{b} (needs)))
     (poll! [])
     (is (empty? (store/resources-from :deps)))
+    (rm dir)))
+
+(deftest requires-stay-on-their-platform
+  (let [dir   (tmp) root (with-store dir)
+        write (fn [p text] (fs/writeFileSync (path/join root p) text) (path/join root p))
+        ps    [(write "a.clj" "(ns a (:require [b]))") (write "a.cljs" "(ns a)")
+               (write "b.clj" "(ns b)") (write "b.cljs" "(ns b (:require [a]) (:require-macros [a]))")]
+        id    #(str "namespace:" (path/join root %))]
+    (store/reconcile! :files (map file-snapshot ps))
+    (deps/poll!)
+    (is (contains? (:edges (store/resource (id "a.clj"))) ["requires" (id "b.clj")]))
+    (is (= #{["requires" (id "a.cljs")] ["uses macros from" (id "a.clj")]}
+           (disj (:edges (store/resource (id "b.cljs"))) ["defined in" (files/file-id (path/join root "b.cljs"))]))
+        "the macros needing b is no circle")
     (rm dir)))

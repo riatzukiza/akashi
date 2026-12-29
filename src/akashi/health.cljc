@@ -22,10 +22,14 @@
   problem get the same cause, which is what makes a pattern visible."
   [{:docker/keys  [status exit-code oom? unhealthy? lost-folders]
     :git/keys     [conflicts]
-    :process/keys [zombie?]}]
+    :process/keys [zombie?]
+    :project/keys [duplicates]}]
   (cond
     (seq conflicts)
     {:severity :failing :cause "Unresolved merge conflicts"}
+
+    (seq duplicates)
+    {:severity :stopped :cause "Several versions of the same package" :involves duplicates}
 
     zombie?
     {:severity :stopped :cause "Process ended, but its parent never cleaned it up"}
@@ -51,6 +55,33 @@
      :cause    (if (= "running" status)
                  "Running, but a mounted folder is gone"
                  "Stopped, and a mounted folder is gone")}))
+
+(defn- reachable [next-of from]
+  (loop [seen #{} [n & more] (next-of from)]
+    (cond (nil? n)  seen
+          (seen n)  (recur seen more)
+          :else     (recur (conj seen n) (into more (next-of n))))))
+
+(defn circles
+  "{id #{ids}}: for each node on a cycle of [from to] `edges`, all that need each
+  other, itself included."
+  [edges]
+  (let [on-both-sides (fn [edges]
+                        (let [froms (into #{} (map first) edges)
+                              tos   (into #{} (map second) edges)]
+                          (filterv (fn [[a b]] (and (tos a) (froms b))) edges)))
+        ;; what nothing needs, or needs nothing, is on no cycle: usually everything
+        left    (loop [edges (vec edges)]
+                  (let [fewer (on-both-sides edges)]
+                    (if (= (count fewer) (count edges)) edges (recur fewer))))
+        next-of (reduce (fn [m [a b]] (update m a (fnil conj ()) b)) {} left)
+        reach   (into {} (map (juxt identity #(reachable next-of %))) (keys next-of))]
+    (into {}
+          (for [[n found] reach :when (found n)]
+            [n (into #{} (filter #(contains? (reach %) n)) found)]))))
+
+(defn circular [ids]
+  {:severity :failing :cause "Namespaces that require each other" :circle ids})
 
 (defn- failing-first [groups]
   (sort-by (juxt #(if (pos? (:failing %)) 0 1) (comp - count :ids) :title) groups))

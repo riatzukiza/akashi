@@ -54,7 +54,7 @@
 
 (def ^:private directed
   "Relations drawn with an arrow, because which way they point is the point."
-  #{"depends on" "develops with" "requires"})
+  #{"depends on" "develops with" "requires" "uses macros from"})
 
 (defn- emphasis
   "Which nodes stay lit: `matches` (a set of ids), else the selection and its neighbours."
