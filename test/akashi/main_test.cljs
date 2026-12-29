@@ -216,9 +216,47 @@
     (fs/writeFileSync (path/join outside "secret") "s")
     (fs/writeFileSync (path/join root "ok") "hello")
     (fs/symlinkSync outside link)
-    (is (= "hello" (files/preview (file-snapshot (path/join root "ok")))))
+    (is (= "hello" (:text (files/preview (file-snapshot (path/join root "ok"))))))
     (is (thrown? js/Error (files/preview (file-snapshot (path/join outside "secret")))))
     (is (thrown? js/Error (files/preview (file-snapshot (path/join link "secret")))))
+    (rm dir)))
+
+(deftest files-are-only-written-over-what-was-read
+  (async done
+    (let [dir (tmp) root (with-store dir) p (path/join root "a")
+          r    (file-snapshot p)
+          save (fn [version text]
+                 (commands/execute! {} {:command/type :file/write :resource/id (files/file-id p)
+                                        :version version :text text}))
+          disk #(fs/readFileSync p "utf8")]
+      (fs/writeFileSync p "one\r\ntwo\r\n" #js {:mode 0755})
+      (store/reconcile! :files [r])
+      (let [{:keys [text version]} (files/preview r)]
+        (is (= "one\ntwo\n" text))
+        (-> (save version "secret\nthree\n")
+            (.then (fn [result]
+                     (is (= {:ok true} result))
+                     (is (= "secret\r\nthree\r\n" (disk)) "line ends stay as they were")
+                     (is (= 0755 (bit-and 0777 (.-mode (fs/statSync p)))))
+                     (save version "mine")))
+            (.then (fn [{:keys [error]}]
+                     (is (re-find #"changed on disk" error))
+                     (is (= "secret\r\nthree\r\n" (disk)))
+                     (is (not (re-find #"secret|mine" (fs/readFileSync (path/join dir "events.edn") "utf8")))
+                         "contents are never recorded")))
+            (.catch #(is (nil? %)))
+            (.finally (fn [] (rm dir) (done))))))))
+
+(deftest what-an-editor-would-damage-is-read-only
+  (let [dir (tmp) root (with-store dir) p (path/join root "a")
+        look (fn [content] (fs/writeFileSync p content) (files/preview (file-snapshot p)))]
+    (is (nil? (:read-only (look ""))))
+    (is (nil? (:read-only (look "\uFEFFé\n"))))
+    (doseq [content ["a\r\nb\n" "a\rb" (js/Buffer.from #js [0xff 0x41]) (js/Buffer.from #js [0 1])
+                     (.repeat "x" 300000)]]
+      (let [{:keys [read-only version]} (look content)]
+        (is (some? read-only))
+        (is (nil? version))))
     (rm dir)))
 
 (deftest commands-are-confirmed-and-audited

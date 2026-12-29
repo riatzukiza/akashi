@@ -2,6 +2,7 @@
   "Watches the workspace roots."
   (:require ["chokidar" :as chokidar]
             ["fs" :as fs]
+            ["crypto" :as crypto]
             ["path" :as path]
             [akashi.main.ignore :as ignore]
             [akashi.main.store :as store]
@@ -149,19 +150,50 @@
       (throw (js/Error. "That path now leads outside the workspace")))
     p))
 
-(def ^:private preview-bytes 65536)
+(def ^:private preview-bytes (* 256 1024))
 
-(defn preview [resource]
+(defn- version-of [buf]
+  (.. (crypto/createHash "sha256") (update buf) (digest "hex")))
+
+(defn- line-end
+  "nil when they are mixed: an editor would make them all the same."
+  [text]
+  (let [crlf (count (re-seq #"\r\n" text))
+        cr   (count (re-seq #"\r" text))
+        lf   (count (re-seq #"\n" text))]
+    (cond (zero? cr) "\n" (= crlf cr lf) "\r\n")))
+
+(defn preview
+  "{:text, :version}, or with :read-only, why it can't be edited here. Lines end in \\n
+  whatever they end in on disk; `write!` puts that back."
+  [resource]
   (let [p    (safe-path resource)
         stat (fs/lstatSync p)]
     (when (.isFile stat)
       (let [fd  (fs/openSync p "r")
-            buf (js/Buffer.alloc (min preview-bytes (.-size stat)))]
-        (try
-          (let [n (fs/readSync fd buf 0 (.-length buf) 0)]
-            (cond
-              (zero? n)                          "(empty file)"
-              (.includes (.subarray buf 0 n) 0)  "(binary file)"
-              :else (cond-> (.toString buf "utf8" 0 n)
-                      (> (.-size stat) n) (str "\n… (preview cut at 64 KB)"))))
-          (finally (fs/closeSync fd)))))))
+            all (js/Buffer.alloc (min preview-bytes (.-size stat)))
+            buf (try (.subarray all 0 (fs/readSync fd all 0 (.-length all) 0))
+                     (finally (fs/closeSync fd)))
+            text (.toString buf "utf8")
+            why  (cond
+                   (> (.-size stat) (.-length buf))          "only the first 256 KB are shown"
+                   (not (.equals buf (js/Buffer.from text))) "not UTF-8 text"
+                   (nil? (line-end text))                    "it mixes kinds of line ends")]
+        (if (.includes buf 0)
+          {:text "(binary file)" :read-only "binary"}
+          (cond-> {:text (.replace text (js/RegExp. "\r\n" "g") "\n")}
+            why       (assoc :read-only why)
+            (not why) (assoc :version (version-of buf))))))))
+
+(defn write!
+  "Replaces the text of a file, unless it is no longer the `version` that was edited."
+  [resource version text]
+  (let [p (safe-path resource)]
+    (when-not (.isFile (fs/lstatSync p))
+      (throw (js/Error. "That is not a regular file")))
+    (let [now (fs/readFileSync p)]
+      (when-not (= version (version-of now))
+        (throw (js/Error. "Not saved: the file has changed on disk since you opened it. :e! loads the new text and drops your edits.")))
+      (fs/writeFileSync p (.replace text (js/RegExp. "\n" "g") (line-end (.toString now "utf8")))
+                        #js {:flag (bit-or fs/constants.O_WRONLY fs/constants.O_TRUNC
+                                           (or fs/constants.O_NOFOLLOW 0))}))))

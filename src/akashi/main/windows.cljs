@@ -8,7 +8,8 @@
             [akashi.main.session :as session]
             [cljs.reader :as reader]
             [clojure.string :as str]
-            [re-frame.core :as rf]))
+            [re-frame.core :as rf]
+            [re-frame.db :as db]))
 
 (defonce ^:private windows (atom {})) ; :main or the panel it shows, to BrowserWindow
 
@@ -21,6 +22,7 @@
   {:main      {:title "Akashi" :width 1440 :height 900 :minWidth 960 :minHeight 600}
    :sidebar   {:title "Akashi: Overview" :width 320 :height 900 :minWidth 220 :minHeight 300}
    :inspector {:title "Akashi: Inspector" :width 440 :height 900 :minWidth 280 :minHeight 300}
+   :reader    {:title "Akashi: Closer look" :width 1100 :height 950 :minWidth 420 :minHeight 300}
    :timeline  {:title "Akashi: Timeline" :width 1000 :height 130 :minWidth 400 :minHeight 110}})
 
 (defn open? [k] (contains? @windows k))
@@ -35,6 +37,18 @@
   (if (= :main k)
     (.quit app) ; panels are no use without the graph
     (rf/dispatch [:panel/attach k])))
+
+(defn- keep-drafts!
+  "Closing the main window ends the app, and with it what was typed but not saved."
+  [^js w ^js e]
+  (when-let [ids (seq (keys (:drafts @db/app-db)))]
+    (when (zero? (.showMessageBoxSync
+                  dialog w
+                  #js {:type "warning" :buttons #js ["Cancel" "Discard and quit"]
+                       :defaultId 0 :cancelId 0
+                       :message (str "Unsaved changes in "
+                                     (str/join ", " (map #(path/basename %) ids)))}))
+      (.preventDefault e))))
 
 (defn open!
   "Opens a window, or brings the one there is to the front."
@@ -52,6 +66,7 @@
           contents (.-webContents w)
           id       (.-id contents)]
       (swap! windows assoc k w)
+      (when (= :main k) (.on w "close" #(keep-drafts! w %)))
       (.on w "closed" #(closed! k))
       (.on w "page-title-updated" (fn [^js e] (.preventDefault e)))
       (.setWindowOpenHandler contents (fn [_] #js {:action "deny"}))

@@ -15,7 +15,7 @@
   #{:scene :selected :lit :problems/shown
     :search :search/results :problems/groups :focus
     :roots :status :live? :kind-counts :hidden-kinds
-    :inspector :timeline :linking :toast :detached})
+    :inspector :inspection :timeline :linking :toast :detached})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
@@ -226,6 +226,15 @@
         (sort-by (juxt (comp #(if (= :user %) 0 1) :origin) (comp not :out?) :rel
                        (comp :label :other))))))
 
+(defn link-groups
+  "By relation and direction, in the order of `links`. Only the first of each group
+  are sent along, so that one with thousands cannot crowd out the others."
+  [links]
+  (let [k      (juxt :out? :rel)
+        groups (group-by k links)]
+    (vec (for [[out? rel :as g] (distinct (map k links)) :let [members (groups g)]]
+           {:out? out? :rel rel :total (count members) :top (vec (take 60 members))}))))
+
 (defn- brief
   "An event without the observation itself, which can be large and is not shown."
   [event]
@@ -295,6 +304,5 @@
                         :cause    (:cause problem)
                         :circle   (vec (sort (keep (comp :label nodes)
                                                    (disj (:circle problem #{}) id))))})
-         :links      {:total (count links) :top (vec (take 100 links))}
-         :history    @(rf/subscribe [:resource/history id])
-         :inspection @(rf/subscribe [:inspection])})))))
+         :links      (link-groups links)
+         :history    @(rf/subscribe [:resource/history id])})))))

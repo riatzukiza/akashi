@@ -21,7 +21,7 @@
 (def from-windows
   "The events a window may dispatch."
   #{:timeline/seek :timeline/seek-event :timeline/live
-    :resource/select :link/start :link/cancel :command/run
+    :resource/select :resource/inspect :draft/keep :link/start :link/cancel :command/run
     :toast/error :toast/dismiss
     :filter/toggle-kind :filter/hide :filter/search :problems/focus
     :panel/detach})
@@ -72,6 +72,7 @@
    :status       {}
    :selected     nil
    :inspection   nil
+   :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :linking      nil     ; {:from id :rel text} while picking a target
    :hidden-kinds #{}
    :search       ""
@@ -107,10 +108,20 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (#{:sidebar :inspector :timeline} panel)
-     {:db (update db :detached conj panel) :window/open panel})))
+   (when (#{:sidebar :inspector :timeline :reader} panel)
+     {:db (update db :detached conj panel) :window/open panel
+      :fx [[:dispatch [:panel/moved panel]]]})))
 
-(rf/reg-event-db :panel/attach (fn [db [_ panel]] (update db :detached disj panel)))
+(rf/reg-event-fx
+ :panel/attach
+ (fn [{:keys [db]} [_ panel]]
+   {:db (update db :detached disj panel) :fx [[:dispatch [:panel/moved panel]]]}))
+
+(rf/reg-event-fx
+ :panel/moved ; the text editor goes along with the reader, with what you typed so far
+ (fn [{:keys [db]} [_ panel]]
+   (when (and (= :reader panel) (:selected db) (nil? (:cursor db)))
+     {:dispatch [:resource/inspect (:selected db)]})))
 
 ;; --- time travel -------------------------------------------------------------
 
@@ -167,7 +178,14 @@
 (rf/reg-event-db
  :resource/inspected
  (fn [db [_ id result]]
-   (cond-> db (= id (:selected db)) (assoc :inspection result))))
+   (cond-> db
+     (= id (:selected db))
+     (assoc :inspection (assoc result :id id :draft (get-in db [:drafts id]))))))
+
+(rf/reg-event-db
+ :draft/keep
+ (fn [db [_ id draft]]
+   (if draft (assoc-in db [:drafts id] draft) (update db :drafts dissoc id))))
 
 (rf/reg-event-db :link/start (fn [db [_ from rel]] (assoc db :linking {:from from :rel rel})))
 (rf/reg-event-db :link/cancel (fn [db _] (assoc db :linking nil)))

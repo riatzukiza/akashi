@@ -94,7 +94,8 @@
             (feeds/watch! 1 1 [:scene])
             (feeds/watch! 1 2 [:selected])
             (feeds/watch! 2 1 [:inspector])
-            (feeds/watch! 2 2 [:timeline]))
+            (feeds/watch! 2 2 [:timeline])
+            (feeds/watch! 2 3 [:inspection]))
        #(do (is (= #{"note:1" "note:2"} (set (keys (get-in @shown [1 1 :nodes])))))
             (is (nil? (get-in @shown [2 1])))
             (is (= 2 (get-in @shown [2 2 :total])))
@@ -102,7 +103,7 @@
        #(testing "a click in one shows in the other"
           (is (= "note:1" (get-in @shown [1 2])))
           (is (= "a" (get-in @shown [2 1 :entity :note/text])))
-          (is (= {:text "live note:1"} (get-in @shown [2 1 :inspection])))
+          (is (= "live note:1" (get-in @shown [2 3 :text])))
           (rf/dispatch [:events/recorded [(note 3 "c")]]))
        #(testing "news reaches every window"
           (is (contains? (get-in @shown [1 1 :nodes]) "note:3"))

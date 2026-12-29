@@ -22,6 +22,8 @@
    :file/rename           (conj on-resource
                                 [:name [:re {:error/message "should be a plain file name"}
                                         #"^(?!\.{1,2}$)[^/\\\x00]{1,255}$"]])
+   ;; :version is what the text was based on, so that newer content is never overwritten
+   :file/write            (conj on-resource [:version :string] [:text [:string {:max 2000000}]])
    :process/signal        (conj on-resource
                                 [:signal [:enum "SIGINT" "SIGTERM" "SIGKILL" "SIGSTOP" "SIGCONT"]])
    :git/stage-all         on-resource
@@ -29,6 +31,8 @@
    :git/fetch             on-resource
    :git/switch            on-resource
    :github/open           on-resource
+   :github/open-link      (conj on-resource [:url [:re {:error/message "should be a web address"}
+                                                   #"^https?://[^\s]{1,2000}$"]])
    :docker/start          on-resource
    :docker/stop           on-resource
    :docker/restart        on-resource
@@ -45,6 +49,14 @@
         (for [[type entries] fields]
           [type (into [:map {:closed true} [:command/type [:= type]]]
                       (remove #(= {:closed true} %) entries))])))
+
+(defn for-log
+  "Without the contents of files and what people wrote on GitHub, which are never recorded."
+  [{:command/keys [type] :as command}]
+  (case type
+    :file/write       (dissoc command :text)
+    :github/open-link (dissoc command :url)
+    command))
 
 (def ^:private explain-command (m/explainer Command))
 

@@ -1,14 +1,17 @@
 (ns akashi.renderer.panels
   "The panels around the graph. Each needs nothing but the main process, so it works
   the same beside the graph and in a window of its own."
-  (:require [akashi.renderer.kinds :as kinds]
+  (:require [akashi.renderer.editor :refer [editor]]
+            [akashi.renderer.facts :as facts]
+            [akashi.renderer.icons :refer [icon mark]]
+            [akashi.renderer.kinds :as kinds]
             [akashi.renderer.remote :refer [<sub dispatch!]]
+            [akashi.renderer.review :as review]
             [clojure.string :as str]
             [reagent.core :as r]))
 
 (defn- command! [command] (dispatch! [:command/run command]))
 
-(defn- time-of [ms] (.toLocaleTimeString (js/Date. ms)))
 (defn- date-time-of [ms] (.toLocaleString (js/Date. ms)))
 
 (defn- detach-button
@@ -88,15 +91,17 @@
 
 (defn- new-note []
   (let [text (r/atom "")]
-    (fn [about]
+    (fn [about {:keys [done auto-focus]}]
       [:form.stack
        {:on-submit (fn [e]
                      (.preventDefault e)
                      (when-not (str/blank? @text)
                        (command! (cond-> {:command/type :knowledge/add-note :text @text}
                                about (assoc :about about)))
-                       (reset! text "")))}
+                       (reset! text "")
+                       (when done (done))))}
        [:textarea {:rows        3
+                   :auto-focus  auto-focus
                    :aria-label  "Note"
                    :placeholder (if about "What do you know about this?" "An idea, a question, a decision")
                    :value       @text
@@ -176,140 +181,184 @@
 
 ;; --- right: one resource -----------------------------------------------------
 
-(defn- action [label command]
-  [:button {:on-click #(command! command)} label])
-
 (defn- prompt-form
   "A one-line input that turns its text into an event. The button is never
   disabled: that would swallow an Enter pressed before the next render."
   [{:keys [initial]} _]
   (let [text (r/atom (or initial ""))]
-    (fn [{:keys [button placeholder]} ->event]
+    (fn [{:keys [button placeholder done]} ->event]
       [:form.inline
        {:on-submit (fn [e]
                      (.preventDefault e)
                      (when-not (str/blank? @text)
                        (dispatch! (->event (str/trim @text)))
-                       (when-not initial (reset! text ""))))}
+                       (done)))}
        [:input {:type        "text"
+                :auto-focus  true
                 :aria-label  placeholder
                 :placeholder placeholder
                 :value       @text
                 :on-change   #(reset! text (.. % -target -value))}]
        [:button {:type "submit"} button]])))
 
-(defn- actions [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
-                 :process/keys [zombie?] :github/keys [url]}]
-  (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))
-        run (fn [type k] #(vector :command/run (cmd type k %)))]
+(defn- tool [k label attrs]
+  [:button.tool (merge {:aria-label label :title label} attrs) [icon k]])
+
+(defn- actions
+  "What can be done to it, as [icon label command], or [icon label form] with the
+  keyword of one of the `forms`."
+  [{:resource/keys [id kind] :docker/keys [status] :git/keys [current?]
+    :process/keys [zombie?] :github/keys [url]}]
+  (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))]
     (case kind
       (:file :directory)
-      [:<>
-       [:div.actions
-        [action "Open" (cmd :file/open)]
-        [action "Show in folder" (cmd :file/reveal)]
-        [action "Move to trash" (cmd :file/trash)]]
-       [prompt-form {:button "Rename" :placeholder "New name" :initial label} (run :file/rename :name)]]
+      [[:open "Open" (cmd :file/open)]
+       [:directory "Show in folder" (cmd :file/reveal)]
+       [:edit "Rename" :rename]
+       [:trash "Move to trash" (cmd :file/trash)]]
 
       :process
-      (if zombie?
-        [:p.muted "It has already ended, so signals do nothing. It goes away when its parent, listed under Connections, collects it or ends."]
-        [:div.actions
-         [action "Terminate" (cmd :process/signal :signal "SIGTERM")]
-         [action "Kill" (cmd :process/signal :signal "SIGKILL")]
-         [action "Pause" (cmd :process/signal :signal "SIGSTOP")]
-         [action "Resume" (cmd :process/signal :signal "SIGCONT")]])
+      (when-not zombie?
+        [[:pause "Pause" (cmd :process/signal :signal "SIGSTOP")]
+         [:play "Resume" (cmd :process/signal :signal "SIGCONT")]
+         [:stop "Terminate" (cmd :process/signal :signal "SIGTERM")]
+         [:kill "Kill" (cmd :process/signal :signal "SIGKILL")]])
 
       :repo
-      [:<>
-       [:div.actions
-        [action "Stage all" (cmd :git/stage-all)]
-        [action "Fetch" (cmd :git/fetch)]]
-       [prompt-form {:button "Commit" :placeholder "Commit message"} (run :git/commit :message)]]
+      [[:fetch "Fetch" (cmd :git/fetch)]
+       [:stage "Stage all" (cmd :git/stage-all)]
+       [:check "Commit" :commit]]
 
       :branch
-      (when-not current?
-        [:div.actions [action "Switch to branch" (cmd :git/switch)]])
+      (when-not current? [[:switch "Switch to branch" (cmd :git/switch)]])
 
       :container
-      [:div.actions
-       (case status
-         ;; restarting: a crash loop, which only Stop can end
-         ("running" "restarting" "paused")
-         [:<>
-          [action "Stop" (cmd :docker/stop)]
-          [action "Restart" (cmd :docker/restart)]]
-         "removing" nil
-         [:<>
-          [action "Start" (cmd :docker/start)]
-          [action "Remove" (cmd :docker/remove)]])]
+      (case status
+        ;; restarting: a crash loop, which only Stop can end
+        ("running" "restarting" "paused")
+        [[:restart "Restart" (cmd :docker/restart)]
+         [:stop "Stop" (cmd :docker/stop)]]
+        "removing" nil
+        [[:play "Start" (cmd :docker/start)]
+         [:trash "Remove" (cmd :docker/remove)]])
 
       (:github-repo :issue :pull-request :comment :review :workflow :run :alert)
-      (when url
-        [:div.actions [action "Open on GitHub" (cmd :github/open)]])
+      (when url [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
 
       :note
-      [:div.actions [action "Delete note" (cmd :knowledge/remove-note)]]
+      [[:trash "Delete note" (cmd :knowledge/remove-note)]]
 
       nil)))
 
-(defn- format-attr [k v]
-  (case k
-    (:file/modified :git/committed :github/created) (date-time-of v)
-    (:docker/lost-mounts :docker/lost-folders :git/conflicts
-     :github/labels :github/not-shown) (str/join "\n" v)
-    :project/duplicates (str/join "\n" (map #(str/replace % #"^package:npm:" "") v))
-    :file/size (str (.toLocaleString v) " bytes")
-    (str v)))
+(defn- form [k {:resource/keys [id label]} done]
+  (let [run (fn [type arg] #(vector :command/run {:command/type type :resource/id id arg %}))]
+    (case k
+      :rename [prompt-form {:button "Rename" :placeholder "New name" :initial label :done done}
+               (run :file/rename :name)]
+      :commit [prompt-form {:button "Commit" :placeholder "Commit message" :done done}
+               (run :git/commit :message)]
+      :tag    [prompt-form {:button "Add tag" :placeholder "New tag" :done done}
+               (run :knowledge/tag :tag)]
+      :link   [prompt-form {:button "Connect…" :placeholder "Relation, like “depends on”" :done done}
+               (fn [rel] [:link/start id rel])]
+      :note   [new-note id {:done done :auto-focus true}])))
 
-(defn- attributes [entity]
-  [:dl
-   (for [[k v] (sort-by key entity)
-         :when (not (#{"resource" "note" "db"} (namespace k)))
-         :when (not (#{:github/node :github/run} k))]
-     ^{:key k}
-     [:<> [:dt (-> (name k) (str/replace #"\?$" "") (str/replace "-" " "))] [:dd (format-attr k v)]])])
+(def ^:private has-detail
+  #{:file :process :repo :branch :commit :container
+    :github-repo :issue :pull-request :comment :review :workflow :run :alert})
+
+(defn- toolbar
+  "Every action in one row. Those that need text open a form under it, one at a time."
+  [_]
+  (let [open (r/atom nil)]
+    (fn [{:resource/keys [kind state] :as entity}]
+      (let [closer? (and (has-detail kind) (not (contains? (<sub [:detached]) :reader)))
+            button (fn [[k label does]]
+                     ^{:key label}
+                     [tool k label
+                      (if (keyword? does)
+                        {:aria-expanded (= does @open)
+                         :on-click      #(swap! open (fn [now] (when (not= now does) does)))}
+                        {:class    (when (#{:trash :kill} k) "danger")
+                         :on-click #(command! does)})])
+            own    (when (= :present state) (actions entity))]
+        [:div.tools
+         [:div.toolbar
+          (when closer?
+            [tool :expand "Closer look, in a window of its own"
+             {:on-click #(dispatch! [:panel/detach :reader])}])
+          (map button own)
+          (when (seq own) [:span.divider])
+          (map button (cond-> [[:tag "Add tag" :tag]]
+                        (not= :note kind) (conj [:note "Add a note" :note])
+                        true              (conj [:link "Connect to…" :link])))]
+         (when-let [k @open]
+           ^{:key k} [form k entity #(reset! open nil)])]))))
+
+(defn- where-line [{:keys [text]}]
+  ;; cut off at the start: paths differ at the end
+  [:p.where {:title text} [:bdi text]])
+
+(defn- fact-chips [{:keys [states details lists]}]
+  [:<>
+   (when (or (seq states) (seq details))
+     [:ul.chips
+      (for [{:keys [key tone text title]} states]
+        ^{:key key} [:li.state {:title title} [mark tone] text])
+      (for [{:keys [key text title] k :icon} details]
+        ^{:key key} [:li {:title (if title (str title ": " text) text)}
+                     (when k [icon k])
+                     [:span.text text]])])
+   (for [{:keys [key tone items]} lists]
+     ^{:key key}
+     [:ul.chips.listed
+      (for [item items
+            :let [{:keys [text title]} (if (map? item) item {:text item :title item})]]
+        ^{:key text} [:li {:title title} (when tone [mark tone]) [:span.text text]])])])
 
 (defn- tags [id tags live?]
-  [:section
-   [:h2 "Tags"]
-   (when (seq tags)
-     [:ul.tags
-      (for [t (sort tags)]
-        ^{:key t}
-        [:li t
-         (when live?
-           [:button.quiet {:aria-label (str "Remove tag " t)
-                           :on-click   #(command! {:command/type :knowledge/untag
-                                               :resource/id id :tag t})} "×"])])])
-   (when live?
-     [prompt-form {:button "Add tag" :placeholder "New tag"}
-      (fn [t] [:command/run {:command/type :knowledge/tag :resource/id id :tag t}])])])
+  (when (seq tags)
+    [:ul.chips.tags {:aria-label "Tags"}
+     (for [t (sort tags)]
+       ^{:key t}
+       [:li [icon :tag] [:span.text t]
+        (when live?
+          [:button.quiet {:aria-label (str "Remove tag " t)
+                          :on-click   #(command! {:command/type :knowledge/untag
+                                                  :resource/id id :tag t})} "×"])])]))
 
-(defn- links [id {:keys [total top]} live?]
-  [:section
-   [:h2 "Connections"]
-   [:ul.links
-    (for [{:keys [out? rel origin other]} top]
-      ^{:key (str out? rel origin (:id other))}
-      [:li
-       [:span.rel (if out? (str rel " →") (str "← " rel))]
-       [:button.link.grow {:title    (:label other)
-                           :on-click #(dispatch! [:resource/select (:id other)])}
-        [dot (:kind other)] (:label other)]
-       (when (and live? (= :user origin))
-         [:button.quiet
-          {:aria-label (str "Remove connection to " (:label other))
-           :on-click   #(command! {:command/type :knowledge/unrelate
-                               :from (if out? id (:id other))
-                               :rel  rel
-                               :to   (if out? (:id other) id)})}
-          "×"])])]
-   (when (> total (count top))
-     [:p.muted (str "and " (- total (count top)) " more")])
-   (when live?
-     [prompt-form {:button "Connect…" :placeholder "Relation, like “depends on”"}
-      (fn [rel] [:link/start id rel])])])
+(def ^:private links-shown 8)
+
+(defn- link-group [_ _ _]
+  (let [all? (r/atom false)]
+    (fn [id {:keys [out? rel total top]} live?]
+      [:section.link-group {:class (when (= 1 total) "single")}
+       [:h2 [:span.arrow {:title (if out? "From this one" "To this one")} (if out? "→" "←")]
+        " " rel (when (< 1 total) [:<> " " [:span.count total]])]
+       [:ul.chips
+        (for [{:keys [origin] {:keys [kind label state] other :id} :other}
+              (if @all? top (take links-shown top))]
+          ^{:key (str origin other)}
+          [:li {:class [(when (= :user origin) "yours") (when (= :gone state) "gone")]}
+           [:button.link {:title    (str (name kind) ": " label)
+                          :on-click #(dispatch! [:resource/select other])}
+            [icon kind (get-in kinds/style [kind :color])]
+            [:span.text label]]
+           (when (and live? (= :user origin))
+             [:button.quiet
+              {:aria-label (str "Remove connection to " label)
+               :on-click   #(command! {:command/type :knowledge/unrelate
+                                       :from (if out? id other)
+                                       :rel  rel
+                                       :to   (if out? other id)})}
+              "×"])])
+        (cond
+          (and (not @all?) (> total links-shown))
+          [:li.more [:button.link {:aria-label (str "Show more of " rel)
+                                   :on-click   #(reset! all? true)}
+                     (str "+" (- total links-shown))]]
+          (> total (count top))
+          [:li.more (str "and " (- total (count top)) " more")])]])))
 
 (defn- event-text [{:event/keys [type data]}]
   (case type
@@ -328,49 +377,103 @@
     :log/trimmed            "Older history trimmed"
     :workspace/root-removed (str "Stopped watching " (:path data))))
 
-(defn- history [events]
-  [:section
-   [:h2 "History"]
-   [:ol.history
-    (for [{:event/keys [seq at] :as e} events]
-      ^{:key seq}
-      [:li [:button.link {:title    (str "See the graph at event " seq)
-                          :on-click #(dispatch! [:timeline/seek-event seq])}
-            [:time (time-of at)] (event-text e)]])]])
+(defn- history
+  "A mark per event, the latest last. Its text shows below while you point at it."
+  [_]
+  (let [pointed (r/atom nil)]
+    (fn [events]
+      (when (seq events)
+        (let [{:event/keys [at] :as e} (or (some #(when (= @pointed (:event/seq %)) %) events)
+                                           (first events))]
+          [:section {:aria-label "History"}
+           [:ol.history {:on-mouse-leave #(reset! pointed nil)}
+            (for [{:event/keys [seq at] :as e} (reverse events)]
+              ^{:key seq}
+              [:li [:button {:aria-label     (str (event-text e) ", " (date-time-of at)
+                                                  ". See the graph at this event")
+                             :on-mouse-enter #(reset! pointed seq)
+                             :on-focus       #(reset! pointed seq)
+                             :on-blur        #(reset! pointed nil)
+                             :on-click       #(dispatch! [:timeline/seek-event seq])}
+                    [mark (facts/event-tone e)]]])]
+           [:p.muted.event {:title (date-time-of at)}
+            (event-text e) " · " (facts/ago at (js/Date.now))]])))))
 
-(defn- inspection [{:keys [text error]}]
-  (cond
-    error [:p.problem error]
-    (seq text) [:section [:h2 "Now"] [:pre {:tab-index 0} text]]))
+(defn- colored
+  "Git's own output, with its letters and plus and minus signs in color."
+  [kind text]
+  (for [[n line] (map-indexed vector (str/split-lines text))]
+    ^{:key n}
+    [:<>
+     (case kind
+       :repo   [:span {:class (name (facts/line-tone line))} line]
+       :commit (if-let [[_ file added removed] (re-matches #"( .* \|\s+\d+ )(\+*)(-*)" line)]
+                 [:<> file [:span.ok added] [:span.bad removed]]
+                 line))
+     "\n"]))
 
-(defn- resource [{:keys [id live? entity problem] :as shown}]
-  (let [{:resource/keys [kind label state] :note/keys [text]} entity]
+(defn- inspection [kind {:keys [text]}]
+  (when (seq text)
+    [:pre {:tab-index 0 :aria-label "Right now"}
+     (if (#{:repo :commit} kind) (colored kind text) text)]))
+
+(defn- detail
+  "What it is right now: the text in an editor, the review, or what a command said."
+  [{:resource/keys [id kind label] :file/keys [path modified] :github/keys [file]}]
+  (let [{:keys [text error look version read-only draft] :as found} (<sub [:inspection])]
+    (cond
+      (not (has-detail kind)) nil
+      (not= id (:id found))   [:p.muted {:role "status"} "Loading…"]
+      error                   [:p.problem error]
+      look                    ^{:key id} [review/look id look]
+      (and text (or version read-only))
+      [editor {:id id :name (or path file label) :text text :version version
+               :read-only read-only :modified modified :draft draft}]
+      :else [inspection kind found])))
+
+(defn- problem-line [{:keys [severity cause circle]}]
+  [:div.trouble {:class (name severity)}
+   [mark (if (= :failing severity) :bad :warn)]
+   [:p cause
+    (when (seq circle)
+      (str ". This one needs, and is needed by, " (str/join ", " circle) "."))]])
+
+(defn- title [{:resource/keys [kind label]} where buttons]
+  [:div
+   [:header
+    [:span.kind {:title (name kind)} [icon kind (get-in kinds/style [kind :color])]]
+    [:h1 label]
+    buttons]
+   (for [line where] ^{:key (:key line)} [where-line line])])
+
+(defn- resource [{:keys [id live? entity problem links] :as shown}]
+  (let [{:resource/keys [kind label state] :note/keys [text] :process/keys [zombie?]} entity]
     [:aside.inspector
      (if-not kind
        [:p.muted "This resource isn't in the graph at this point."]
-       [:<>
-        [:header
-         [:h1 [dot kind] label]
-         [detach-button :inspector]
-         [:button.quiet {:aria-label "Close" :on-click #(dispatch! [:resource/select nil])} "×"]]
-        (when (= :gone state)
-          [:p.problem "Gone, or no longer watched. Kept because of what you recorded about it."])
-        (when-let [{:keys [severity cause circle]} problem]
-          [:<>
-           [:p {:class (if (= :failing severity) "problem" "warn")} cause]
-           (when (seq circle)
-             [:p "This one needs, and is needed by, " (str/join ", " circle) "."])])
-        (when (= :missing kind)
-          [:p "This folder is gone, but the containers below still mount it. Docker may have put an empty folder in its place."])
-        (when text [:p.note text])
-        (when (and live? (= :present state)) [actions entity])
-        [attributes entity]
-        (when live? [inspection (:inspection shown)])
-        [tags id (:resource/tags entity) live?]
-        (when (and live? (not= :note kind))
-          [:section [:h2 "Add a note"] [new-note id]])
-        [links id (:links shown) live?]
-        [history (:history shown)]])]))
+       (let [{:keys [where] :as said} (facts/facts entity (js/Date.now))]
+         [:<>
+          [title entity where
+           [:<>
+            [detach-button :inspector]
+            [:button.quiet {:aria-label "Close" :on-click #(dispatch! [:resource/select nil])} "×"]]]
+          (when live? [toolbar entity])
+          (when (= :gone state)
+            [:p.muted "Gone, or no longer watched. Kept because of what you recorded about it."])
+          (when problem [problem-line problem])
+          (when (= :missing kind)
+            [:p "This folder is gone, but the containers below still mount it. Docker may have put an empty folder in its place."])
+          (when zombie?
+            [:p.muted "It has already ended, so signals do nothing. It goes away when its parent, listed below, collects it or ends."])
+          (when text [:p.note text])
+          [fact-chips said]
+          [tags id (:resource/tags entity) live?]
+          ;; one editor per file: the reader has it when it is open
+          (when (and live? (not (contains? (<sub [:detached]) :reader)))
+            [:div.detail [detail entity]])
+          (for [{:keys [out? rel] :as group} links]
+            ^{:key (str out? rel)} [link-group id group live?])
+          [history (:history shown)]]))]))
 
 (defn- inspector []
   (if-let [shown (<sub [:inspector])]
@@ -379,6 +482,27 @@
     ;; beside the graph it only takes up room when there is something to show
     (when (contains? (<sub [:detached]) :inspector)
       [:aside.inspector [:p.muted "Select something on the graph to see it here."]])))
+
+;; --- in a window of its own: a closer look ------------------------------------
+
+(defn- reader []
+  (let [{:keys [live? entity problem]} (<sub [:inspector])
+        {:resource/keys [kind]} entity]
+    [:aside.reader
+     (if-not (and kind live? (has-detail kind))
+       [:p.muted (if (or (nil? kind) live?)
+                   "Select a file, or something on GitHub, to take a closer look at it here."
+                   "This shows things as they are now. Return to now on the timeline to use it.")]
+       (let [{:keys [where] :as said} (facts/facts entity (js/Date.now))]
+         [:<>
+          [:div.about
+           [title entity where
+            (when (:github/url entity)
+              [tool :open "Open on GitHub"
+               {:on-click #(command! {:command/type :github/open :resource/id (:resource/id entity)})}])]
+           (when problem [problem-line problem])
+           [fact-chips said]]
+          [:div.detail [detail entity]]]))]))
 
 ;; --- bottom: time ------------------------------------------------------------
 
@@ -428,4 +552,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:sidebar sidebar :inspector inspector :timeline timeline})
+(def panels {:sidebar sidebar :inspector inspector :timeline timeline :reader reader})
