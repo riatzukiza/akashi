@@ -43,26 +43,39 @@ user data directory, for example to try things out without touching your real lo
 ## How it works
 
 ```
- adapters ──► store/emit! ──► events.edn          main process
+ adapters ──► store/emit! ──► events.edn                           main process
  commands ──►     │           (append-only)
-                  ▼ IPC, EDN
-             projection ──► DataScript ──► re-posh ──► graphology ──► sigma
-                                                      renderer
+    ▲             ▼
+    │        projection ──► DataScript ──► views ──► feeds
+    │                                        ▲         │
+    └────────────── session ─────────────────┘         │
+                       ▲                               │
+ ══════════════════════╪═══════════ IPC, EDN ══════════╪══════════════════════
+                       │ events                        ▼ patches
+                    main window: layout ──► graphology ──► sigma     windows
+                    panels, docked or in windows of their own
 ```
 
+- **Windows hold no data.** The main process has the log, the graph and what you are
+  looking at (`session.cljs`), and works out every view (`views.cljs`). A window names
+  the views it shows, gets what changes in them (`feeds.cljs`, `patch.cljc`), and sends
+  back events. So all windows agree, and a click in one shows in the others.
+- **Panels don't know about the graph view.** ↗ moves the overview, the inspector or the
+  timeline to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
 - **The graph is a fold** (`projection.cljc`). Time travel replays a prefix of the
-  log. What you wrote about a resource outlives the resource.
+  log, from the nearest checkpoint. What you wrote about a resource outlives the resource.
 - **Commands name resources by id** (`command.cljc`). The main process looks up the
   path, pid or container itself, asks before anything destructive, and records
   the outcome as an event.
 
 | To add…            | Change |
 |--------------------|--------|
-| a resource kind    | `Kind` in `event.cljc`, an adapter calling `store/reconcile!`, `kind-style` in `graph.cljs`, `kind-order` in `views.cljs` |
-| an action          | `fields` in `command.cljc`, `run!*` in `main/commands.cljs`, a button in `views.cljs` |
-| a kind of problem  | a rule in `health.cljc`, and a query feeding `:problems` in `subs.cljs` if it reads new attributes |
+| a resource kind    | `Kind` in `event.cljc`, an adapter calling `store/reconcile!`, `style` and `order` in `kinds.cljs`, `homes` in `layout.cljs` |
+| an action          | `fields` in `command.cljc`, `run!*` in `main/commands.cljs`, a button in `panels.cljs` |
+| a kind of problem  | a rule in `health.cljc`, and a query feeding `:problems` in `main/views.cljs` if it reads new attributes |
+| a panel            | a component in `panels.cljs` and a place in `renderer/core.cljs`, its window in `windows.cljs`, its name in `:panel/detach`, a view in `main/views.cljs` listed in `for-windows` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## Problems

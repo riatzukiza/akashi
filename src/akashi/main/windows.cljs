@@ -1,0 +1,95 @@
+(ns akashi.main.windows
+  "The open windows and their line to the main process. A window holds no data of its
+  own: it names the views it shows, gets patches for them, and sends back events."
+  (:require ["electron" :refer [app BrowserWindow dialog ipcMain webContents]]
+            ["path" :as path]
+            ["url" :as url]
+            [akashi.main.feeds :as feeds]
+            [akashi.main.session :as session]
+            [cljs.reader :as reader]
+            [clojure.string :as str]
+            [re-frame.core :as rf]))
+
+(defonce ^:private windows (atom {})) ; :main or the panel it shows, to BrowserWindow
+
+(def ^:private page-url
+  (if ^boolean js/goog.DEBUG
+    "http://localhost:8280/dev.html" ; served by `npm run dev`
+    (str (url/pathToFileURL (path/join js/__dirname "public" "index.html")))))
+
+(def ^:private shapes
+  {:main      {:title "Akashi" :width 1440 :height 900 :minWidth 960 :minHeight 600}
+   :sidebar   {:title "Akashi: Overview" :width 320 :height 900 :minWidth 220 :minHeight 300}
+   :inspector {:title "Akashi: Inspector" :width 440 :height 900 :minWidth 280 :minHeight 300}
+   :timeline  {:title "Akashi: Timeline" :width 1000 :height 130 :minWidth 400 :minHeight 110}})
+
+(defn open? [k] (contains? @windows k))
+
+(defn current
+  "The one you are using, for a dialog to belong to."
+  []
+  (or (.getFocusedWindow BrowserWindow) (:main @windows)))
+
+(defn- closed! [k]
+  (swap! windows dissoc k)
+  (if (= :main k)
+    (.quit app) ; panels are no use without the graph
+    (rf/dispatch [:panel/attach k])))
+
+(defn open!
+  "Opens a window, or brings the one there is to the front."
+  [k]
+  (if-let [^js w (@windows k)]
+    (do (when (.isMinimized w) (.restore w))
+        (.focus w))
+    (let [w (BrowserWindow.
+             (clj->js (assoc (shapes k)
+                             :backgroundColor "#12161c"
+                             :webPreferences {:preload          (path/join js/__dirname "preload.js")
+                                              :contextIsolation true
+                                              :sandbox          true
+                                              :nodeIntegration  false})))
+          contents (.-webContents w)
+          id       (.-id contents)]
+      (swap! windows assoc k w)
+      (.on w "closed" #(closed! k))
+      (.on w "page-title-updated" (fn [^js e] (.preventDefault e)))
+      (.setWindowOpenHandler contents (fn [_] #js {:action "deny"}))
+      (.on contents "will-navigate" (fn [^js e] (.preventDefault e)))
+      ;; a page that reloads starts without copies, like a new one
+      (.on contents "did-start-navigation"
+           (fn [^js e] (when (and (.-isMainFrame e) (not (.-isSameDocument e))) (feeds/close! id))))
+      (.on contents "render-process-gone" #(feeds/close! id))
+      (.on contents "destroyed" #(feeds/close! id))
+      (.catch (.loadURL w (str page-url "#" (name k)))
+              (fn [e]
+                (when-not (.isDestroyed w)
+                  (.showErrorBox dialog "Akashi could not load its page"
+                                 (str (ex-message e)
+                                      (when ^boolean js/goog.DEBUG
+                                        "\n\nThis is a debug build. Is `npm run dev` running?")))))))))
+
+(defn- handle!
+  "Registers a channel that takes EDN and that only our own page may call."
+  [channel f]
+  (.removeHandler ipcMain channel) ; there is one already after a hot reload
+  (.handle ipcMain channel
+           (fn [^js event payload]
+             (when-not (= page-url (some-> event .-senderFrame .-url (str/split #"#") first))
+               (throw (js/Error. "Unknown sender")))
+             (f (.. event -sender -id) (reader/read-string payload))
+             nil)))
+
+(defn listen! []
+  (feeds/connect!
+   (fn [id patches]
+     (when-let [^js contents (.fromId webContents id)]
+       (when-not (.isDestroyed contents)
+         (.send contents "akashi:patches" (pr-str patches))))))
+  (handle! "akashi:watch" (fn [window [id query]] (feeds/watch! window id query)))
+  (handle! "akashi:unwatch" feeds/unwatch!)
+  (handle! "akashi:dispatch"
+           (fn [_ event]
+             (when-not (session/from-windows (first event))
+               (throw (js/Error. (str "Not for windows: " (pr-str (first event))))))
+             (rf/dispatch event))))

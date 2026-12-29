@@ -1,53 +1,53 @@
-(ns akashi.renderer.views
-  (:require [akashi.renderer.graph :as graph]
+(ns akashi.renderer.panels
+  "The panels around the graph. Each needs nothing but the main process, so it works
+  the same beside the graph and in a window of its own."
+  (:require [akashi.renderer.kinds :as kinds]
+            [akashi.renderer.remote :refer [<sub dispatch!]]
             [clojure.string :as str]
-            [re-frame.core :as rf]
             [reagent.core :as r]))
 
-(defn- <sub [q] @(rf/subscribe q))
-(defn- command! [command] (rf/dispatch [:command/run command]))
+(defn- command! [command] (dispatch! [:command/run command]))
 
 (defn- time-of [ms] (.toLocaleTimeString (js/Date. ms)))
 (defn- date-time-of [ms] (.toLocaleString (js/Date. ms)))
 
+(defn- detach-button
+  "Moves a panel to its own window. Closing that window brings it back."
+  [panel]
+  (when (false? (some-> (<sub [:detached]) (contains? panel)))
+    [:button.quiet {:aria-label "Open in its own window"
+                    :title      "Open in its own window"
+                    :on-click   #(dispatch! [:panel/detach panel])}
+     "↗"]))
+
 (defn- dot [kind]
-  [:span.dot {:style {:background (get-in graph/kind-style [kind :color])}}])
+  [:span.dot {:style {:background (get-in kinds/style [kind :color])}}])
 
 ;; --- left: what is in the graph ----------------------------------------------
 
-(def ^:private kind-order
-  [:directory :file :process :repo :branch :commit :container :image :missing
-   :project :package :namespace
-   :github-repo :issue :pull-request :comment :review :workflow :run :runner :alert :note])
-
-(def ^:private presets
-  [["Only dependencies" #{:project :package :namespace}]
-   ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review
-                    :workflow :run :runner :alert}]])
-
 (defn- kinds []
   (let [counts (<sub [:kind-counts])
-        hidden (<sub [:hidden-kinds])]
+        hidden (or (<sub [:hidden-kinds]) #{})]
     [:section
      [:h2 "Show"]
      [:div.actions
-      (for [[label shown] presets
-            :let [others (remove shown kind-order)
+      (for [[label shown] kinds/presets
+            :let [others (remove shown kinds/order)
                   only?  (= hidden (set others))]]
         ^{:key label}
         [:button {:aria-pressed only?
-                  :on-click     #(rf/dispatch [:filter/hide (when-not only? others)])}
+                  :on-click     #(dispatch! [:filter/hide (when-not only? others)])}
          (if only? "Show everything" label)])]
      [:ul.kinds
-      (for [k kind-order]
+      (for [k kinds/order]
         ^{:key k}
         [:li
          [:label
           [:input {:type      "checkbox"
                    :checked   (not (hidden k))
-                   :on-change #(rf/dispatch [:filter/toggle-kind k])}]
+                   :on-change #(dispatch! [:filter/toggle-kind k])}]
           [dot k]
-          [:span.grow (get-in graph/kind-style [k :label])]
+          [:span.grow (get-in kinds/style [k :label])]
           [:span.count (get counts k 0)]]])]]))
 
 (defn- basename [p] (last (remove str/blank? (str/split p #"[/\\]"))))
@@ -58,11 +58,11 @@
     [:section
      [:h2 "Workspace"]
      [:ul.roots
-      (for [root (<sub [:roots])]
+      (for [root (sort (<sub [:roots]))]
         ^{:key root}
         [:li
          [:button.link.grow {:title    root
-                             :on-click #(rf/dispatch [:resource/select (str "file:" root)])}
+                             :on-click #(dispatch! [:resource/select (str "file:" root)])}
           (or (basename root) root)]
          (case (get-in status [[:root root] :state])
            :limited [:span.warn {:title "Only the first 5,000 entries are shown"} "partial"]
@@ -81,7 +81,7 @@
   (let [status (<sub [:status])]
     [:<>
      (for [[k label] [[:docker "Docker"] [:processes "Processes"] [:github "GitHub"]]
-           :let [{:keys [state detail]} (status k)]
+           :let [{:keys [state detail]} (get status k)]
            :when (= :unavailable state)]
        ^{:key k}
        [:p.problem {:title detail} (str label " can't be reached, so its part of the graph may be out of date.")])]))
@@ -103,38 +103,51 @@
                    :on-change   #(reset! text (.. % -target -value))}]
        [:button {:type "submit"} "Add note"]])))
 
+(defn- search-box
+  "Shows what you type at once and the shared search otherwise: waiting for the main
+  process to answer would make the cursor jump."
+  []
+  (r/with-let [draft (r/atom nil)]
+    (let [shared (<sub [:search])]
+      [:input {:type        "search"
+               :aria-label  "Search names and tags"
+               :placeholder "Search names and tags"
+               :value       (or @draft shared "")
+               :on-blur     #(reset! draft nil)
+               :on-change   #(let [text (.. % -target -value)]
+                               (reset! draft text)
+                               (dispatch! [:filter/search text]))}])))
+
 (defn- search-results []
-  (when-let [matches (<sub [:matches])]
+  (when-let [{:keys [total top]} (<sub [:search/results])]
     [:section
-     [:h2 (str (count matches) (if (= 1 (count matches)) " match" " matches"))]
+     [:h2 (str total (if (= 1 total) " match" " matches"))]
      [:ul.links
-      (for [{:keys [id kind label]} (take 40 (sort-by :label (vals matches)))]
+      (for [{:keys [id kind label]} top]
         ^{:key id}
-        [:li [:button.link {:on-click #(rf/dispatch [:resource/select id])} [dot kind] label]])]]))
+        [:li [:button.link {:on-click #(dispatch! [:resource/select id])} [dot kind] label]])]]))
 
 (defn- problem-group [k {:keys [title failing ids]}]
   (let [open? (= [k title] (<sub [:focus]))
-        all   (<sub [:problems])]
+        all   (<sub [:problems/shown])]
     [:li
      [:button.link.group {:aria-expanded open?
                           :title         title
-                          :on-click      #(rf/dispatch [:problems/focus [k title]])}
-      [:span.dot.ring {:style {:border-color (graph/problem-color
+                          :on-click      #(dispatch! [:problems/focus [k title]])}
+      [:span.dot.ring {:style {:border-color (kinds/problem-color
                                               (if (pos? failing) :failing :stopped))}}]
       [:span.group-title title]
       [:span.count (count ids)]]
      (when open?
        [:ul.links.members
-        (for [{:keys [id label project cause]} (sort-by :label (map all ids))]
+        (for [{:keys [id label project cause]} (sort-by :label (keep #(get all %) ids))]
           ^{:key id}
           [:li [:button.link {:title    (if (= k :cause) (or project label) cause)
-                              :on-click #(rf/dispatch [:resource/select id])}
+                              :on-click #(dispatch! [:resource/select id])}
                 label]])])]))
 
 (defn- problems []
-  (let [causes   (<sub [:problems/by-cause])
-        folders  (<sub [:problems/by-folder])
-        projects (<sub [:problems/by-project])
+  (let [{causes :cause folders :folder projects :project} (<sub [:problems/groups])
         failing  (reduce + (map :failing causes))]
     (when (seq causes)
       [:section.problems
@@ -151,12 +164,8 @@
 
 (defn- sidebar []
   [:aside.sidebar
-   [:h1 "Akashi"]
-   [:input {:type        "search"
-            :aria-label  "Search names and tags"
-            :placeholder "Search names and tags"
-            :value       (<sub [:search])
-            :on-change   #(rf/dispatch-sync [:filter/search (.. % -target -value)])}]
+   [:header [:h1 "Akashi"] [detach-button :sidebar]]
+   [search-box]
    [search-results]
    [problems]
    [roots]
@@ -180,7 +189,7 @@
        {:on-submit (fn [e]
                      (.preventDefault e)
                      (when-not (str/blank? @text)
-                       (rf/dispatch (->event (str/trim @text)))
+                       (dispatch! (->event (str/trim @text)))
                        (when-not initial (reset! text ""))))}
        [:input {:type        "text"
                 :aria-label  placeholder
@@ -277,31 +286,30 @@
      [prompt-form {:button "Add tag" :placeholder "New tag"}
       (fn [t] [:command/run {:command/type :knowledge/tag :resource/id id :tag t}])])])
 
-(defn- links [id live?]
-  (let [all (<sub [:resource/links id])]
-    [:section
-     [:h2 "Connections"]
-     [:ul.links
-      (for [{:keys [out? rel origin other]} (take 100 all)]
-        ^{:key (str out? rel origin (:id other))}
-        [:li
-         [:span.rel (if out? (str rel " →") (str "← " rel))]
-         [:button.link.grow {:title    (:label other)
-                             :on-click #(rf/dispatch [:resource/select (:id other)])}
-          [dot (:kind other)] (:label other)]
-         (when (and live? (= :user origin))
-           [:button.quiet
-            {:aria-label (str "Remove connection to " (:label other))
-             :on-click   #(command! {:command/type :knowledge/unrelate
-                                 :from (if out? id (:id other))
-                                 :rel  rel
-                                 :to   (if out? (:id other) id)})}
-            "×"])])]
-     (when (> (count all) 100)
-       [:p.muted (str "and " (- (count all) 100) " more")])
-     (when live?
-       [prompt-form {:button "Connect…" :placeholder "Relation, like “depends on”"}
-        (fn [rel] [:link/start id rel])])]))
+(defn- links [id {:keys [total top]} live?]
+  [:section
+   [:h2 "Connections"]
+   [:ul.links
+    (for [{:keys [out? rel origin other]} top]
+      ^{:key (str out? rel origin (:id other))}
+      [:li
+       [:span.rel (if out? (str rel " →") (str "← " rel))]
+       [:button.link.grow {:title    (:label other)
+                           :on-click #(dispatch! [:resource/select (:id other)])}
+        [dot (:kind other)] (:label other)]
+       (when (and live? (= :user origin))
+         [:button.quiet
+          {:aria-label (str "Remove connection to " (:label other))
+           :on-click   #(command! {:command/type :knowledge/unrelate
+                               :from (if out? id (:id other))
+                               :rel  rel
+                               :to   (if out? (:id other) id)})}
+          "×"])])]
+   (when (> total (count top))
+     [:p.muted (str "and " (- total (count top)) " more")])
+   (when live?
+     [prompt-form {:button "Connect…" :placeholder "Relation, like “depends on”"}
+      (fn [rel] [:link/start id rel])])])
 
 (defn- event-text [{:event/keys [type data]}]
   (case type
@@ -320,107 +328,104 @@
     :log/trimmed            "Older history trimmed"
     :workspace/root-removed (str "Stopped watching " (:path data))))
 
-(defn- history [id]
+(defn- history [events]
   [:section
    [:h2 "History"]
    [:ol.history
-    (for [{:event/keys [seq at] :as e} (<sub [:resource/history id])]
+    (for [{:event/keys [seq at] :as e} events]
       ^{:key seq}
       [:li [:button.link {:title    (str "See the graph at event " seq)
-                          :on-click #(rf/dispatch [:timeline/seek-event seq])}
+                          :on-click #(dispatch! [:timeline/seek-event seq])}
             [:time (time-of at)] (event-text e)]])]])
 
-(defn- inspection []
-  (when-let [{:keys [text error]} (<sub [:inspection])]
-    (cond
-      error [:p.problem error]
-      (seq text) [:section [:h2 "Now"] [:pre {:tab-index 0} text]])))
+(defn- inspection [{:keys [text error]}]
+  (cond
+    error [:p.problem error]
+    (seq text) [:section [:h2 "Now"] [:pre {:tab-index 0} text]]))
+
+(defn- resource [{:keys [id live? entity problem] :as shown}]
+  (let [{:resource/keys [kind label state] :note/keys [text]} entity]
+    [:aside.inspector
+     (if-not kind
+       [:p.muted "This resource isn't in the graph at this point."]
+       [:<>
+        [:header
+         [:h1 [dot kind] label]
+         [detach-button :inspector]
+         [:button.quiet {:aria-label "Close" :on-click #(dispatch! [:resource/select nil])} "×"]]
+        (when (= :gone state)
+          [:p.problem "Gone, or no longer watched. Kept because of what you recorded about it."])
+        (when-let [{:keys [severity cause circle]} problem]
+          [:<>
+           [:p {:class (if (= :failing severity) "problem" "warn")} cause]
+           (when (seq circle)
+             [:p "This one needs, and is needed by, " (str/join ", " circle) "."])])
+        (when (= :missing kind)
+          [:p "This folder is gone, but the containers below still mount it. Docker may have put an empty folder in its place."])
+        (when text [:p.note text])
+        (when (and live? (= :present state)) [actions entity])
+        [attributes entity]
+        (when live? [inspection (:inspection shown)])
+        [tags id (:resource/tags entity) live?]
+        (when (and live? (not= :note kind))
+          [:section [:h2 "Add a note"] [new-note id]])
+        [links id (:links shown) live?]
+        [history (:history shown)]])]))
 
 (defn- inspector []
-  (when-let [id (<sub [:selected])]
-    (let [entity (<sub [:resource/entity id])
-          live?  (<sub [:live?])
-          {:resource/keys [kind label state] :note/keys [text]} entity]
-      ;; keyed, so half-typed text never carries over to another resource
-      ^{:key id}
-      [:aside.inspector
-       (if-not kind
-         [:p.muted "This resource isn't in the graph at this point."]
-         [:<>
-          [:header
-           [:h1 [dot kind] label]
-           [:button.quiet {:aria-label "Close" :on-click #(rf/dispatch [:resource/select nil])} "×"]]
-          (when (= :gone state)
-            [:p.problem "Gone, or no longer watched. Kept because of what you recorded about it."])
-          (when-let [{:keys [severity cause circle]} (get (<sub [:problems]) id)]
-            [:<>
-             [:p {:class (if (= :failing severity) "problem" "warn")} cause]
-             (when circle
-               [:p "This one needs, and is needed by, "
-                (str/join ", " (sort (map (comp :label (<sub [:nodes-by-id])) (disj circle id)))) "."])])
-          (when (= :missing kind)
-            [:p "This folder is gone, but the containers below still mount it. Docker may have put an empty folder in its place."])
-          (when text [:p.note text])
-          (when (and live? (= :present state)) [actions entity])
-          [attributes entity]
-          (when live? [inspection])
-          [tags id (:resource/tags entity) live?]
-          (when (and live? (not= :note kind))
-            [:section [:h2 "Add a note"] [new-note id]])
-          [links id live?]
-          [history id]])])))
+  (if-let [shown (<sub [:inspector])]
+    ;; keyed, so half-typed text never carries over to another resource
+    ^{:key (:id shown)} [resource shown]
+    ;; beside the graph it only takes up room when there is something to show
+    (when (contains? (<sub [:detached]) :inspector)
+      [:aside.inspector [:p.muted "Select something on the graph to see it here."]])))
 
 ;; --- bottom: time ------------------------------------------------------------
 
 (defn- timeline []
-  (let [events (<sub [:events])
-        cursor (<sub [:cursor])
-        total  (count events)
-        start  (max 1 (<sub [:earliest]))
-        shown  (or cursor total)
-        event  (when (pos? shown) (nth events (dec shown)))]
-    [:footer.timeline {:class (when cursor "past")}
-     [:input {:type       "range"
-              :min        start
-              :max        (max start total)
-              :value      (max start shown)
-              :disabled   (<= total start)
-              :aria-label "Point in time"
-              :on-change  #(let [n (js/parseInt (.. % -target -value) 10)]
-                             (rf/dispatch-sync (if (= n total) [:timeline/live] [:timeline/seek n])))}]
-     [:div.timeline-text
-      [:span.grow
-       (when event
-         (str (date-time-of (:event/at event)) "  " (event-text event)
-              (when-let [l (:resource/label (:event/data event))] (str " " l))))]
-      [:span.count (str shown " of " total " events")]
-      (when cursor
-        [:button {:on-click #(rf/dispatch [:timeline/live])} "Return to now"])]]))
+  (r/with-let [draft (r/atom nil) ; where you are dragging to, ahead of the main process
+               settle! #(reset! draft nil)]
+    (when-let [{:keys [start total shown past? event]} (<sub [:timeline])]
+      [:footer.timeline {:class (when past? "past")}
+       [:input {:type          "range"
+                :min           start
+                :max           (max start total)
+                :value         (or @draft (max start shown))
+                :disabled      (<= total start)
+                :aria-label    "Point in time"
+                :on-pointer-up settle!
+                :on-key-up     settle!
+                :on-blur       settle!
+                :on-change     #(let [n (js/parseInt (.. % -target -value) 10)]
+                                  (reset! draft n)
+                                  (dispatch! (if (>= n total) [:timeline/live] [:timeline/seek n])))}]
+       [:div.timeline-text
+        [:span.grow
+         (when event
+           (str (date-time-of (:event/at event)) "  " (event-text event)
+                (when-let [l (:resource/label (:event/data event))] (str " " l))))]
+        [:span.count (str shown " of " total " events")]
+        (when past?
+          [:button {:on-click #(dispatch! [:timeline/live])} "Return to now"])
+        [detach-button :timeline]]])))
 
-;; --- root --------------------------------------------------------------------
+;; --- anywhere ----------------------------------------------------------------
 
-(defn- banner []
+(defn banner []
   (if-let [{:keys [rel]} (<sub [:linking])]
     [:div.banner {:role "status"}
      (str "Click what it should connect to as “" rel "”")
-     [:button {:on-click #(rf/dispatch [:link/cancel])} "Cancel"]]
+     [:button {:on-click #(dispatch! [:link/cancel])} "Cancel"]]
     (when-let [{:keys [text error?]} (<sub [:toast])]
       [:div.banner {:role "alert" :class (when error? "error")}
        [:span text]
-       [:button {:on-click #(rf/dispatch [:toast/dismiss])} "Dismiss"]])))
+       [:button {:on-click #(dispatch! [:toast/dismiss])} "Dismiss"]])))
 
-(defn- empty-state []
-  (when (and (<sub [:loaded?]) (<sub [:live?]) (empty? (<sub [:roots])))
-    [:div.empty
-     [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
-     [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]]))
+(defn empty-state []
+  (let [roots (<sub [:roots])]
+    (when (and roots (empty? roots) (<sub [:live?]))
+      [:div.empty
+       [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
+       [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(defn app []
-  [:div.app
-   [sidebar]
-   [:main
-    [graph/view]
-    [empty-state]
-    [banner]
-    [timeline]]
-   [inspector]])
+(def panels {:sidebar sidebar :inspector inspector :timeline timeline})

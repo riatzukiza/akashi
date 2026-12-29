@@ -3,7 +3,7 @@
   (:require [clojure.string :as str]
             [datascript.core :as d]))
 
-;; --- the graph (renderer) ----------------------------------------------------
+;; --- the graph ---------------------------------------------------------------
 
 (def schema
   {:resource/id   {:db/unique :db.unique/identity}
