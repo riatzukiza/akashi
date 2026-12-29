@@ -24,6 +24,7 @@
    :linking      nil     ; {:from id :rel text} while picking a target
    :hidden-kinds #{}
    :search       ""
+   :focus        nil     ; [:cause | :project title] picked in the problems list
    :toast        nil})
 
 (rf/reg-event-fx
@@ -96,7 +97,8 @@
        {:db (assoc db :linking nil)
         :fx [[:dispatch [:command/run {:command/type :knowledge/relate
                                        :from from :rel rel :to id}]]]}
-       (cond-> {:db (assoc db :selected id :inspection nil :linking nil)}
+       (cond-> {:db (cond-> (assoc db :selected id :inspection nil :linking nil)
+                      (nil? id) (assoc :focus nil))}
          (and id (nil? (:cursor db))) (assoc :dispatch [:resource/inspect id]))))))
 
 (rf/reg-event-fx
@@ -139,3 +141,8 @@
    (update db :hidden-kinds #(if (% kind) (disj % kind) (conj % kind)))))
 
 (rf/reg-event-db :filter/search (fn [db [_ text]] (assoc db :search text)))
+
+(rf/reg-event-db
+ :problems/focus ; picking the same group again lets go of it
+ (fn [db [_ focus]]
+   (assoc db :focus (when (not= focus (:focus db)) focus) :search "" :selected nil)))

@@ -60,6 +60,7 @@ user data directory, for example to try things out without touching your real lo
 |--------------------|--------|
 | a resource kind    | `Kind` in `event.cljc`, an adapter calling `store/reconcile!`, `kind-style` in `graph.cljs`, `kind-order` in `views.cljs` |
 | an action          | `fields` in `command.cljc`, `run!*` in `main/commands.cljs`, a button in `views.cljs` |
+| a kind of problem  | a rule in `health.cljc` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## What is recorded

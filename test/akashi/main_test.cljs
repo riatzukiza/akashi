@@ -114,9 +114,37 @@
 (deftest container-environment-is-not-recorded
   (let [s (docker/describe-container
            {:Id "abc" :Name "/web" :Image "sha256:1" :State {:Status "running"}
-            :Config {:Image "web:1" :Env ["TOKEN=hunter2"]} :Mounts []})]
+            :Config {:Image "web:1" :Env ["TOKEN=hunter2"]} :Mounts []}
+           0)]
     (is (= "web" (:resource/label s)))
     (is (not (str/includes? (pr-str s) "hunter2")))))
+
+(deftest container-state-is-steady-and-current
+  (let [now   1000000000
+        attrs (fn [state restarts]
+                (-> {:Id "abc" :Name "/web" :Image "i" :Config {} :Mounts []
+                     :State (merge {:StartedAt (.toISOString (js/Date. (- now 1000)))} state)
+                     :RestartCount restarts}
+                    (docker/describe-container now)
+                    :attrs
+                    (dissoc :docker/id)))
+        dir   (tmp)]
+    (with-store dir)
+    (is (= {:docker/status "restarting" :docker/exit-code 127}
+           (attrs {:Status "restarting" :ExitCode 127} 9)))
+    (store/reconcile! :docker [(store/snapshot "container:abc" :container "web"
+                                               {:docker/exit-code 127} [])])
+    (is (= {:docker/status "restarting" :docker/exit-code 127}
+           (attrs {:Status "running" :ExitCode 0} 9)) "between two crashes")
+    (is (= {:docker/status "running"}
+           (attrs {:Status "running" :ExitCode 0
+                   :StartedAt (.toISOString (js/Date. (- now 100000)))} 9)) "recovered")
+    (is (= {:docker/status "running"} (attrs {:Status "running" :ExitCode 0} 0)))
+    (is (= {:docker/status "running" :docker/unhealthy? true}
+           (attrs {:Status "running" :Health {:Status "unhealthy"}} 0)))
+    (is (= {:docker/status "exited" :docker/exit-code 0}
+           (attrs {:Status "exited" :ExitCode 0 :Health {:Status "unhealthy"}} 0)))
+    (rm dir)))
 
 (deftest docker-errors-lead-with-the-cause
   (let [first-line #(first (str/split-lines (docker/readable-error %)))]

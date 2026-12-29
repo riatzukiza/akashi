@@ -11,16 +11,42 @@
 
 (defn- image-id [id] (str "image:" id))
 
+(def ^:private settle-ms 90000)
+
+(defn- looping?
+  "A crash looping container is briefly `running` on every attempt. Until it has
+  stayed up for a while it is still looping; otherwise each attempt would be two
+  events, and the problem would blink."
+  [{:keys [State RestartCount]} now]
+  (or (= "restarting" (:Status State))
+      (and (= "running" (:Status State))
+           (pos? (or RestartCount 0))
+           (< (- now (js/Date.parse (:StartedAt State))) settle-ms))))
+
 (defn describe-container
   "Picks named fields. The rest of `inspect` includes the environment, which is
   where secrets live, and must not reach the log."
-  [c]
-  (let [id   (:Id c)
-        name (str/replace (:Name c) #"^/" "")]
+  [c now]
+  (let [id     (:Id c)
+        name   (str/replace (:Name c) #"^/" "")
+        state  (:State c)
+        status (if (looping? c now) "restarting" (:Status state))
+        up?    (= "running" (:Status state))
+        code   (if up?
+                 ;; docker reports 0 while it runs; what matters is the last crash
+                 (get-in (store/resource (str "container:" id)) [:attrs :docker/exit-code])
+                 (:ExitCode state))]
     (store/snapshot (str "container:" id) :container name
-                    {:docker/id     id
-                     :docker/image  (get-in c [:Config :Image])
-                     :docker/status (get-in c [:State :Status])}
+                    {:docker/id         id
+                     :docker/image      (get-in c [:Config :Image])
+                     :docker/project    (get-in c [:Config :Labels :com.docker.compose.project])
+                     :docker/status     status
+                     :docker/exit-code  (when (#{"restarting" "exited" "dead"} status) code)
+                     :docker/oom?       (when (and (not up?) (:OOMKilled state)) true)
+                     ;; a stopped container keeps its last health forever: stale
+                     :docker/unhealthy? (when (and (= "running" status)
+                                                   (= "unhealthy" (get-in state [:Health :Status])))
+                                          true)}
                     (concat
                      [["runs image" (image-id (:Image c))]]
                      (for [m (:Mounts c)
@@ -40,7 +66,7 @@
          (fn [out]
            (if-let [ids (seq (lines out))]
              (.then (apply docker "container" "inspect" ids)
-                    #(map describe-container
+                    #(map (fn [c] (describe-container c (js/Date.now)))
                           (js->clj (js/JSON.parse %) :keywordize-keys true)))
              []))))
 

@@ -97,6 +97,38 @@
         ^{:key id}
         [:li [:button.link {:on-click #(rf/dispatch [:resource/select id])} [dot kind] label]])]]))
 
+(defn- problem-group [k {:keys [title failing ids]}]
+  (let [open? (= [k title] (<sub [:focus]))
+        all   (<sub [:problems])]
+    [:li
+     [:button.link.group {:aria-expanded open?
+                          :title         title
+                          :on-click      #(rf/dispatch [:problems/focus [k title]])}
+      [:span.dot.ring {:style {:border-color (graph/problem-color
+                                              (if (pos? failing) :failing :stopped))}}]
+      [:span.group-title title]
+      [:span.count (count ids)]]
+     (when open?
+       [:ul.links.members
+        (for [{:keys [id label project cause]} (sort-by :label (map all ids))]
+          ^{:key id}
+          [:li [:button.link {:title    (if (= k :cause) (or project "No Compose project") cause)
+                              :on-click #(rf/dispatch [:resource/select id])}
+                label]])])]))
+
+(defn- problems []
+  (let [causes   (<sub [:problems/by-cause])
+        projects (<sub [:problems/by-project])
+        failing  (reduce + (map :failing causes))]
+    (when (seq causes)
+      [:section.problems
+       [:h2 (if (pos? failing) (str "Problems, " failing " failing now") "Problems")]
+       [:ul (for [g causes] ^{:key (:title g)} [problem-group :cause g])]
+       (when (seq projects)
+         [:<>
+          [:h2 "Projects with several"]
+          [:ul (for [g projects] ^{:key (:title g)} [problem-group :project g])]])])))
+
 (defn- sidebar []
   [:aside.sidebar
    [:h1 "Akashi"]
@@ -106,6 +138,7 @@
             :value       (<sub [:search])
             :on-change   #(rf/dispatch-sync [:filter/search (.. % -target -value)])}]
    [search-results]
+   [problems]
    [roots]
    [kinds]
    [adapter-problems]
@@ -288,6 +321,8 @@
            [:button.quiet {:aria-label "Close" :on-click #(rf/dispatch [:resource/select nil])} "×"]]
           (when (= :gone state)
             [:p.problem "Gone, or no longer watched. Kept because of what you recorded about it."])
+          (when-let [{:keys [severity cause]} (get (<sub [:problems]) id)]
+            [:p {:class (if (= :failing severity) "problem" "warn")} cause])
           (when text [:p.note text])
           (when (and live? (= :present state)) [actions entity])
           [attributes entity]

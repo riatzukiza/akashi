@@ -1,0 +1,29 @@
+(ns akashi.health-test
+  (:require [akashi.health :as health]
+            [cljs.test :refer [deftest is]]))
+
+(defn- problem [status code & {:as more}]
+  (health/problem (merge {:docker/status status :docker/exit-code code} more)))
+
+(deftest problems
+  (is (= {:severity :failing :cause "Keeps crashing: command not found (exit 127)"}
+         (problem "restarting" 127)))
+  (is (= {:severity :failing :cause "Keeps crashing"} (problem "restarting" nil))
+      "logs written before exit codes were recorded")
+  (is (= {:severity :stopped :cause "Stopped (exit 1)"} (problem "exited" 1)))
+  (is (= :failing (:severity (problem "running" nil :docker/unhealthy? true))))
+  (is (= "Ran out of memory" (:cause (problem "exited" 137 :docker/oom? true))))
+  (doseq [code [0 130 137 143 nil]] (is (nil? (problem "exited" code))))
+  (is (nil? (problem "running" nil)))
+  (is (nil? (problem "created" 0)))
+  (is (nil? (health/problem {:file/path "/a"}))))
+
+(deftest patterns
+  (let [ps [{:id 1 :cause "a" :severity :stopped :project "p"}
+            {:id 2 :cause "a" :severity :stopped :project "p"}
+            {:id 3 :cause "b" :severity :failing :project "q"}
+            {:id 4 :cause "c" :severity :stopped}
+            {:id 5 :cause "c" :severity :stopped}]]
+    (is (= [["b" 1 #{3}] ["a" 0 #{1 2}] ["c" 0 #{4 5}]]
+           (map (juxt :title :failing :ids) (health/by-cause ps))))
+    (is (= ["p"] (map :title (health/by-project ps))))))

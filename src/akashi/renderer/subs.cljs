@@ -1,5 +1,6 @@
 (ns akashi.renderer.subs
-  (:require [akashi.projection :as projection]
+  (:require [akashi.health :as health]
+            [akashi.projection :as projection]
             [clojure.string :as str]
             [re-frame.core :as rf]
             [re-posh.core :as rp]))
@@ -40,10 +41,14 @@
  (fn [[_ id]] (rf/subscribe [:resource/facts id]))
  (fn [facts _] (projection/facts->entity facts)))
 
+(rp/reg-query-sub
+ :graph/containers
+ '[:find ?id ?a ?v :where [?e :docker/id] [?e :resource/id ?id] [?e ?a ?v]])
+
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :hidden-kinds :search :toast :loaded?]]
+           :hidden-kinds :search :focus :toast :loaded?]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -89,6 +94,36 @@
          (into {} (filter (fn [[id {:keys [label]}]]
                             (or (tagged id) (str/includes? (str/lower-case label) q))))
                nodes))))))
+
+;; --- problems ----------------------------------------------------------------
+
+(rf/reg-sub
+ :problems ; by resource id
+ :<- [:graph/containers]
+ (fn [facts _]
+   (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} facts)]
+     (into {}
+           (keep (fn [[id {:resource/keys [label state] :docker/keys [project] :as e}]]
+                   (when-let [p (and (= :present state) (health/problem e))]
+                     [id (assoc p :id id :label label :project project)])))
+           entities))))
+
+(rf/reg-sub :problems/by-cause :<- [:problems] (fn [ps _] (health/by-cause (vals ps))))
+(rf/reg-sub :problems/by-project :<- [:problems] (fn [ps _] (health/by-project (vals ps))))
+
+(rf/reg-sub
+ :focused-ids ; members of the group picked in the problems list
+ :<- [:focus] :<- [:problems/by-cause] :<- [:problems/by-project]
+ (fn [[[k title] causes projects] _]
+   (when k
+     (some #(when (= title (:title %)) (:ids %))
+           (case k :cause causes :project projects)))))
+
+(rf/reg-sub
+ :lit ; what stays bright on the graph: a search, or else the picked group
+ :<- [:matches] :<- [:focused-ids]
+ (fn [[matches focused] _]
+   (if matches (set (keys matches)) focused)))
 
 (rf/reg-sub
  :scene

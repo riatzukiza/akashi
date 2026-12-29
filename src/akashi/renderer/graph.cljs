@@ -33,6 +33,13 @@
                    :labelFont       "system-ui, sans-serif"
                    :zIndex          #js {:attribute "z" :defaultValue 0}
                    :cursor          "pointer"
+                   ;; a ring around whatever has a problem
+                   :backdropVisibility  #js {:attribute "ring" :defaultValue "hidden"}
+                   :backdropColor       #js {:attribute "ringColor" :defaultValue "#000"}
+                   :backdropArea        "node"
+                   :backdropPadding     4
+                   :backdropShadowBlur  0
+                   :backdropShadowColor "rgba(0,0,0,0)"
                    :labelVisibility #js {:whenState "isHovered"
                                          :then "visible"
                                          :else #js {:attribute "labels" :defaultValue "auto"}}}
@@ -40,10 +47,10 @@
                    :color #js {:attribute "color" :defaultValue edge-color}}})
 
 (defn- emphasis
-  "Which nodes stay lit: search matches, else the selection and its neighbours."
+  "Which nodes stay lit: `matches` (a set of ids), else the selection and its neighbours."
   [{:keys [edges]} selected matches]
   (cond
-    matches  (set (keys matches))
+    matches  matches
     selected (into #{selected}
                    (mapcat (fn [{:keys [from to]}]
                              (when (or (= from selected) (= to selected)) [from to])))
@@ -56,14 +63,19 @@
     (str (subs s 0 15) "…" (subs s (- (count s) 12)))
     s))
 
-(defn- node-attrs [{:keys [id kind label state]} selected lit]
+(def problem-color {:failing "#ff4b4b" :stopped "#c98a2b"})
+
+(defn- node-attrs [{:keys [id kind label state]} selected lit severity]
   (let [{:keys [color size]} (kind-style kind)
+        failing? (= :failing severity)
         on? (or (nil? lit) (contains? lit id))]
     #js {:label  (if (= id selected) label (short-label label))
-         :size   (if (= id selected) (* 1.6 size) size)
+         :size   (cond (= id selected) (* 1.6 size) failing? (* 1.3 size) :else size)
+         :ring      (if (and on? severity) "visible" "hidden")
+         :ringColor (problem-color severity "#000")
          :color  (cond (not on?) faded (= :gone state) "#6b7280" :else color)
          :z      (if on? 1 0)
-         :labels (cond (= id selected) "visible" on? "auto" :else "hidden")}))
+         :labels (cond (or (= id selected) (and on? failing?)) "visible" on? "auto" :else "hidden")}))
 
 (defn- edge-attrs [{:keys [from to origin]} selected lit]
   (let [user? (= :user origin)
@@ -86,7 +98,7 @@
 
 (defn- sync!
   "Applies the difference. Returns how many nodes and edges came or went."
-  [^js graph {:keys [nodes edges] :as scene} selected matches]
+  [^js graph {:keys [nodes edges] :as scene} selected matches problems]
   (let [lit        (emphasis scene selected matches)
         neighbours (reduce (fn [m {:keys [from to]}]
                              (-> m (update from conj to) (update to conj from)))
@@ -99,7 +111,7 @@
       (vswap! changes inc)
       (.dropNode graph k))
     (doseq [[id node] nodes]
-      (let [attrs (node-attrs node selected lit)]
+      (let [attrs (node-attrs node selected lit (:severity (problems id)))]
         (if (.hasNode graph id)
           (.mergeNodeAttributes graph id attrs)
           (do (vswap! changes inc)
@@ -158,10 +170,10 @@
 (defonce ^:private state
   (atom {:graph (MultiDirectedGraph.) :steps 0 :frame nil :sigma nil :camera nil}))
 
-(defn- canvas [_scene _selected _matches]
+(defn- canvas [_scene _selected _matches _problems]
   (let [el     (atom nil)
-        apply! (fn [[_ scene selected matches]]
-                 (layout! state (sync! (:graph @state) scene selected matches)))]
+        apply! (fn [[_ scene selected matches problems]]
+                 (layout! state (sync! (:graph @state) scene selected matches problems)))]
     (r/create-class
      {:display-name "graph-canvas"
       :component-did-mount
@@ -194,12 +206,13 @@
           (.kill sigma))
         (swap! state assoc :sigma nil :frame nil))
       :reagent-render
-      (fn [_ _ _] [:div.canvas {:ref #(reset! el %)}])})))
+      (fn [_ _ _ _] [:div.canvas {:ref #(reset! el %)}])})))
 
 (defn- fit! []
   (some-> ^js (:sigma @state) .getCamera (.reset #js {:duration (if reduced-motion? 0 300)})))
 
 (defn view []
   [:div.graph
-   [canvas @(rf/subscribe [:scene]) @(rf/subscribe [:selected]) @(rf/subscribe [:matches])]
+   [canvas @(rf/subscribe [:scene]) @(rf/subscribe [:selected]) @(rf/subscribe [:lit])
+    @(rf/subscribe [:problems])]
    [:button.fit {:on-click fit!} "Fit to window"]])
