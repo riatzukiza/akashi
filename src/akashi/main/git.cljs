@@ -3,6 +3,7 @@
   (:require ["fs" :as fs]
             ["path" :as path]
             [akashi.main.files :as files]
+            [akashi.main.github :as github]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [clojure.string :as str]))
@@ -63,15 +64,22 @@
                      (for [p (take max-changes changed)]
                        ["changed" (files/file-id (path/join repo p))])))))
 
+(defn- hosted-at
+  "git remote -v: the GitHub repositories among the remotes."
+  [text]
+  (distinct (keep #(some-> (re-find #"\t(.+) \(fetch\)" %) second github/parse-remote)
+                  (str/split-lines text))))
+
 (defn scan
   "Snapshots for one repository, its branches and recent commits."
   [repo]
   (-> (js/Promise.all
        #js [(git repo "status" "--porcelain=v2" "--branch" "-z")
             (git repo "for-each-ref" "--format=%(refname:short)%00%(objectname)%00%(HEAD)"
-                 "refs/heads")])
+                 "refs/heads")
+            (git repo "remote" "-v")])
       (.then
-       (fn [[status refs]]
+       (fn [[status refs remotes]]
          (let [branches (remove str/blank? (str/split-lines refs))]
            (.then
             ;; with no branches yet there is no history to ask for
@@ -92,6 +100,8 @@
                                    :git/changes (+ (count changes) (count conflicts))
                                    :git/conflicts (not-empty conflicts)}
                                   (concat [["located at" (files/file-id repo)]]
+                                          (for [slug (hosted-at remotes)]
+                                            ["hosted at" (github/repo-id slug)])
                                           (edges "has conflicts in" conflicts)
                                           (edges "has changes in" changes)))]
                  (map #(describe-branch repo %) branches)

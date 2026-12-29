@@ -28,6 +28,7 @@
    :git/commit            (conj on-resource [:message Text])
    :git/fetch             on-resource
    :git/switch            on-resource
+   :github/open           on-resource
    :docker/start          on-resource
    :docker/stop           on-resource
    :docker/restart        on-resource

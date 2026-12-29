@@ -23,13 +23,38 @@
   [{:docker/keys  [status exit-code oom? unhealthy? lost-folders]
     :git/keys     [conflicts]
     :process/keys [zombie?]
-    :project/keys [duplicates]}]
+    :project/keys [duplicates]
+    :github/keys  [alert severity state failing? yours? conflicting? checks decision]}]
   (cond
     (seq conflicts)
     {:severity :failing :cause "Unresolved merge conflicts"}
 
     (seq duplicates)
     {:severity :stopped :cause "Several versions of the same package" :involves duplicates}
+
+    failing?
+    {:severity :failing :cause "Workflow failing on the default branch"}
+
+    (= "secret-scanning" alert)
+    {:severity :failing :cause "Leaked secret"}
+
+    (= "advisory" alert) ; published ones are about versions already fixed
+    (when (= "triage" state)
+      {:severity :stopped :cause "Security report waiting for an answer"})
+
+    alert
+    {:severity (if (#{"critical" "high" "error"} severity) :failing :stopped)
+     :cause    (str "Security alert" (when severity (str ", " severity)))}
+
+    ;; other people's pull requests are theirs to fix
+    (and yours? (= "open" state) conflicting?)
+    {:severity :stopped :cause "Your pull request has conflicts"}
+
+    (and yours? (= "open" state) (#{"failure" "error"} checks))
+    {:severity :stopped :cause "Your pull request fails its checks"}
+
+    (and yours? (= "open" state) (= "changes requested" decision))
+    {:severity :stopped :cause "Changes requested on your pull request"}
 
     zombie?
     {:severity :stopped :cause "Process ended, but its parent never cleaned it up"}

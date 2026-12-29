@@ -292,12 +292,16 @@
                    (run "-c" "user.name=T" "-c" "user.email=t@example.com"
                         "-c" "commit.gpgsign=false" "commit" "-qm" "First")
                    (fs/writeFileSync (path/join repo "a b") "2")
+                   (run "remote" "add" "origin" "git@github.com:some-org/my-repo.git")
+                   (run "remote" "add" "backup" "/srv/backup.git")
                    (git/scan repo)))
           (.then (fn [snapshots]
                    (is (= {:repo 1 :branch 1 :commit 1} (kinds snapshots)))
                    (is (contains? (:edges (first snapshots))
                                   ["has changes in" (files/file-id (path/join repo "a b"))]))
                    (is (nil? (:git/conflicts (:attrs (first snapshots)))))
+                   (is (= [["hosted at" "github:some-org/my-repo"]]
+                          (filter #(= "hosted at" (first %)) (:edges (first snapshots)))))
                    (let [commit (first (filter #(= :commit (:resource/kind %)) snapshots))]
                      (is (= #{["changed" (files/file-id (path/join repo "a b"))]
                               ["changed" (files/file-id (path/join repo "d" "é"))]}

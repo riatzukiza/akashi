@@ -10,6 +10,9 @@
   [:enum :file :directory :process :repo :branch :commit :container :image
    :missing ; a folder that containers mount but that is gone
    :project :package :namespace
+   :github-repo :issue :pull-request :comment :review
+   :workflow :run :runner
+   :alert ; a security alert or advisory
    :note])
 
 (def Snapshot
@@ -61,7 +64,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

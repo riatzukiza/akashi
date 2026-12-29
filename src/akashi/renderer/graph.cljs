@@ -21,6 +21,15 @@
    :project   {:color "#a88bea" :size 11  :label "Projects"}
    :package   {:color "#8672b8" :size 5   :label "Packages"}
    :namespace {:color "#58b9b3" :size 6   :label "Namespaces"}
+   :github-repo  {:color "#e8e8f0" :size 12 :label "GitHub repositories"}
+   :issue        {:color "#74c365" :size 6  :label "Issues"}
+   :pull-request {:color "#c77be0" :size 7  :label "Pull requests"}
+   :comment      {:color "#7d8796" :size 3  :label "Comments"}
+   :review       {:color "#b59a5c" :size 5  :label "Reviews"}
+   :workflow     {:color "#4f8df0" :size 8  :label "Workflows"}
+   :run          {:color "#3f65a6" :size 4  :label "Workflow runs"}
+   :runner       {:color "#3cc4e0" :size 8  :label "Runners"}
+   :alert        {:color "#ff7a3d" :size 8  :label "Security alerts"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def ^:private faded "#2a313b")

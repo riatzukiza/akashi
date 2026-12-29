@@ -1,13 +1,15 @@
 # Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
-Docker containers and images), what your projects depend on, and what you know about it (notes, tags and your own
+Docker containers and images), what your projects depend on, what happens to them on
+GitHub, and what you know about it (notes, tags and your own
 connections). Everything is stored as events, so you can scrub back to any earlier
 state.
 
 ## Run it
 
-Needs Node 22.12+, Java 21+, and `git`. Docker is optional.
+Needs Node 22.12+, Java 21+, and `git`. Docker is optional, and so is the GitHub
+CLI, `gh`, logged in with `gh auth login`.
 
 ```sh
 npm install
@@ -76,6 +78,10 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 | Repository | it has unresolved merge conflicts |
 | Namespace  | it is part of a circle of namespaces that require each other |
 | Project    | npm installed several versions of the same package for it |
+| Workflow   | its newest finished run on the default branch failed |
+| Alert      | it is open: red for leaked secrets and for high or critical severity |
+| Alert      | it is a security report nobody has answered yet |
+| Pull request | it is yours, open, and has conflicts, failing checks or requested changes |
 | Process    | it ended but its parent never cleaned it up (a zombie) |
 
 - When Docker starts a container whose folder is gone, it creates an empty one owned by
@@ -97,12 +103,30 @@ is needed.
 - **Namespaces** are Clojure and ClojureScript files, linked to the namespaces and
   packages they require. Macros are a separate link, "uses macros from". Clojure's and ClojureScript's own are left out.
 
+## GitHub
+
+Repositories with a remote on github.com also show their issues, pull requests,
+comments, reviews, workflows with their runs, self-hosted runners, and security alerts
+(Dependabot, code scanning, secret scanning and advisories). "Only GitHub" hides the
+rest. Pull requests are linked to the files they change and the issues they close,
+review comments to their file, workflows to the file that defines them, and runs to
+their commit.
+
+- Akashi asks through `gh`, with its login, and never changes anything on GitHub. If
+  GitHub rejects a token in `GH_TOKEN` or `GITHUB_TOKEN`, it uses gh's own login.
+- It asks every two minutes, or less often with more than four repositories.
+- Alerts and runners are only visible to some accounts. What yours may not see is listed
+  under "not shown" on the GitHub repository, so that no alerts is not taken for all clear.
+
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, package and namespace names, and your notes, tags and commit messages, in plain
+names, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, other file contents
 and container logs are shown in the inspector but never written.
+
+The text of issues, pull requests, comments, reviews and alerts is fetched from GitHub
+when you select one, and not written either. Leaked secrets themselves are never asked for.
 
 ## Limits
 
@@ -113,6 +137,9 @@ and container logs are shown in the inspector but never written.
 - 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each.
 - Commits are linked to files that still exist. After a rename, older commits stay with
   the old name. Merge commits are not linked to files.
+- Per GitHub repository: the 50 open issues and 50 open pull requests updated last, 20
+  merged pull requests, 20 workflow runs and 50 alerts of each type. Per issue or pull
+  request: the last 5 comments, 10 reviews and 50 files. Only github.com.
 - 300 packages per project from each of npm and Maven, closest to the project first.
 - Without a lock file, or with only a `deps.edn`, just the packages a project names
   itself are shown. Source files are linked for Clojure only.

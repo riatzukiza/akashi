@@ -6,11 +6,12 @@
 (defn exec
   "Runs a program without a shell. Resolves to stdout."
   ([program args] (exec program args nil))
-  ([program args {:keys [timeout merge-stderr?] :or {timeout 15000}}]
+  ([program args {:keys [timeout merge-stderr? env] :or {timeout 15000}}]
    (js/Promise.
     (fn [resolve reject]
       (cp/execFile program (clj->js args)
-                   #js {:timeout timeout :maxBuffer (* 16 1024 1024)}
+                   #js {:timeout timeout :maxBuffer (* 16 1024 1024)
+                        :env (or env js/process.env)}
                    (fn [err stdout stderr]
                      (if err
                        (reject (js/Error. (let [s (str/trim (str stderr))]

@@ -17,20 +17,27 @@
 
 (def ^:private kind-order
   [:directory :file :process :repo :branch :commit :container :image :missing
-   :project :package :namespace :note])
+   :project :package :namespace
+   :github-repo :issue :pull-request :comment :review :workflow :run :runner :alert :note])
 
-(def ^:private dependency-kinds #{:project :package :namespace})
+(def ^:private presets
+  [["Only dependencies" #{:project :package :namespace}]
+   ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review
+                    :workflow :run :runner :alert}]])
 
 (defn- kinds []
   (let [counts (<sub [:kind-counts])
         hidden (<sub [:hidden-kinds])]
     [:section
      [:h2 "Show"]
-     (let [others (remove dependency-kinds kind-order)
-           only?  (= hidden (set others))]
-       [:button {:aria-pressed only?
-                 :on-click     #(rf/dispatch [:filter/hide (when-not only? others)])}
-        (if only? "Show everything" "Only dependencies")])
+     [:div.actions
+      (for [[label shown] presets
+            :let [others (remove shown kind-order)
+                  only?  (= hidden (set others))]]
+        ^{:key label}
+        [:button {:aria-pressed only?
+                  :on-click     #(rf/dispatch [:filter/hide (when-not only? others)])}
+         (if only? "Show everything" label)])]
      [:ul.kinds
       (for [k kind-order]
         ^{:key k}
@@ -73,7 +80,7 @@
 (defn- adapter-problems []
   (let [status (<sub [:status])]
     [:<>
-     (for [[k label] [[:docker "Docker"] [:processes "Processes"]]
+     (for [[k label] [[:docker "Docker"] [:processes "Processes"] [:github "GitHub"]]
            :let [{:keys [state detail]} (status k)]
            :when (= :unavailable state)]
        ^{:key k}
@@ -183,7 +190,7 @@
        [:button {:type "submit"} button]])))
 
 (defn- actions [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
-                 :process/keys [zombie?]}]
+                 :process/keys [zombie?] :github/keys [url]}]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))
         run (fn [type k] #(vector :command/run (cmd type k %)))]
     (case kind
@@ -228,6 +235,10 @@
           [action "Start" (cmd :docker/start)]
           [action "Remove" (cmd :docker/remove)]])]
 
+      (:github-repo :issue :pull-request :comment :review :workflow :run :alert)
+      (when url
+        [:div.actions [action "Open on GitHub" (cmd :github/open)]])
+
       :note
       [:div.actions [action "Delete note" (cmd :knowledge/remove-note)]]
 
@@ -235,8 +246,9 @@
 
 (defn- format-attr [k v]
   (case k
-    (:file/modified :git/committed) (date-time-of v)
-    (:docker/lost-mounts :docker/lost-folders :git/conflicts) (str/join "\n" v)
+    (:file/modified :git/committed :github/created) (date-time-of v)
+    (:docker/lost-mounts :docker/lost-folders :git/conflicts
+     :github/labels :github/not-shown) (str/join "\n" v)
     :project/duplicates (str/join "\n" (map #(str/replace % #"^package:npm:" "") v))
     :file/size (str (.toLocaleString v) " bytes")
     (str v)))
@@ -244,9 +256,10 @@
 (defn- attributes [entity]
   [:dl
    (for [[k v] (sort-by key entity)
-         :when (not (#{"resource" "note" "db"} (namespace k)))]
+         :when (not (#{"resource" "note" "db"} (namespace k)))
+         :when (not (#{:github/node :github/run} k))]
      ^{:key k}
-     [:<> [:dt (str/replace (name k) #"\?$" "")] [:dd (format-attr k v)]])])
+     [:<> [:dt (-> (name k) (str/replace #"\?$" "") (str/replace "-" " "))] [:dd (format-attr k v)]])])
 
 (defn- tags [id tags live?]
   [:section

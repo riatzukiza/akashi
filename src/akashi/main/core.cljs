@@ -8,6 +8,7 @@
             [akashi.main.docker :as docker]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
+            [akashi.main.github :as github]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
@@ -64,6 +65,7 @@
    ;; openPath reports failure as a non-empty string
    :open-path
    (fn [p] (.then (.openPath shell p) #(when (seq %) (throw (js/Error. %)))))
+   :open-url (fn [url] (.openExternal shell url))
    :reveal (fn [p] (.showItemInFolder shell p))
    :trash  (fn [p] (.trashItem shell p))})
 
@@ -128,6 +130,11 @@
                                    #(.then (git/poll!)
                                            (fn [] (set-status! :git {:state :ok}))))
            :deps      (util/poller 5000 deps/poll!)
+           :github    (util/poller 5000
+                                   #(github/poll!
+                                     (fn [state detail]
+                                       (set-status! :github (cond-> {:state state}
+                                                              detail (assoc :detail detail))))))
            :docker    (util/poller 5000
                                    #(docker/poll!
                                      (fn [state detail]

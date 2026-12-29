@@ -1,6 +1,6 @@
 (ns akashi.main.commands
   "Turns validated commands into effects. `ui` supplies what needs Electron:
-  :confirm, :choose-directory, :open-path, :reveal, :trash."
+  :confirm, :choose-directory, :open-path, :open-url, :reveal, :trash."
   (:require ["crypto" :as crypto]
             ["fs" :as fs]
             ["path" :as path]
@@ -8,6 +8,7 @@
             [akashi.main.docker :as docker]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
+            [akashi.main.github :as github]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
             [clojure.string :as str]))
@@ -22,6 +23,7 @@
    :git/commit #{:repo}
    :git/fetch #{:repo}
    :git/switch #{:branch}
+   :github/open #{:github-repo :issue :pull-request :comment :review :workflow :run :alert}
    :docker/start #{:container}
    :docker/stop #{:container}
    :docker/restart #{:container}
@@ -91,6 +93,8 @@
     :git/fetch     (git-in r "fetch" "--prune")
     :git/switch    (git-in r "switch" (get-in r [:attrs :git/branch]))
 
+    :github/open ((:open-url ui) (github/url r))
+
     :docker/start   (docker/act! r "start")
     :docker/stop    (docker/act! r "stop")
     :docker/restart (docker/act! r "restart")
@@ -143,6 +147,7 @@
                    :process                (processes/inspect r)
                    (:repo :branch :commit) (git/inspect r)
                    :container              (docker/logs r)
+                   (:issue :pull-request :comment :review :run :alert) (github/inspect r)
                    nil))))
       (.then (fn [text] {:text text}))
       (.catch (fn [e] {:error (ex-message e)}))))

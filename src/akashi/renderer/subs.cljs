@@ -57,6 +57,19 @@
  :graph/duplicates
  '[:find ?id ?a ?v :where [?e :project/duplicates] [?e :resource/id ?id] [?e ?a ?v]])
 
+;; only what can be a problem: the other issues, comments and runs are many
+(rp/reg-query-sub
+ :graph/alerts
+ '[:find ?id ?a ?v :where [?e :github/alert] [?e :resource/id ?id] [?e ?a ?v]])
+
+(rp/reg-query-sub
+ :graph/failing-workflows
+ '[:find ?id ?a ?v :where [?e :github/failing? true] [?e :resource/id ?id] [?e ?a ?v]])
+
+(rp/reg-query-sub
+ :graph/your-pulls
+ '[:find ?id ?a ?v :where [?e :github/yours? true] [?e :resource/id ?id] [?e ?a ?v]])
+
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
@@ -130,12 +143,14 @@
 (rf/reg-sub
  :problems/of-one ; those a resource shows by itself
  :<- [:graph/containers] :<- [:graph/conflicts] :<- [:graph/zombies] :<- [:graph/duplicates]
+ :<- [:graph/alerts] :<- [:graph/failing-workflows] :<- [:graph/your-pulls]
  (fn [facts _]
    (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} (apply concat facts))]
      (into {}
-           (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders] :as e}]]
+           (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders]
+                             :github/keys [repo] :as e}]]
                    (when-let [p (and (= :present state) (health/problem e))]
-                     [id (assoc p :id id :label label :project project
+                     [id (assoc p :id id :label label :project (or project repo)
                                 :folders lost-folders)])))
            entities))))
 
