@@ -63,3 +63,21 @@
                                            ["w3" :window "Just let go" #{["in" "desktop:1"]}]))]
     (is (= ["Tiled again" "Tiled"] (map :title (get-in one [:tiled :parts]))))
     (is (= ["Just let go"] (map :title (:floating one))))))
+
+(deftest what-to-light-up-for-a-window
+  (let [{:keys [nodes edges]} (contents/around db ["w1"])]
+    (is (= #{"w1" "p1" "p2" "p3" "p3b" "w2" "w3" "file:/code/app/src" "repo:app" ; known of it
+             "desktop:1" "desktop:2" "p4" "file:/code/app"}                      ; and next to that
+           nodes))
+    (is (not (nodes "p5")) "two steps away")
+    (is (= 13 (count edges))))
+  (is (= #{"w4" "desktop:10"} (:nodes (contents/around db ["w4"]))))
+  (testing "and how far to look"
+    (is (= 9 (count (contents/within db ["w1"] 0))))
+    (is (= (:nodes (contents/around db ["w1"])) (contents/within db ["w1"] 1)))
+    (is (= #{"p5"} (reduce disj (contents/within db ["w1"] 2) (contents/within db ["w1"] 1))))
+    (is (= (contents/within db ["w1"] 2) (contents/within db ["w1"] 9)) "never what is not linked at all")
+    (is (nil? (contents/within db ["w9"] 2))))
+  (is (nil? (contents/around db ["w9"])))
+  (is (= (into (:nodes (contents/around db ["w1"])) (:nodes (contents/around db ["w4"])))
+         (:nodes (contents/around db ["w1" "w4" "w9"]))) "or for several at once"))

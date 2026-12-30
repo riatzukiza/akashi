@@ -280,6 +280,44 @@
               (rf/dispatch [:window/look "window:7@1" ["process:7"]]))
          #(is (= 1 (count @asked)) "not for the past")]))))
 
+(deftest a-graph-about-a-window-has-it-lit-and-controls-of-its-own
+  (async done
+    (let [id   "window:7@1"
+          seen (fn [n id kind edges]
+                 {:event/seq n :event/at n :event/source :i3 :event/type :resource/observed
+                  :event/data {:resource/id id :resource/kind kind :resource/label id :attrs {} :edges edges}})]
+      (steps done
+        [#(do (start! [(seen 1 "process:7" :process #{}) (seen 2 id :window #{["window of" "process:7"]})
+                       (note 3 "far")])
+              (rf/dispatch-sync [:desktop/seen [{:name "1" :output "eDP-1" :floating []
+                                                 :tiled {:layout "tabbed" :con 5
+                                                         :parts [{:id id :title "a"} {:id "window:8@1" :title "b"}]}}]])
+              (feeds/watch! 1 1 [:marks id])
+              (feeds/watch! 1 6 [:marks "workspace:1"])
+              (feeds/watch! 1 2 [:scene id])
+              (feeds/watch! 1 3 [:scene :all])
+              (feeds/watch! 1 4 [:scene 1])
+              (feeds/watch! 1 5 [:graph/controls id]))
+         #(do (is (= #{id "process:7"} (get-in @shown [1 1 :light :nodes])))
+              (is (= 1 (count (get-in @shown [1 1 :light :edges]))))
+              (is (= (get-in @shown [1 1]) (get-in @shown [1 6])) "the same for all that is on its workspace")
+              (is (= 2 (count (get-in @shown [1 2 :nodes]))) "only what is near, to begin with")
+              (is (= 2 (get-in @shown [1 5 :reach])))
+              (rf/dispatch [:graph/reach id nil]))
+         #(do (is (= 3 (count (get-in @shown [1 2 :nodes]))) "or everything")
+              (rf/dispatch [:graph/toggle-kind id :note])
+              (rf/dispatch [:rule/add id {:query "far"}])
+              (rf/dispatch [:rule/change id 1 {:query "far" :on? true}]))
+         #(do (is (= #{id "process:7"} (set (keys (get-in @shown [1 2 :nodes])))))
+              (is (= [3 3] (map (fn [feed] (count (get-in @shown [1 feed :nodes]))) [3 4])) "no other changes")
+              (is (= #{id "process:7" "note:3"} (get-in @shown [1 1 :light :nodes])) "a spotlight adds to it")
+              (is (= #{:note} (get-in @shown [1 5 :hidden-kinds])))
+              (is (nil? (get-in @shown [1 5 :reach])))
+              (rf/dispatch [:graph/reach id 99])
+              (rf/dispatch [:graph/reach 1 1]))
+         #(do (is (nil? (get-in @shown [1 5 :reach])) "not just any number")
+              (is (= 3 (count (get-in @shown [1 4 :nodes]))) "nor for a graph about no window"))]))))
+
 (def ^:private effects (atom []))
 
 (deftest workspaces-come-and-go

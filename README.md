@@ -117,14 +117,24 @@ With the [i3](https://i3wm.org) window manager it is an i3 workspace, and Akashi
 remember it. ↗ beside "Workspaces" in the overview opens a map of them all.
 
 The map never scrolls: whatever the size of its window, everything has a place on it.
-Click or turn the wheel to zoom in on a workspace and then on a window, and Escape or
-turn it back to zoom out. The other workspaces stay in a strip below.
+It follows i3's tree. All workspaces, one workspace, a container in it and a single window
+are each a view you can go to, and what has enough room is split up further.
 
-- Each window shows what runs in it, and what on the graph that has to do with: the
-  repository and folders it works in, windows it opened, and what you wrote about it.
-  "+3" means there are three more than fit; zoom in to see them.
-- Up close that is a diagram, with the command each process was started with. Click
-  anything in it to select it on the graph. What you selected there is outlined on the map.
+- Each frame has a graph view with the same controls as any other. What Akashi knows of the
+  windows in it is lit up, with all that is directly linked to that. Windows with too little
+  room for a graph each share a wider one. At most 8 graphs show at once.
+- In its corner is the layout in small: of the windows that share the graph, or of those
+  around a window that has one of its own. Click a window or container there to go to it.
+- The path at the top leads back up, as does Escape. The wheel goes up or down one step,
+  except over a graph, where it zooms that. The other workspaces stay in a strip below.
+- A graph starts out with only what is at most 2 links away; choose another distance, or
+  everything, beside "Filters". "This window" brings what is lit up back into view. Filters
+  set here are for that frame only and are not kept.
+- A window with enough room also has a tree beside its graph: what runs in it, the
+  repository and folders that works in, windows it opened, and what you wrote about it. ▾
+  folds a branch. Zoomed in on the window you also see the command each process was started
+  with, and can fold the whole tree.
+- What has to do with your selection is outlined on the map.
 - Processes of the same name are shown as one. Those of a window opened from another, like
   an editor started from a terminal, only show in the window they opened.
 - Go back on the timeline and the map shows the workspaces as they were. Titles are not

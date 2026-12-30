@@ -67,7 +67,8 @@
         0 nil
         1 (let [part (first parts)]
             (if percent (assoc part :share (* 100 percent)) (dissoc part :share)))
-        (cond-> {:layout (if (#{"splitv" "tabbed" "stacked"} layout) layout "splith") :parts parts}
+        (cond-> {:layout (if (#{"splitv" "tabbed" "stacked"} layout) layout "splith") :parts parts
+                 :con    (:id node)}
           percent (assoc :share (* 100 percent)))))))
 
 (defn- windows-below [->id node]
@@ -98,6 +99,36 @@
         :else [node]))
 
 (defn windows [workspace] (concat (leaves (:tiled workspace)) (:floating workspace)))
+
+(defn tree
+  "A workspace as one tree in which everything has an :id: the workspace itself, the
+  containers in it and the windows. Floating windows come after the rest, in a layout
+  of their own, \"over\"."
+  [{:keys [name tiled floating]}]
+  (letfn [(named [path {:keys [con parts] :as node}]
+            (if parts
+              (assoc node
+                     :id    (str "con:" (or con path)) ; the past has no ids for them
+                     :parts (into [] (map-indexed #(named (str path "/" %1) %2)) parts))
+              node))]
+    (assoc (cond
+             (seq floating)  {:layout "over" :tiled? (some? tiled)
+                              :parts  (into (if tiled [(named name tiled)] []) floating)}
+             (:parts tiled)  (named name tiled)
+             :else           {:layout "splith" :parts (if tiled [tiled] [])})
+           :id (str "workspace:" name))))
+
+(defn path
+  "From `node` down to the one with this id, both included, or nil."
+  [node id]
+  (if (= id (:id node))
+    [node]
+    (some #(some->> (path % id) (cons node) vec) (:parts node))))
+
+(defn windows-of
+  "Ids of the windows in whatever has this id."
+  [workspaces id]
+  (some #(some->> (path (tree %) id) peek leaves (mapv :id)) workspaces))
 
 (defn find-window [workspaces id]
   (some #(when (= id (:id %)) %) (mapcat windows workspaces)))

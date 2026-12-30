@@ -3,7 +3,7 @@
   that filter or highlight what a DataScript query finds."
   (:require [akashi.graphs :as graphs]
             [akashi.renderer.kinds :as kinds]
-            [akashi.renderer.panels :as panels]
+            [akashi.renderer.parts :refer [detach-button dot]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
             [clojure.string :as str]
             [reagent.core :as r]))
@@ -149,7 +149,7 @@
           [:input {:type      "checkbox"
                    :checked   (not (hidden k))
                    :on-change #(dispatch! [:graph/toggle-kind graph k])}]
-          [panels/dot k]
+          [dot k]
           [:span.grow (get-in kinds/style [k :label])]
           [:span.count (get counts k 0)]]])]]))
 
@@ -162,14 +162,24 @@
        [rules id (:rules graph)]
        [kinds-shown id (:hidden-kinds graph)]])))
 
-(defn bar [id {:keys [docked? only? on-close]}]
+(defn bar [id {:keys [docked? only? on-close title]}]
   (when-let [{:keys [hidden-kinds] :as graph} (<sub [:graph/controls id])]
     (let [active (+ (count (filter :on? (:rules graph))) (if (seq hidden-kinds) 1 0))]
       [:div.bar
-       [draft-field :input {:type "text" :value (:name graph) :aria-label "Name of this graph"}
-        #(dispatch! [:graph/rename id %])]
+       (if (string? id) ; about something on the map of workspaces, which has a name already
+         title
+         [draft-field :input {:type "text" :value (:name graph) :aria-label "Name of this graph"}
+          #(dispatch! [:graph/rename id %])])
        [:button {:aria-expanded (contains? @open id) :on-click #(swap! open toggle id)}
         (str "Filters" (when (pos? active) (str " (" active ")")))]
+       (when (contains? graph :reach)
+         [:select.reach {:value     (or (:reach graph) "")
+                         :title     "How far from here to show things"
+                         :aria-label "How far from here to show things"
+                         :on-change #(dispatch! [:graph/reach id (parse-long (.. % -target -value))])}
+          (for [n graphs/reaches]
+            ^{:key n} [:option {:value n} (str n (if (= 1 n) " link" " links") " away")])
+          [:option {:value ""} "Everything"]])
        [:span.grow]
        (when docked?
          [:<>
@@ -178,6 +188,6 @@
                             :on-click   #(dispatch! [:graph/add id])} "+"])
           (when-not only?
             [:<>
-             [panels/detach-button (graphs/panel id)]
+             [detach-button (graphs/panel id)]
              [:button.quiet {:aria-label "Close this graph" :title "Close this graph"
                              :on-click   #(do (on-close) (dispatch! [:graph/close id]))} "×"]])])])))

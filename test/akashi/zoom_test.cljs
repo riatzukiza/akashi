@@ -1,5 +1,6 @@
 (ns akashi.zoom-test
-  (:require [akashi.renderer.zoom :as zoom]
+  (:require [akashi.desktop :as desktop]
+            [akashi.renderer.zoom :as zoom]
             [cljs.test :refer [deftest is testing]]))
 
 (defn- win [id & [share]] (cond-> {:id id :title id} share (assoc :share share)))
@@ -7,7 +8,7 @@
 (def ^:private all
   [{:name "1" :floating [(win "f1") (win "f2")]
     :tiled {:layout "splith"
-            :parts [(win "a" 20) {:layout "tabbed" :share 30 :parts [(win "b") (win "c") (win "d")]}
+            :parts [(win "a" 20) {:layout "tabbed" :con 9 :share 30 :parts [(win "b") (win "c") (win "d")]}
                     {:layout "splitv" :share 50 :parts [(win "e" 70) (win "f" 30)]}]}}
    {:name "2" :floating [] :tiled (win "g")}
    {:name "3" :floating [] :tiled nil}
@@ -26,54 +27,83 @@
 (defn- all-apart? [rects]
   (every? true? (for [[i a] (map-indexed vector rects) b (drop (inc i) rects)] (apart? a b))))
 
+(defn- below [{:keys [node]}] (map :id (desktop/leaves node)))
+
 (deftest everything-is-in-view-and-nothing-overlaps
   (doseq [[w h] sizes
-          focus (concat [nil] (map (comp vector :name) all))
+          focus [nil ["1"] ["2"] ["3"] ["4"] ["5"] ["1" "con:9"] ["1" "a"]]
           n     (range 1 6)
+          most  [8 3]
           :let [some-of (vec (take n all)) focus (zoom/closest some-of focus)]]
     (testing (str w "x" h " " focus " of " n)
-      (let [placed (zoom/arrange some-of focus {:w w :h h})]
+      (let [placed (zoom/arrange some-of focus {:w w :h h} most)]
         (is (= (map :name some-of) (map :name placed)))
         (is (every? #(within? (:rect %) w h) placed))
         (is (all-apart? (map :rect placed)))
-        (doseq [{:keys [rect placed]} placed
-                :let [windows (filter :window placed)]]
-          (is (every? #(within? (:rect %) (:w rect) (- (:h rect) zoom/head)) placed))
-          (is (all-apart? (map :rect windows))))))))
+        (is (<= (count (filter :graph? (mapcat :frames placed))) most))
+        (doseq [[{:keys [name rect frames]} workspace] (map vector placed some-of)]
+          (is (every? #(within? (:rect %) (:w rect) (- (:h rect) zoom/head)) frames))
+          (is (all-apart? (map :rect frames)))
+          (when-not (and (= name (first focus)) (second focus))
+            (is (= (sort (map :id (desktop/windows workspace))) (sort (mapcat below frames)))
+                "every window is in exactly one frame")))))))
 
-(deftest zooming-in-gives-more-room
-  (let [size {:w 1000 :h 700}
-        area (fn [focus id]
-               (some (fn [p] (when (= id (:id (:window p))) (* (:w (:rect p)) (:h (:rect p)))))
-                     (mapcat :placed (zoom/arrange all focus size))))]
-    (is (< (area nil "a") (area ["1"] "a") (area ["1" "a"] "a")))
-    (is (every? :away? (remove #(#{"a"} (:id (:window %))) (:placed (first (zoom/arrange all ["1" "a"] size))))))
-    (is (= 12 (count (keep :window (mapcat :placed (zoom/arrange all nil size))))) "every window has a place")))
+(deftest what-is-too-small-shares-a-frame
+  (let [frames (fn [focus size most] (into {} (map (fn [{:keys [name frames]}] [name (map (comp :id :node) frames)]))
+                                           (zoom/arrange all focus size most)))]
+    (is (= ["workspace:1"] (get (frames nil {:w 1000 :h 700} 8) "1")) "one for all of it")
+    (is (= ["con:1" "f1" "f2"] (get (frames ["1"] {:w 1400 :h 1100} 8) "1")))
+    (is (= ["a" "con:9" "e" "f" "f1" "f2"] (get (frames ["1"] {:w 2400 :h 1300} 8) "1"))
+        "with room enough one each, but thin tabs still share")
+    (is (= ["b" "c" "d"] (get (frames ["1" "con:9"] {:w 2000 :h 1100} 8) "1")) "zoomed in there is room")
+    (is (= ["con:9"] (get (frames ["1" "con:9"] {:w 1100 :h 1100} 8) "1")) "but not for three thin strips")
+    (is (= ["a"] (get (frames ["1" "a"] {:w 400 :h 300} 8) "1")))
+    (is (= 5 (count (mapcat val (frames nil {:w 6000 :h 4000} 5)))) "and when there are too many")
+    (is (< 5 (count (mapcat val (frames nil {:w 6000 :h 4000} 8)))))))
+
+(deftest up-and-down-the-tree
+  (is (= ["1" "con:9"] (zoom/out all ["1" "b"])))
+  (is (= ["1" "con:1"] (zoom/out all ["1" "a"])) "a layout next to floating windows is a step of its own")
+  (is (= ["1"] (zoom/out all ["1" "con:1"])))
+  (is (nil? (zoom/out all ["1"])))
+  (is (nil? (zoom/out all nil)))
+  (is (= ["2"] (zoom/in all nil "2" "g")))
+  (is (= ["2" "g"] (zoom/in all ["2"] "2" "g")))
+  (is (= ["2" "g"] (zoom/in all ["2" "g"] "2" "g")) "no further")
+  (is (= ["2"] (zoom/in all ["1" "a"] "2" "g")))
+  (is (= ["1" "b"] (zoom/in all ["1" "con:9"] "1" "b")))
+  (is (= ["1"] (zoom/in all ["1"] "1" nil))))
 
 (deftest what-is-gone-is-zoomed-out-of
   (is (= ["1" "a"] (zoom/closest all ["1" "a"])))
+  (is (= ["1" "con:9"] (zoom/closest all ["1" "con:9"])))
   (is (= ["1"] (zoom/closest all ["1" "g"])))
+  (is (= ["1"] (zoom/closest all ["1" "workspace:1"])))
   (is (nil? (zoom/closest all ["9" "a"])))
   (is (nil? (zoom/closest all nil))))
 
-(deftest lines-that-fit
-  (is (= {:line 32 :rows 7 :cols 1 :processes 4 :links 3 :more 0} (zoom/fit {:w 310 :h 270} 4 3)))
-  (is (= {:line 18 :rows 5 :cols 1 :processes 2 :links 2 :more 26} (zoom/fit {:w 160 :h 120} 20 10)))
-  (is (= {:line 18 :rows 5 :cols 1 :processes 3 :links 1 :more 17} (zoom/fit {:w 160 :h 120} 20 1)))
-  (doseq [w [40 100 170 400 1900] h (range 0 300 13) p (range 0 14 2) l (range 0 14 3)]
-    (let [{:keys [line rows cols processes links more]} (zoom/fit {:w w :h h} p l)]
-      (is (= (+ p l) (+ processes links more)))
-      (is (or (zero? rows) (<= (+ (* rows line) line 8) h)))
-      (is (or (zero? rows) (<= (+ processes links (if (pos? more) 1 0)) (* rows cols)))))))
+(deftest a-layout-in-small
+  (doseq [workspace all, [w h] [[110 66] [260 156] [30 10]]]
+    (let [tree  (desktop/tree workspace)
+          boxes (zoom/mini tree {:w w :h h})]
+      (is (every? #(within? (:rect %) w h) boxes))
+      (is (= (rest (map :id (tree-seq :parts :parts tree))) (map (comp :id :node) boxes)) "windows and containers")
+      (is (all-apart? (map :rect (remove (comp :parts :node) boxes)))))))
 
-(deftest a-window-up-close-fits
-  (doseq [[w h] [[300 150] [900 600] [2400 1300]] p [0 1 5 60] l [0 1 7 40]]
-    (let [ids      (map #(str "p" %) (range p))
-          contents {:processes (map-indexed (fn [i id] {:id id :depth (min i 12) :parent (when (pos? i) (str "p" (dec i)))}) ids)
-                    :links     (map (fn [i] {:id (str "l" i) :from (take 2 (drop i ids))}) (range l))}
-          {:keys [nodes edges more]} (zoom/diagram {:w w :h h} contents)]
-      (testing (str w "x" h " " p " " l)
-        (is (every? #(within? % w h) nodes))
-        (is (all-apart? nodes))
-        (is (= (+ p l) (+ more (count nodes))))
-        (is (every? #(within? {:x (first %) :y (second %) :w 0 :h 0} w h) (mapcat (juxt :from :to) edges)))))))
+(deftest a-window-as-a-tree
+  (let [contents {:processes [{:id "a"} {:id "b" :parent "a"} {:id "c" :parent "b"} {:id "d" :parent "a"}]
+                  :links     [{:id "note" :from []} {:id "repo" :from ["b" "c"]} {:id "file" :from ["c"]}]}
+        lines    (fn [folded] (map (juxt (comp :id :item) :depth :inside) (zoom/tree contents folded)))]
+    (is (= [["note" 0 nil] ["a" 0 5] ["b" 1 3] ["repo" 2 nil] ["c" 2 1] ["file" 3 nil] ["d" 1 0]] (lines #{}))
+        "each once, below what it belongs to")
+    (is (= ["note" "a" "b" "d"] (map first (lines #{"b"}))))
+    (is (= ["note" "a"] (map first (lines #{"a" "b"}))))))
+
+(deftest text-beside-a-graph
+  (doseq [w [60 200 400 800 2000] h [40 150 300 1200] close? [true false] folded? [true false] lines [0 5 90]]
+    (let [{:keys [text graph] :as both} (zoom/beside {:w w :h h} {:graph? true :close? close? :folded? folded? :lines lines})]
+      (is (seq both))
+      (is (every? #(within? % w h) (vals both)))
+      (when (and text graph) (is (apart? text graph)))))
+  (is (= [:graph] (keys (zoom/beside {:w 400 :h 300} {:graph? true :lines 5}))) "a small frame is all graph")
+  (is (= [:text] (keys (zoom/beside {:w 2000 :h 1200} {:graph? false :lines 5})))))

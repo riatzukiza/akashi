@@ -253,3 +253,17 @@
     (is (= ["Akashi: Timeline" "Firefox"] (map :title (:parts tiled))))
     (is (= ["Mpv"] (map :title floating)))
     (is (apply distinct? (map :id (concat (:parts tiled) floating))))))
+
+(deftest one-tree-with-everything-in-it
+  (let [win (fn [id] {:id id :title id})
+        ids (fn [w] (map :id (tree-seq :parts :parts (desktop/tree w))))]
+    (is (= ["workspace:1" "a"] (ids {:name "1" :tiled (win "a") :floating []})))
+    (is (= ["workspace:1" "a" "con:1/1" "b" "c"]
+           (ids {:name "1" :floating [] :tiled {:layout "splith" :parts [(win "a") {:layout "tabbed" :parts [(win "b") (win "c")]}]}})))
+    (is (= ["workspace:1" "con:7" "a" "b" "f"]
+           (ids {:name "1" :floating [(win "f")] :tiled {:layout "splith" :con 7 :parts [(win "a") (win "b")]}})))
+    (is (= ["workspace:1"] (ids {:name "1" :tiled nil :floating []})))
+    (is (= ["a" "b"] (desktop/windows-of [{:name "0" :tiled nil :floating []}
+                                          {:name "1" :floating [(win "f")] :tiled {:layout "splith" :con 7 :parts [(win "a") (win "b")]}}]
+                                         "con:7")))
+    (is (nil? (desktop/windows-of [] "con:7")))))

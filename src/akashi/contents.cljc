@@ -81,6 +81,55 @@
     ;; the repository says more than the folder it is in
     (concat repos near)))
 
+(defn- inner
+  "[root processes opened] of a window: its process, and as `running` has it."
+  [db window]
+  (let [root (first (filter shown? (by-rel "window of" (out db (:db/id window)))))]
+    (into [root] (when root (running db root)))))
+
+(defn- known
+  "Ids of windows, all that runs in them and what that is connected to, or nil if none
+  of them is on the graph."
+  [db ids]
+  (not-empty
+   (into #{}
+         (mapcat (fn [id]
+                   (let [window (d/entity db [:resource/id id])]
+                     (when (and window (shown? window))
+                       (let [[_ processes opened] (inner db window)
+                             processes (map second processes)]
+                         (concat [id]
+                                 (map :resource/id processes)
+                                 (map (comp :resource/id first) opened)
+                                 (map :id (connections db window processes))))))))
+         ids)))
+
+(defn- edges-of [db ids]
+  (for [id ids, attr [:edge/from :edge/to]
+        {edge :e} (d/datoms db :avet attr (d/entid db [:resource/id id]))]
+    (d/entity db edge)))
+
+(defn- ends [edge] [(:resource/id (:edge/from edge)) (:resource/id (:edge/to edge))])
+
+(defn around
+  "What to light up on the graph for windows: what is known of them, and whatever is
+  directly linked to any of that. {:nodes ids :edges ids}, or nil if none is on the graph."
+  [db ids]
+  (when-let [known (known db ids)]
+    (let [edges (edges-of db known)]
+      {:nodes (into known (mapcat ends) edges)
+       :edges (into #{} (map :edge/id) edges)})))
+
+(defn within
+  "Ids of all that is at most `n` links away from what is known of windows."
+  [db ids n]
+  (when-let [known (known db ids)]
+    (loop [n n, found known, edge known]
+      (if (or (zero? n) (empty? edge))
+        found
+        (let [next (into #{} (comp (mapcat ends) (remove found)) (edges-of db edge))]
+          (recur (dec n) (into found next) next))))))
+
 (defn of-window
   "{:processes [{:id :label :depth :parent :count}], :links [{:id :kind :label :rel :note
   :from [process-id]}], :shared n}: n other windows belong to the same process. nil if it
@@ -88,8 +137,7 @@
   [db id]
   (when-let [window (d/entity db [:resource/id id])]
     (when (shown? window)
-      (let [root               (first (filter shown? (by-rel "window of" (out db (:db/id window)))))
-            [processes opened] (when root (running db root))
+      (let [[root processes opened] (inner db window)
             firsts             (reduce (fn [m [_ p]] (if (m (:resource/label p)) m (assoc m (:resource/label p) (:resource/id p))))
                                        {} processes)
             stand-in           (into {} (map (fn [[_ p]] [(:resource/id p) (firsts (:resource/label p))])) processes)

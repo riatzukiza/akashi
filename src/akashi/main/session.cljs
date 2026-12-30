@@ -27,7 +27,7 @@
     :resource/select :resource/inspect :draft/keep :link/start :link/cancel :command/run
     :toast/error :toast/dismiss
     :filter/search :problems/focus
-    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide
+    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide :graph/reach
     :rule/add :rule/change :rule/remove
     :panel/detach
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
@@ -83,6 +83,7 @@
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :linking      nil     ; {:from id :rel text} while picking a target
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
+   :subviews     {}      ; {id graph view}, those on the map of workspaces that were changed
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
    :look         nil     ; {:window id :commands {process-id text}} of the window zoomed in on
@@ -354,17 +355,27 @@
      (-> (update :graphs (partial filterv #(not= id (:id %))))
          (update :workspaces (partial mapv #(desktop/without-panel % (graphs/panel id))))))))
 
+(defn- change-graph
+  "A graph view has a number, or the id of what it is about on the map of workspaces."
+  [db id f & args]
+  (if (string? id)
+    (update-in db [:subviews id] #(apply f (or % (graphs/about id)) args))
+    (update db :graphs #(apply graphs/change % id f args))))
+
 (defn- reg-change!
   "An event about one graph view: [event graph-id & args]."
   [event f]
-  (rf/reg-event-db event (fn [db [_ id & args]]
-                           (update db :graphs #(apply graphs/change % id f args)))))
+  (rf/reg-event-db event (fn [db [_ id & args]] (apply change-graph db id f args))))
 
 (reg-change! :graph/rename (fn [graph text] (assoc graph :name text)))
 (reg-change! :graph/hide (fn [graph kinds] (assoc graph :hidden-kinds (set kinds))))
 (reg-change! :graph/toggle-kind
              (fn [graph kind]
                (update graph :hidden-kinds #(if (% kind) (disj % kind) (conj % kind)))))
+
+(reg-change! :graph/reach ; for one about windows
+             (fn [graph n] (cond-> graph
+                             (contains? graph :reach) (assoc :reach (some #{n} graphs/reaches)))))
 
 (reg-change! :rule/add graphs/add-rule)
 (reg-change! :rule/remove
@@ -374,10 +385,11 @@
  :rule/change ; turning one on is asking to try it, even if it took too long before
  (fn [{:keys [db]} [_ id rule changes]]
    (let [changes (select-keys changes [:does :query :color :on?])
-         db      (update db :graphs graphs/change id update :rules graphs/change rule merge changes)]
+         db      (change-graph db id update :rules graphs/change rule merge changes)
+         graph   (if (string? id) (get-in db [:subviews id]) (graphs/by-id (:graphs db) id))]
      (cond-> {:db db}
        (:on? changes)
-       (assoc :query/retry (:query (graphs/by-id (:rules (graphs/by-id (:graphs db) id)) rule)))))))
+       (assoc :query/retry (:query (graphs/by-id (:rules graph) rule)))))))
 
 ;; --- shared by all graph views -----------------------------------------------
 

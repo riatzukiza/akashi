@@ -1,13 +1,13 @@
 (ns akashi.renderer.zoom
   "Where everything on the map of workspaces goes, in pixels. The room there is gets
-  divided up completely, so nothing is ever out of view. Zooming in gives one workspace,
-  or one window, more of it. Pure."
+  divided up completely, so nothing is ever out of view. A workspace is a tree (see
+  desktop/tree), and any part of that can be zoomed in on. Whatever is too small to be
+  split up is one frame, with one graph for all in it. Pure."
   (:require [akashi.desktop :as desktop]))
 
 (def head "Height of the name of a workspace." 24)
 (def ^:private strip "Height of the workspaces beside the one zoomed in on." 72)
 (def ^:private gap 6)
-(def ^:private lines "Heights a line in a window may have, the biggest that fits first." [32 28 25 22 20 18])
 
 (defn- inset [{:keys [x y w h]} n]
   {:x (+ x n) :y (+ y n) :w (max 0 (- w n n)) :h (max 0 (- h n n))})
@@ -39,140 +39,176 @@
               (split rect (> w (* 1.2 h)) (map #(reduce + (map weight %)) parts))))
     (map vector workspaces [rect])))
 
-(defn- shares [{:keys [shares parts]}]
-  (map #(max 4 (or % (/ 100 (count parts)))) (or shares (map :share parts))))
+(defn- part-rects
+  "Where the parts of a container go. Of tabs and stacks all are shown: on screen they
+  would be behind one another."
+  [{:keys [layout shares parts] :as node} {:keys [w h] :as rect}]
+  (let [even (map (constantly 1) parts)]
+    (case layout
+      ("tabbed" "stacked") (split rect (> w (* 1.5 h)) even)
+      "over" (if (:tiled? node)
+               (let [[above below] (split rect false [3 1])]
+                 (cons above (split below true (rest even))))
+               (split rect true even))
+      (split rect (= "splith" layout)
+             (map #(max 4 (or % (/ 100 (count parts)))) (or shares (map :share parts)))))))
 
-(defn- place
-  "[[window rect] ...] and the frames around tabs and stacks, of which all windows are
-  shown: on screen they would be behind one another."
-  [{:keys [layout parts] :as node} rect]
-  (cond
-    (nil? node)  nil
-    (nil? parts) [{:window node :rect (inset rect 2)}]
-    :else
-    (let [behind? (#{"tabbed" "stacked"} layout)
-          room    (if behind? (inset rect (if (< (:h rect) 60) 1 4)) rect)]
-      (cond->> (mapcat place parts
-                       (if behind?
-                         (split room (> (:w room) (* 1.5 (:h room))) (map (constantly 1) parts))
-                         (split room (= "splith" layout) (shares node))))
-        behind? (cons {:frame layout :rect (inset rect 2)})))))
+;; --- frames ------------------------------------------------------------------
 
-(defn- windows-in [{:keys [tiled floating]} {:keys [w h]}]
-  (let [room  {:x 0 :y 0 :w w :h h}
-        [above below] (if (and tiled (seq floating)) (split room false [3 1]) [room room])]
-    (concat (place tiled above)
-            (when (seq floating)
-              (map #(assoc % :floating? true)
-                   (mapcat (fn [w rect] (place w rect)) floating
-                           (split below true (map (constantly 1) floating))))))))
+(def ^:private roomy "What a frame needs, or it is better part of a bigger one." {:w 320 :h 230})
 
-(defn- magnify
-  "So that the window `id` takes up all of the workspace, and the others move out of it."
-  [placed id {:keys [w h]}]
-  (if-let [{:keys [rect]} (some #(when (= id (:id (:window %))) %) placed)]
-    (let [sx (/ w (max 1 (:w rect))) sy (/ h (max 1 (:h rect)))]
-      (map (fn [p]
-             (-> p
-                 (update :rect (fn [r] {:x (* sx (- (:x r) (:x rect))) :y (* sy (- (:y r) (:y rect)))
-                                        :w (* sx (:w r)) :h (* sy (:h r))}))
-                 (assoc :away? (not= id (:id (:window p))))))
-           placed))
-    placed))
+(defn- room-for-each?
+  "Not when most would be long and thin either: those would stay largely empty."
+  [{:keys [layout]} rects]
+  (let [thin? (fn [{:keys [w h]}] (< 2.2 (max (/ w h) (/ h w))))]
+    (and (every? (fn [{:keys [w h]}] (and (<= (:w roomy) w) (<= (:h roomy) h))) rects)
+         (or (= "over" layout) (<= (count (filter thin? rects)) (/ (count rects) 2))))))
+
+(defn- cut
+  "{:node :rect}, and with :cuts for its parts if there is room for each of them."
+  [{:keys [parts] :as node} rect]
+  (let [rects (when (seq parts) (part-rects node rect))]
+    (cond-> {:node node :rect rect}
+      (and rects (or (= 1 (count parts)) (room-for-each? node rects)))
+      (assoc :cuts (mapv cut parts rects)))))
+
+(defn- frames-of [{:keys [cuts] :as c}] (if cuts (mapcat frames-of cuts) [c]))
+
+(defn- area [{{:keys [w h]} :rect}] (* w h))
+
+(defn- smallest-whole
+  "The smallest that would become one frame if its parts were put back together."
+  [cuts]
+  (->> (tree-seq :cuts :cuts {:cuts cuts})
+       rest
+       (filter (fn [{:keys [cuts]}] (and (next cuts) (not-any? :cuts cuts))))
+       (sort-by area)
+       first))
+
+(defn- limit
+  "Puts parts back together until there are at most `most` frames, if that can be."
+  [cuts most]
+  (if-let [whole (when (< most (count (mapcat frames-of cuts))) (smallest-whole cuts))]
+    (let [id (:id (:node whole))]
+      (recur (mapv (fn join [c]
+                     (cond (= id (:id (:node c))) (dissoc c :cuts)
+                           (:cuts c)              (update c :cuts (partial mapv join))
+                           :else                  c))
+                   cuts)
+             most))
+    cuts))
 
 (defn closest
-  "`focus`, or what is left of it when the window or workspace is gone."
+  "`focus`, or what is left of it when the workspace, or that part of it, is gone."
   [workspaces [name id]]
   (when-let [w (and name (desktop/by-name workspaces name))]
-    (if (and id (some #(= id (:id %)) (desktop/windows w))) [name id] [name])))
+    (if (and id (< 1 (count (desktop/path (desktop/tree w) id)))) [name id] [name])))
+
+(defn- step [name path]
+  (if (< 1 (count path)) [name (:id (peek path))] [name]))
+
+(defn out
+  "One step up the tree."
+  [workspaces [name id]]
+  (when id
+    (let [path (desktop/path (desktop/tree (desktop/by-name workspaces name)) id)]
+      (step name (pop path)))))
+
+(defn in
+  "One step down the tree, towards what has this `id`."
+  [workspaces [chosen from] name id]
+  (if (not= name chosen)
+    [name]
+    (let [path (desktop/path (desktop/tree (desktop/by-name workspaces name)) id)
+          deep (if from (count (take-while #(not= from (:id %)) path)) 0)]
+      (step name (vec (take (+ 2 deep) path))))))
 
 (defn arrange
-  "`focus` is nil for all workspaces, [name] for one, or [name window-id]. Gives for each
-  workspace its :rect, whether it is :small, and its :placed windows and frames, whose
-  rects are within the part under its name."
-  [workspaces [chosen id] {:keys [w h]}]
-  (let [room   {:x 0 :y 0 :w w :h h}
-        others (remove #(= chosen (:name %)) workspaces)
+  "`focus` is nil for all workspaces, [name] for one, or [name id] for a container or
+  window in it. Gives for each workspace its :rect, whether it is :small, and its
+  :frames, {:node :rect}, within the part under its name. No more than `most` have
+  :graph?, whether they may show one."
+  [workspaces [chosen id] {:keys [w h]} most]
+  (let [others (remove #(= chosen (:name %)) workspaces)
         rects  (cond
-                 (nil? chosen)     (treemap workspaces room)
-                 (empty? others) [[(first workspaces) room]]
+                 (nil? chosen)   (treemap workspaces {:x 0 :y 0 :w w :h h})
+                 (empty? others) [[(first workspaces) {:x 0 :y 0 :w w :h h}]]
                  :else
                  (let [low (min strip (/ h 4))]
                    (cons [(desktop/by-name workspaces chosen) {:x 0 :y 0 :w w :h (- h low)}]
                          (map vector others
                               (split {:x 0 :y (- h low) :w w :h low} true (map weight others))))))
-        by     (into {} (map (fn [[w rect]] [(:name w) (inset rect (/ gap 2))])) rects)]
-    (for [{:keys [name] :as workspace} workspaces
-          :let [rect  (by name)
-                inner {:w (max 0 (- (:w rect) 8)) :h (max 0 (- (:h rect) head 5))}
-                small? (boolean (and chosen (not= chosen name)))]]
-      {:name name :rect rect :small? small?
-       :placed (cond-> (windows-in workspace inner)
-                 (and id (not small?)) (magnify id inner))})))
+        by     (into {} (map (fn [[w rect]] [(:name w) (inset rect (/ gap 2))])) rects)
+        inner  (fn [name] (let [{:keys [w h]} (by name)]
+                            {:x 0 :y 0 :w (max 0 (- w 8)) :h (max 0 (- h head 5))}))
+        small? #(boolean (and chosen (not= chosen (:name %))))
+        cuts   (into {} (map (juxt :name identity))
+                     (limit (vec (for [{:keys [name] :as w} workspaces :when (not (small? w))
+                                       :let [tree (desktop/tree w)]]
+                                   (assoc (cut (or (when id (peek (desktop/path tree id))) tree) (inner name))
+                                          :name name)))
+                            most))
+        shown  (into #{} (comp (map (comp :id :node)) (take most))
+                     (sort-by (comp - area) (mapcat frames-of (vals cuts))))]
+    (for [{:keys [name] :as w} workspaces]
+      {:name name :rect (by name) :small? (small? w)
+       :frames (for [{:keys [node rect]} (if-let [c (cuts name)]
+                                           (frames-of c)
+                                           [{:node (desktop/tree w) :rect (inner name)}])]
+                 {:node node :rect (inset rect 2)
+                  :graph? (boolean (and (cuts name) (shown (:id node))))})})))
 
-(defn- share-out
-  "[processes links more] to show in `room` places. Neither crowds out the other, and the
-  last place says how many are left."
-  [room processes links]
-  (if (<= (+ processes links) room)
-    [processes links 0]
-    (let [room (max 0 (dec room))
-          l    (min links (max (js/Math.floor (/ room 2)) (- room processes)))
-          p    (min processes (- room l))]
-      [p l (- (+ processes links) p l)])))
+(defn mini
+  "All below `node` in small, containers around what is in them: [{:node :rect}]. Not
+  `node` itself."
+  [node {:keys [w h]}]
+  (letfn [(boxes [{:keys [parts] :as node} rect]
+            (mapcat (fn [{:keys [parts] :as part} rect]
+                      (let [rect (inset rect 1)]
+                        (cons {:node part :rect rect}
+                              (when parts (boxes part (inset rect (if (< 60 (min (:w rect) (:h rect))) 5 2)))))))
+                    parts (when (seq parts) (part-rects node rect))))]
+    (vec (boxes node {:x 0 :y 0 :w w :h h}))))
 
-(defn fit
-  "How to show a window's processes and links under its title: :cols columns of :rows
-  lines, each :line high, as big as they can be. :more is how many there is no room for."
-  [{:keys [w h]} processes links]
-  (let [grid (fn [line]
-               {:line line
-                :rows (max 0 (js/Math.floor (/ (- h 12 line) line)))
-                :cols (max 1 (js/Math.floor (/ w (* 9 line))))})
-        all  (+ processes links)
-        {:keys [rows cols] :as best} (or (some #(let [{:keys [rows cols] :as g} (grid %)]
-                                                  ;; one column reads best, more only when it has to be
-                                                  (when (and (<= all (* rows cols)) (or (= 1 cols) (<= 90 (/ w cols)))) g))
-                                               (if (< w 110) (take-last 2 lines) lines))
-                                         (grid (peek lines)))
-        [p l more] (share-out (* rows cols) processes links)]
-    (assoc best :processes p :links l :more more)))
+(def row "Height of a line in the tree of a window up close." 20)
 
-(defn diagram
-  "What runs in a window as a tree, with what each process is connected to beside it:
-  {:line :nodes [{:item :link? :x :y :w}] :edges [{:from [x y] :to [x y] :link?}] :more}."
-  [{:keys [w h]} {:keys [processes links]}]
-  (let [most   (max 1 (count processes) (count links))
-        line   (max 22 (min 46 (js/Math.floor (/ h most))))
-        rows   (max 1 (js/Math.floor (/ h line)))
-        kept   #(if (< rows (count %)) (take (dec rows) %) %) ; the last row says how many more
-        ps     (kept processes)
-        ls     (kept links)
-        used   (* line (min rows most))
-        top    (/ (- h used) 2)
-        left   (if (seq ls) (* 0.6 w) w)
-        right  (* 0.7 w)
-        indent (min (* 0.7 line) (/ left 12))
-        box    (- line 6)
-        nodes  (map-indexed (fn [i {:keys [depth] :as p}]
-                              (let [x (* indent (min 8 depth))]
-                                {:item p :x x :y (+ top (* i line)) :w (- left x) :h box}))
-                            ps)
-        by     (into {} (map (juxt (comp :id :item) identity)) nodes)
-        mid    #(+ (:y %) (/ box 2))
-        ;; next to where they come from, as far as that leaves no crossings
-        row    (zipmap (map :id ps) (range))
-        ls     (sort-by (fn [{:keys [from]}] (apply min 1000 (keep row from))) ls)
-        step   (/ used (max 1 (count ls)))
-        beside (map-indexed (fn [i l] {:item l :link? true :x right :w (- w right) :h box
-                                       :y (+ top (* i step) (/ (- step line) 2))})
-                            ls)]
-    {:line  line
-     :nodes (vec (concat nodes beside))
-     :edges (vec (concat
-                  (for [n nodes :let [parent (by (:parent (:item n)))] :when parent]
-                    {:from [(+ (:x parent) (/ indent 2)) (+ (:y parent) box)] :to [(:x n) (mid n)]})
-                  (for [n beside, id (:from (:item n)) :let [p (by id)] :when p]
-                    {:link? true :from [left (mid p)] :to [right (mid n)]})))
-     :more  (- (+ (count processes) (count links)) (count ps) (count ls))
-     :end   {:x (if (< rows (count processes)) 0 right) :y (+ top (* line (dec rows)))}}))
+(defn beside
+  "{:text :graph} rects in the frame of a window, either may be missing. `lines` is how
+  long the text is, `close?` whether the window is zoomed in on."
+  [{:keys [w h]} {:keys [graph? close? folded? lines]}]
+  (let [all    {:x 0 :y 0 :w w :h h}
+        fits?  (fn [{{:keys [w h]} :graph}] (and (<= 220 w) (<= 200 h)))
+        left   (fn [text-w] {:text  (assoc all :w text-w)
+                             :graph {:x text-w :y 0 :w (- w text-w) :h h}})
+        above  (fn [text-h] {:text  (assoc all :h text-h)
+                             :graph {:x 0 :y text-h :w w :h (- h text-h)}})]
+    (cond
+      (not graph?)            {:text all}
+      (and close? folded?)    (if (fits? (above 28)) (above 28) {:text all})
+      close?                  (or (->> [(left (max 260 (min 420 (* 0.3 w))))
+                                        (above (min (+ 34 (* row (inc lines))) (* 0.5 h)))]
+                                       (filter fits?)
+                                       (sort-by (fn [{{:keys [w h]} :graph}] (- (min w (* 1.3 h)))))
+                                       first)
+                                  {:text all})
+      (and (<= 700 w) (pos? lines)) (left 240)
+      (and (<= 180 w) (<= 130 h)) {:graph all}
+      :else                   {:text all})))
+
+(defn tree
+  "What runs in a window, each process with what it is connected to and started under it,
+  as lines: [{:item :depth :link? :inside n :folded?}]. Leaves out what is inside those
+  in `folded`, a set of ids."
+  [{:keys [processes links]} folded]
+  (let [below (group-by :parent processes)
+        ;; what several have to do with goes with the first of them
+        near  (group-by (comp first :from) links)
+        size  (fn size [id] (reduce + (count (near id)) (map #(inc (size (:id %))) (below id))))]
+    (letfn [(under [id depth]
+              (concat (for [l (near id)] {:item l :depth depth :link? true})
+                      (mapcat (fn [{:keys [id] :as p}]
+                                (let [folded? (contains? folded id)]
+                                  (cons {:item p :depth depth :inside (size id) :folded? folded?}
+                                        (when-not folded? (under id (inc depth))))))
+                              (below id))))]
+      (vec (under nil 0)))))

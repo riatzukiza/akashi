@@ -6,6 +6,7 @@
             [akashi.renderer.facts :as facts]
             [akashi.renderer.icons :refer [icon mark]]
             [akashi.renderer.kinds :as kinds]
+            [akashi.renderer.parts :refer [detach-button dot]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
             [akashi.renderer.review :as review]
             [clojure.string :as str]
@@ -14,18 +15,6 @@
 (defn- command! [command] (dispatch! [:command/run command]))
 
 (defn- date-time-of [ms] (.toLocaleString (js/Date. ms)))
-
-(defn detach-button
-  "Moves a panel to its own window. Closing that window brings it back."
-  [panel]
-  (when (false? (some-> (<sub [:detached]) (contains? panel)))
-    [:button.quiet {:aria-label "Open in its own window"
-                    :title      "Open in its own window"
-                    :on-click   #(dispatch! [:panel/detach panel])}
-     "↗"]))
-
-(defn dot [kind]
-  [:span.dot {:style {:background (get-in kinds/style [kind :color])}}])
 
 ;; --- left: what is in the graph ----------------------------------------------
 
@@ -149,7 +138,7 @@
    [search-box]
    [search-results]
    [problems]
-   [desktop/section detach-button]
+   [desktop/section]
    [roots]
    [adapter-problems]
    (when (<sub [:live?])
