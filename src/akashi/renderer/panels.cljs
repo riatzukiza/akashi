@@ -2,10 +2,13 @@
   "The panels around the graph. Each needs nothing but the main process, so it works
   the same beside the graph and in a window of its own."
   (:require [akashi.renderer.desktop :as desktop]
+            [akashi.renderer.activity :as activity]
+            [akashi.renderer.emacs :as emacs]
             [akashi.renderer.editor :refer [editor]]
             [akashi.renderer.facts :as facts]
             [akashi.renderer.icons :refer [icon mark]]
             [akashi.renderer.kinds :as kinds]
+            [akashi.renderer.parts :refer [detach-button dot]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
             [akashi.renderer.review :as review]
             [clojure.string :as str]
@@ -14,18 +17,6 @@
 (defn- command! [command] (dispatch! [:command/run command]))
 
 (defn- date-time-of [ms] (.toLocaleString (js/Date. ms)))
-
-(defn detach-button
-  "Moves a panel to its own window. Closing that window brings it back."
-  [panel]
-  (when (false? (some-> (<sub [:detached]) (contains? panel)))
-    [:button.quiet {:aria-label "Open in its own window"
-                    :title      "Open in its own window"
-                    :on-click   #(dispatch! [:panel/detach panel])}
-     "↗"]))
-
-(defn dot [kind]
-  [:span.dot {:style {:background (get-in kinds/style [kind :color])}}])
 
 ;; --- left: what is in the graph ----------------------------------------------
 
@@ -149,7 +140,9 @@
    [search-box]
    [search-results]
    [problems]
-   [desktop/section detach-button]
+   [desktop/section]
+   [emacs/section]
+   [activity/section]
    [roots]
    [adapter-problems]
    (when (<sub [:live?])
@@ -184,14 +177,20 @@
   "What can be done to it, as [icon label command], [icon label event], or
   [icon label form] with the keyword of one of the `forms`."
   [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
-    :process/keys [zombie?] :github/keys [url]}]
+    :process/keys [zombie?] :github/keys [url]} emacs?]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))]
     (case kind
       (:file :directory)
-      [[:open "Open" (cmd :file/open)]
-       [:directory "Show in folder" (cmd :file/reveal)]
-       [:edit "Rename" :rename]
-       [:trash "Move to trash" (cmd :file/trash)]]
+      (cond->> [[:directory "Show in folder" (cmd :file/reveal)]
+                [:edit "Rename" :rename]
+                [:trash "Move to trash" (cmd :file/trash)]]
+        (and emacs? (= :file kind)) (cons [:buffer "Open in Emacs" (cmd :file/edit)])
+        true                        (cons [:open "Open" (cmd :file/open)]))
+
+      :buffer
+      [[:eye "Show it in Emacs" [:emacs/show id]]
+       [:save "Save" (cmd :buffer/save)]
+       [:trash "Close it in Emacs" (cmd :buffer/close)]]
 
       :process
       (when-not zombie?
@@ -264,7 +263,7 @@
                          :on-click      #(swap! open (fn [now] (when (not= now does) does)))}
                         {:class    (when (#{:trash :kill} k) "danger")
                          :on-click #(if (vector? does) (dispatch! does) (command! does))})])
-            own    (when (= :present state) (actions entity))]
+            own    (when (= :present state) (actions entity (some? (<sub [:emacs/summary]))))]
         [:div.tools
          [:div.toolbar
           (when closer?
@@ -535,4 +534,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :activity activity/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})

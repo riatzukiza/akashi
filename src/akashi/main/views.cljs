@@ -2,8 +2,10 @@
   "Everything a window can show, worked out here from the one graph and session.
   Only what someone is watching is kept up to date."
   (:require ["vm" :as vm]
+            [akashi.activity :as activity]
             [akashi.contents :as contents]
             [akashi.desktop :as desktop]
+            [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.main.session :as session]
@@ -22,7 +24,9 @@
     :search :search/results :problems/groups :focus
     :roots :status :live? :kind-counts
     :inspector :inspection :timeline :linking :toast :detached
-    :workspaces/list :workspaces/map :workspaces/contents :look})
+    :workspaces/list :workspaces/map :workspaces/contents :look
+    :emacs/summary :emacs/map :emacs/contents
+    :recording :activity :activity/chains :activity/hot :usage})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
@@ -117,7 +121,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :search :focus :toast :detached :workspaces :desktop :look]]
+           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -180,6 +184,13 @@
                   @(rf/subscribe [:workspaces/past]))}))))
 
 (rf/reg-sub-raw
+ :frame/windows ; ids of the windows in a workspace, a container, or of the window itself.
+ ;; Of Emacs, those of the buffers in them
+ (fn [_ [_ id]]
+   (reaction (or (desktop/windows-of (:all @(rf/subscribe [:workspaces/map])) id)
+                 (emacs/resources-of @(rf/subscribe [:emacs/map]) id)))))
+
+(rf/reg-sub-raw
  :workspaces/contents ; {window-id what runs in it and what that is connected to}
  (fn [_ _]
    (let [ids (reaction (into [] (comp (mapcat desktop/windows) (map :id))
@@ -187,6 +198,51 @@
      (reaction
       (let [db @session/graph]
         (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))
+
+;; --- Emacs -------------------------------------------------------------------
+
+(rf/reg-sub-raw
+ :emacs/map ; its frames and buffers at the moment shown, or nil
+ (fn [_ _]
+   (reaction (if @(rf/subscribe [:live?])
+               @(rf/subscribe [:emacs])
+               (some-> (contents/emacs @session/graph) (assoc :past? true))))))
+
+(rf/reg-sub
+ :emacs/summary
+ :<- [:emacs]
+ (fn [{:keys [all buffers version]} _]
+   (when version
+     {:frames (count all) :buffers (count buffers) :unsaved (count (filter :modified? buffers))})))
+
+(rf/reg-sub-raw
+ :emacs/contents ; {buffer-id what runs in it and what it is connected to}
+ (fn [_ _]
+   (let [ids (reaction (mapv :id (:buffers @(rf/subscribe [:emacs/map]))))]
+     (reaction
+      (let [db @session/graph]
+        (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))
+
+;; --- activity ----------------------------------------------------------------
+
+(rf/reg-sub :activity/causes :<- [:activity] (fn [entries _] (activity/causes (vals entries))))
+
+(rf/reg-sub
+ :activity/chains ; what led to what, and why it is thought so
+ :<- [:activity] :<- [:activity/causes]
+ (fn [[entries causes] _]
+   {:causes causes
+    :chains (mapv (fn [chain] (update chain :steps (partial mapv (partial mapv :n))))
+                  (take 100 (activity/chains (vals entries) causes)))}))
+
+(rf/reg-sub
+ :activity/hot ; {id at} of what on the graph something just happened to
+ :<- [:activity]
+ (fn [entries _]
+   (let [newest (reverse (vals entries))
+         end    (:at (first newest))]
+     (into {} (for [e (reverse (take-while #(< (- end 3000) (:at %)) newest)), id (activity/touches e)]
+                [id (:at e)])))))
 
 ;; --- derived -----------------------------------------------------------------
 
@@ -221,7 +277,13 @@
 (rf/reg-sub :graphs/all (fn [db _] (:graphs db)))
 (rf/reg-sub :graphs :<- [:graphs/all] (fn [graphs _] (mapv #(select-keys % [:id :name]) graphs)))
 
-(rf/reg-sub :graph/controls :<- [:graphs/all] (fn [graphs [_ id]] (graphs/by-id graphs id)))
+(rf/reg-sub
+ :graph/controls ; by number, or by the id of what it is about on the map of workspaces
+ :<- [:graphs/all] :<- [:subviews]
+ (fn [[graphs subviews] [_ id]]
+   (if (string? id)
+     (or (get subviews id) (graphs/about id))
+     (graphs/by-id graphs id))))
 
 (rf/reg-sub
  :graph/hidden-kinds
@@ -279,10 +341,20 @@
      (ratom/add-on-dispose! (fn [_] (swap! too-slow disj query))))))
 
 (rf/reg-sub-raw
+ :reach/found ; ids of what is close enough to the windows a graph view is about
+ (fn [_ [_ id]]
+   (let [reach (reaction (:reach @(rf/subscribe [:graph/controls id])))]
+     ;; nothing when those windows are gone: without an answer it would be the whole graph
+     (reaction (when @reach
+                 (or (contents/within @session/graph @(rf/subscribe [:frame/windows id]) @reach) #{}))))))
+
+(rf/reg-sub-raw
  :rules/found ; the rules of a graph view that are on and have an answer
  (fn [_ [_ id]]
    (reaction
-    (into []
+    (into (if-let [found @(rf/subscribe [:reach/found id])]
+            [{:does :only :found {:nodes found}}]
+            [])
           (keep (fn [{:keys [query on?] :as rule}]
                   (when on?
                     (let [found @(rf/subscribe [:rule/found query])]
@@ -290,10 +362,13 @@
                         (assoc (select-keys rule [:does :color]) :found found))))))
           (:rules @(rf/subscribe [:graph/controls id]))))))
 
-(rf/reg-sub
- :marks
- (fn [[_ id]] (rf/subscribe [:rules/found id]))
- (fn [found _] (graphs/marks found)))
+(rf/reg-sub-raw
+ :marks ; one about windows has those lit, as if by a rule
+ (fn [_ [_ id]]
+   (reaction
+    (graphs/marks
+     (cond->> @(rf/subscribe [:rules/found id])
+       (string? id) (cons {:does :light :found (contents/around @session/graph @(rf/subscribe [:frame/windows id]))}))))))
 
 (rf/reg-sub-raw
  :graph/found ; for the controls: {rule-id {:nodes n :edges n} or {:error text}}

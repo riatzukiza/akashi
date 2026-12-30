@@ -1,4 +1,4 @@
-# Akashi
+helloxx# Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
 Docker containers and images, and with i3 your windows), what your projects depend on, what happens to them on
@@ -80,6 +80,8 @@ user data directory, for example to try things out without touching your real lo
 | a query rule, or an example query | `vocabulary` or `examples` in `graphs.cljc` |
 | something a rule can do | `Graph` and `shown?` or `marks` in `graphs.cljc`, `does` in `renderer/controls.cljs` |
 | something to do with a window | an event with `reg-window!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/desktop.cljs` |
+| something for Emacs to do | a case in `main/emacs-act.el`, an event with `reg-pane!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/emacs.cljs` |
+| a source of activity | something that calls `take-in!` in `main/activity.cljs`, a lane in `renderer/activity.cljs`, and what can cause it in `causes-of` in `activity.cljc` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## Several graphs
@@ -117,14 +119,24 @@ With the [i3](https://i3wm.org) window manager it is an i3 workspace, and Akashi
 remember it. ↗ beside "Workspaces" in the overview opens a map of them all.
 
 The map never scrolls: whatever the size of its window, everything has a place on it.
-Click or turn the wheel to zoom in on a workspace and then on a window, and Escape or
-turn it back to zoom out. The other workspaces stay in a strip below.
+It follows i3's tree. All workspaces, one workspace, a container in it and a single window
+are each a view you can go to, and what has enough room is split up further.
 
-- Each window shows what runs in it, and what on the graph that has to do with: the
-  repository and folders it works in, windows it opened, and what you wrote about it.
-  "+3" means there are three more than fit; zoom in to see them.
-- Up close that is a diagram, with the command each process was started with. Click
-  anything in it to select it on the graph. What you selected there is outlined on the map.
+- Each frame has a graph view with the same controls as any other. What Akashi knows of the
+  windows in it is lit up, with all that is directly linked to that. Windows with too little
+  room for a graph each share a wider one. At most 8 graphs show at once.
+- In its corner is the layout in small: of the windows that share the graph, or of those
+  around a window that has one of its own. Click a window or container there to go to it.
+- The path at the top leads back up, as does Escape. The wheel goes up or down one step,
+  except over a graph, where it zooms that. The other workspaces stay in a strip below.
+- A graph starts out with only what is at most 2 links away; choose another distance, or
+  everything, beside "Filters". "This window" brings what is lit up back into view. Filters
+  set here are for that frame only and are not kept.
+- A window with enough room also has a tree beside its graph: what runs in it, the
+  repository and folders that works in, windows it opened, and what you wrote about it. ▾
+  folds a branch. Zoomed in on the window you also see the command each process was started
+  with, and can fold the whole tree.
+- What has to do with your selection is outlined on the map.
 - Processes of the same name are shown as one. Those of a window opened from another, like
   an editor started from a terminal, only show in the window they opened.
 - Go back on the timeline and the map shows the workspaces as they were. Titles are not
@@ -145,6 +157,61 @@ turn it back to zoom out. The other workspaces stay in a strip below.
 
 Akashi talks to i3 through `i3-msg`, and asks `xprop` which process a window belongs to.
 What you remember is kept in `workspaces.edn` beside the log.
+
+## Emacs
+
+"Emacs" in the sidebar opens a map of what is open in it, which works like that of the
+workspaces: all frames, one frame, a split in it and a single window are each a view to go
+to, with a graph of what the buffers there are about.
+
+- All buffers are listed beside the map, or below it in a narrow window: those used last
+  first, those on screen brighter, and ● for unsaved changes. Type to find one. What
+  doesn't fit is counted.
+- Click a buffer to go to it, also if no window shows it. Drag it onto a window to show it there.
+- Zoom in on a window to go to it, split it, close it, or save or close its buffer. Closing
+  a buffer asks first, and is refused while its file has unsaved changes.
+- "Open in Emacs" in the inspector opens a file there, in a new frame if there is none.
+- Emacs can't ask anything while Akashi has it do something. If it wants to, for example
+  because a file changed on disk, nothing is done and Akashi says so.
+- Frames are on the graph, linked to their window on screen, or the terminal they are in,
+  and to the buffers they show. So are buffers that are about something else on it: a file,
+  a folder (Dired and Magit) or a process. Each once it has stayed as it is for 10 seconds.
+  The others are only on the map, and show by their mode when you go back in time.
+- A file that is open is on the graph if it is in a folder you added, also when git ignores
+  it or the folder has too many files. For one that is somewhere else, Akashi offers to add
+  its folder.
+
+Akashi asks Emacs every 3 seconds through `emacsclient`, so the server has to run: a daemon,
+or `M-x server-start`. It adds nothing to Emacs and needs no package or setting. For a server
+with another name, set `EMACS_SOCKET_NAME`.
+
+## Activity
+
+"Activity" in the sidebar shows what you do as it happens, and what led to what: a key, the
+i3 shortcut or Emacs command it ran, and the window or file that changed because of it. What
+an event touches also lights up for a moment in the graphs.
+
+**Recording is off until you start it, and takes in every key you press in every program,
+passwords included.** It stays on for the next time you start Akashi, until you stop it. The
+sidebar says so while it is on.
+
+- What is seen goes to files of its own, `activity/` beside the log, readable only by your
+  user: `keys-*.jsonl`, deleted after 30 days, and `actions-*.jsonl` for i3 and Emacs,
+  deleted after 90. "Delete recorded keys…" removes the first right away.
+- Keys come from X, through `xinput` and `xmodmap`, so not from Wayland.
+- While recording, a hook in the running Emacs tells which commands run, with their keys,
+  mode and file they come from. Letters you type are only counted. It removes itself when
+  recording stops or Akashi is gone, and changes none of your files.
+- Only what each source saw is written. What caused what is worked out when it is shown
+  (`causes` in `activity.cljc`): the same keys told by two programs, what i3 was told to do,
+  the file a command saved. A dashed line or "⇢?" is a guess, by time alone.
+- What was seen three times or more goes on the graph: shortcuts, the commands they run or
+  the workspaces they go to, and the packages and layers of Spacemacs those come from.
+
+The "Spacemacs" tab says which layers you use: those of which a command ran, those that were
+only loaded, which may do their work without any command, and those that weren't even loaded.
+It also lists what could go, such as packages for versions of Emacs you no longer run. Akashi
+removes none of it. It can only tell about the time it recorded.
 
 ## Problems
 
@@ -223,9 +290,12 @@ their commit.
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names and layouts, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
-text and readable only by your user. Command lines, environments, window titles,
+names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
+text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
+
+Key presses are never in this log. If you record your activity, they are in files of their
+own: see [Activity](#activity).
 
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.
@@ -248,7 +318,7 @@ GitHub only enforces rulesets on public repositories and on paid plans.
 - The timeline goes back 30 days. On startup, older observations are dropped for good
   once there are 1,000 of them. Your notes, tags, connections and action history, and
   the last known state of every resource, are always kept.
-- Files ignored by git are left out, unless the folder you add is itself ignored.
+- Files ignored by git are left out, unless the folder you add is itself ignored, or they are open in Emacs.
 - 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each.
 - Commits are linked to files that still exist. After a rename, older commits stay with
   the old name. Merge commits are not linked to files.

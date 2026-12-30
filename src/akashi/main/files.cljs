@@ -6,7 +6,8 @@
             ["path" :as path]
             [akashi.main.ignore :as ignore]
             [akashi.main.store :as store]
-            [akashi.main.util :as util]))
+            [akashi.main.util :as util]
+            [clojure.string :as str]))
 
 (def max-entries
   "Per root. Beyond this the graph stops being readable and watches get costly."
@@ -20,8 +21,17 @@
 
 (defonce ^:private watchers (atom {}))
 
-(defn root-of [p]
-  (first (filter #(util/inside? % p) (store/roots))))
+(defonce ^:private private-to-us (atom nil)) ; the folder with our log and what you typed
+
+(defn root-of
+  "The folder you added that a path is in, the innermost if there are more."
+  [p]
+  (last (sort-by count (filter #(util/inside? % p) (store/roots)))))
+
+(defn real-path
+  "Where a path leads, or nil if that is nowhere."
+  [p]
+  (try (fs/realpathSync p) (catch :default _ nil)))
 
 (defn- describe [root p]
   (when-let [stat (try (fs/lstatSync p) (catch :default _ nil))]
@@ -34,6 +44,24 @@
                                           :file/modified (js/Math.round (.-mtimeMs stat))))
                       (when (not= p root)
                         [["in" (file-id (path/dirname p))]])))))
+
+(defn reachable?
+  "Whether a path is in a folder that was added, and not among what is skipped everywhere.
+  Takes the path as it is, so give it the real one."
+  [p]
+  (when-let [root (when-not (some-> @private-to-us (util/inside? p)) (root-of p))]
+    (not-any? ignored-names (str/split (path/relative root p) (re-pattern path/sep)))))
+
+(defn lineage
+  "Snapshots of a file or folder that isn't watched, as git ignores it or there are too many,
+  and of the folders it is in, up to one that is. With only their paths, so that they
+  differ from what the watcher says if it finds them after all."
+  [p]
+  (when-let [root (root-of p)]
+    (->> (iterate #(when (not= root %) (path/dirname %)) p)
+         (take-while #(and % (not= :files (:source (store/resource (file-id %))))))
+         (map #(some-> (describe root %) (update :attrs select-keys [:file/path])))
+         (remove nil?))))
 
 (defn- known-under [root]
   (filter #(util/inside? root (get-in % [:attrs :file/path]))
@@ -48,7 +76,7 @@
         repos   (atom #{root})
         hidden  (atom (ignore/existing root))
         ;; someone who adds an ignored folder by hand wants to see what is in it
-        filter? (not (contains? @hidden root))
+        filter? (not (ignore/ignored? root))
         enter-repo! (fn [p]
                       (when (and (not (@repos p)) (fs/existsSync (path/join p ".git")))
                         (swap! repos conj p)
@@ -113,6 +141,7 @@
 (defn sync-roots!
   "Starts and stops watchers to match the roots in the log."
   [private-dir on-status]
+  (reset! private-to-us (or (real-path private-dir) private-dir))
   (let [roots (store/roots)]
     (doseq [[root {:keys [close]}] @watchers :when (not (roots root))]
       (close)

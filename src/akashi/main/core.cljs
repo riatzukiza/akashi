@@ -4,9 +4,11 @@
             ["process" :as process]
             [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
+            [akashi.main.activity :as activity]
             [akashi.main.commands :as commands]
             [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
+            [akashi.main.emacs :as emacs]
             [akashi.main.feeds :as feeds]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
@@ -64,6 +66,9 @@
     "git"       (poke! :git)
     "docker"    (poke! :docker)
     "window"    (poke! :i3)
+    "buffer"    (poke! :emacs)
+    "activity"  (rf/dispatch [:activity/forgotten])
+    "file"      (when (= :file/edit type) (poke! :emacs))
     nil))
 
 (rf/reg-fx
@@ -103,6 +108,36 @@
              (or-toast! (.then (i3/send! [(desktop/rename from to)]) #(rf/dispatch on-success)))))
 (rf/reg-fx :desktop/gather (fn [wanted] (or-toast! (i3/gather! windows/panel-of wanted))))
 
+(rf/reg-fx
+ :emacs/act ; and then what it shows in may still be on another workspace
+ (fn [args]
+   (-> (apply emacs/act! args)
+       (.then (fn [xid]
+                (poke! :emacs)
+                (when-let [{:keys [con]} (when (= "go" (first args)) (i3/find-x xid))]
+                  (or-toast! (i3/send! [(desktop/on con "focus")])))))
+       (.catch #(rf/dispatch [:toast/error (ex-message %)])))))
+
+(defn- focused-window []
+  (some #(when (:focused? %) (:id %)) (mapcat desktop/windows (:desktop @db/app-db))))
+
+(defn- record-activity! []
+  (try (activity/start! (focused-window))
+       (catch :default e
+         (rf/dispatch [:activity/record false])
+         (rf/dispatch [:toast/error (str "What you do can't be recorded: " (ex-message e))]))))
+
+(rf/reg-fx :activity/record (fn [on?] (if on? (record-activity!) (activity/stop!))
+                              (rf/dispatch [:activity/seen [] (activity/status)])))
+
+(defn- learn!
+  "Works out what was used, and what of that belongs on the graph."
+  []
+  (.then (activity/report)
+         (fn [usage]
+           (rf/dispatch [:usage/seen usage])
+           (activity/record!))))
+
 (defn- start-adapters! []
   (sync-roots!)
   (reset! pollers
@@ -118,6 +153,8 @@
            :deps      (util/poller 5000 deps/poll!)
            :i3        (i3/start! {:panel-of  windows/panel-of
                                   :on-change #(rf/dispatch [:desktop/seen %])})
+           :emacs     (util/poller 3000 #(emacs/poll! (fn [live] (rf/dispatch [:emacs/seen live]))))
+           :activity  (util/poller 5000 learn!)
            :github    (util/poller 5000
                                    #(github/poll!
                                      (fn [state detail]
@@ -129,17 +166,26 @@
                                        (set-status! :docker (cond-> {:state state}
                                                               detail (assoc :detail detail))))))}))
 
+(defn- start-recording!
+  "If that was on the last time."
+  []
+  (.then (activity/open! (path/join (.getPath app "userData") "activity")
+                         #(rf/dispatch [:activity/seen % (activity/status)]))
+         #(when (get-in @db/app-db [:recording :on?]) (record-activity!))))
+
 (defn ^:dev/after-load reload!
   "Development only. Swaps in new code behind the open windows; the log, what is known
   about each resource and what you are looking at stay as they are."
   []
   (when (windows/open? :main)
     (doseq [{:keys [stop]} (vals @pollers)] (stop))
+    (activity/stop!)
     (files/stop!)
     (windows/listen!)
     ;; replayed in case the projection is what changed
     (feeds/restart! #(rf/dispatch-sync [:graph/replay]))
-    (start-adapters!)))
+    (start-adapters!)
+    (start-recording!)))
 
 (defn- fail! [e]
   (.showErrorBox dialog "Akashi could not start" (or (ex-message e) (str e)))
@@ -167,10 +213,14 @@
     (-> (let [loaded (session/load! store/events)] ; which first resets the session
           (keep! :graphs graphs/valid? "graph views")
           (keep! :workspaces desktop/valid? "workspaces")
+          (keep! :recording #(boolean? (:on? %)) "choice to record what you do")
           loaded)
         (.then (fn []
-                 (store/listen! #(rf/dispatch [:events/recorded %]))
-                 (start-adapters!)))
+                 (store/listen! (fn [events]
+                                  (rf/dispatch [:events/recorded events])
+                                  (activity/graph-news! events)))
+                 (start-adapters!)
+                 (start-recording!)))
         (.catch fail!))
     (catch :default e (fail! e))))
 

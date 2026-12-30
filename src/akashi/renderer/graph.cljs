@@ -201,13 +201,51 @@
         (when (and (seq (:moving @state)) (not (:frame @state)))
           (swap! state assoc :frame (js/requestAnimationFrame #(step! state))))))))
 
+;; --- what just happened ------------------------------------------------------
+
+(def ^:private pulse-color "#ffffff")
+(def ^:private pulse-ms 1200)
+
+(defn- pulse!
+  "Rings a node for a moment. What it had before comes back, unless that changed meanwhile."
+  [state id]
+  (let [^js graph (:graph @state)]
+    (when (and graph (.hasNode graph id) (not= pulse-color (.getNodeAttribute graph id "ringColor")))
+      (let [now    (fn [k] (.getNodeAttribute graph id k))
+            before (into {} (map (juxt identity now)) ["ring" "ringColor" "size" "color" "z"])
+            during {"ring" "visible" "ringColor" pulse-color "size" (* 1.6 (before "size"))
+                    "color" (if (= faded (before "color")) "#c5ccd6" (before "color")) "z" 3}]
+        (.mergeNodeAttributes graph id (clj->js during))
+        (js/setTimeout (fn []
+                         (when (.hasNode graph id)
+                           (doseq [[k v] during :when (= v (now k))] (.setNodeAttribute graph id k (before k)))))
+                       pulse-ms)))))
+
+(defn- pulses
+  "Shows on the graph what is happening to things on it."
+  [state]
+  (r/with-let [seen (atom (js/Date.now))]
+    (let [hot (<sub [:activity/hot])
+          new (filter #(< @seen (val %)) hot)]
+      (when (seq new)
+        (reset! seen (reduce max (vals new)))
+        (js/setTimeout #(doseq [[id] new] (pulse! state id)) 0))
+      nil)))
+
+;; The last one worked out: graph views about windows mostly show the very same scene.
+(defonce ^:private latest (atom nil))
+
 (defn- arrange!
   "The layout of `scene`, worked out again only when what is in it changes."
   [state scene]
   (let [{:keys [layout arranged]} @state]
     (if (identical? scene arranged)
       layout
-      (let [new (layout/arrange scene (comp :size kinds/style) (:areas layout))]
+      (let [new (if (identical? scene (:scene @latest))
+                  (:layout @latest)
+                  (layout/arrange scene (comp :size kinds/style)
+                                  (:areas (or layout (:layout @latest)))))]
+        (reset! latest {:scene scene :layout new})
         (swap! state assoc :arranged scene :layout new)
         new))))
 
@@ -219,12 +257,51 @@
 ;; By graph view. Outlives the component, so a hot reload keeps the layout and the camera.
 (defonce ^:private states (atom {}))
 
+(defn- fresh-state []
+  (atom {:graph (MultiDirectedGraph.) :layout nil :moving {} :frame nil :sigma nil :camera nil}))
+
 (defn- state-of [id]
   (or (@states id)
-      (let [state (atom {:graph (MultiDirectedGraph.) :layout nil :moving {} :frame nil
-                         :sigma nil :camera nil})]
+      (let [state (fresh-state)]
         (swap! states assoc id state)
         state)))
+
+(defn- frame!
+  "Brings what is lit up into view, as close as it fits."
+  [state ms]
+  (let [{:keys [^js sigma layout lit]} @state
+        spots (keep (:places layout) lit)]
+    (when (and sigma (seq spots))
+      (let [edge   (fn [pick k side] (apply pick (map #(side (k %) (:size %)) spots)))
+            point  (fn [x y] (.graphToFramedGraph sigma #js {:x x :y y}))
+            ^js a  (point (edge min :x -) (edge min :y -))
+            ^js b  (point (edge max :x +) (edge max :y +))
+            ^js pa (.framedGraphToViewport sigma a)
+            ^js pb (.framedGraphToViewport sigma b)
+            ^js at (.getDimensions sigma)
+            camera (.getCamera sigma)
+            ratio  (* 1.2 (.-ratio (.getState camera))
+                      (max (/ (abs (- (.-x pa) (.-x pb))) (max 1 (.-width at)))
+                           (/ (abs (- (.-y pa) (.-y pb))) (max 1 (.-height at)))))
+            to     #js {:x (/ (+ (.-x a) (.-x b)) 2) :y (/ (+ (.-y a) (.-y b)) 2)
+                        :ratio (max 0.02 (min 1 ratio))}]
+        (if (or reduced-motion? (zero? ms))
+          (.setState camera to)
+          (.animate camera to #js {:duration ms}))))))
+
+(defn- follow!
+  "Keeps what is lit up in view until you move around yourself."
+  [state lit]
+  (let [{:keys [layout timer] before :lit framed :framed} @state]
+    (when-not (and (= lit before) (identical? layout framed))
+      (swap! state assoc :lit lit :framed layout)
+      (when-not (:moved? @state)
+        (some-> ^js (:sigma @state) .refresh)
+        (frame! state (if (empty? before) 0 300))
+        ;; sigma measures by where things are, so once more when they are where they go
+        (js/clearTimeout timer)
+        (swap! state assoc :timer
+               (js/setTimeout #(when-not (:moved? @state) (frame! state 200)) (+ 50 move-ms)))))))
 
 (defn- canvas [state _scene _looks]
   (let [el     (atom nil)
@@ -234,8 +311,11 @@
                   (when-let [^js sigma (:sigma @state)]
                     (when (and @el (pos? (.-offsetWidth @el)) (pos? (.-offsetHeight @el)))
                       (.resize sigma)
+                      (when-not (:moved? @state) (frame! state 0))
                       (.scheduleRefresh sigma)))))
-        apply! (fn [[_ _ scene looks]] (show! state scene looks))]
+        apply! (fn [[_ _ scene looks]]
+                 (show! state scene looks)
+                 (when (:follow? looks) (follow! state (get-in looks [:marks :light :nodes]))))]
     (r/create-class
      {:display-name "graph-canvas"
       :component-did-mount
@@ -271,15 +351,50 @@
       (fn [_]
         (.disconnect sizes)
         (some-> (:frame @state) js/cancelAnimationFrame)
+        (js/clearTimeout (:timer @state))
         (when-let [^js sigma (:sigma @state)]
           (swap! state assoc :camera (.getState (.getCamera sigma)))
           (.kill sigma))
         (swap! state assoc :sigma nil :frame nil))
       :reagent-render
-      (fn [_ _ _] [:div.canvas {:ref #(reset! el %)}])})))
+      (fn [_ _ _] [:div.canvas {:ref             #(reset! el %)
+                                :on-wheel        #(swap! state assoc :moved? true)
+                                :on-pointer-down #(swap! state assoc :moved? true)}])})))
 
 (defn- fit! [state]
   (some-> ^js (:sigma @state) .getCamera (.reset #js {:duration (if reduced-motion? 0 300)})))
+
+(defn about
+  "A graph view about the windows in what has this `id` on the map of workspaces, with
+  those and what they have to do with lit up. The same controls, of its own. `title` goes
+  before those, and `over` in a corner of the graph."
+  [id {:keys [title over many?]}]
+  (r/with-let [state (fresh-state) ; its own: while a window moves there are two for it
+               shown (atom nil)]
+    (let [{:keys [rules hidden-kinds reach] :as controls} (<sub [:graph/controls id])
+          ;; without any limit it is the same scene for every window, so they share a copy
+          own?  (or reach (seq hidden-kinds) (some :on? rules))
+          ;; the last one stays until the other arrives
+          scene (or (when controls (<sub [:scene (if own? id :all)])) @shown)]
+      (reset! shown scene)
+      [:section.graph {:aria-label (if many? "Graph around these windows" "Graph around this window")}
+       [controls/bar id {:title title}]
+       [:div.stage
+        [controls/drawer id]
+        [:div.view
+         (when scene
+           [canvas state scene {:selected (<sub [:selected])
+                                :matches  (<sub [:lit])
+                                :problems (<sub [:problems/shown])
+                                :marks    (<sub [:marks id])
+                                :follow?  true}])
+         [pulses state]
+         [:div.fit
+          [:button {:on-click #(do (swap! state assoc :moved? false) (frame! state 300))}
+           (if many? "These windows" "This window")]
+          [:button {:on-click #(do (swap! state assoc :moved? true) (fit! state))} "Whole graph"]]
+         over]]])
+    (finally (controls/close! id))))
 
 (defn view
   "One graph view with its controls. `docked?` when it is in the main window, `only?`
@@ -297,4 +412,5 @@
                               :matches  (<sub [:lit])
                               :problems (<sub [:problems/shown])
                               :marks    (<sub [:marks id])}])
+       [pulses state]
        [:button.fit {:on-click #(fit! state)} "Fit to window"]]]]))

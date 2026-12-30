@@ -68,18 +68,22 @@
    :attrs          (into {} (remove (comp nil? val)) attrs)
    :edges          (set edges)})
 
-(defn- changed [snapshots]
+(defn- changed
+  "Also what looks the same but was reported by another source: from now on it is this one's."
+  [source snapshots]
   (for [s snapshots
-        :when (not= s (dissoc (resource (:resource/id s)) :source))]
+        :when (not= (assoc s :source source) (resource (:resource/id s)))]
     [:resource/observed s]))
 
-(defn- removals [ids]
-  (for [id ids :when (resource id)] [:resource/removed {:resource/id id}]))
+(defn- removals
+  "Only of what is this source's own. Another may still see what this one no longer does."
+  [source ids]
+  (for [id ids :when (= source (:source (resource id)))] [:resource/removed {:resource/id id}]))
 
 (defn update!
   "Records partial news: snapshots to upsert, ids that went away."
   [source snapshots removed-ids]
-  (emit! source (concat (removals removed-ids) (changed snapshots))))
+  (emit! source (concat (removals source removed-ids) (changed source snapshots))))
 
 (defn reconcile!
   "Records a complete picture: anything `source` reported before that is not in

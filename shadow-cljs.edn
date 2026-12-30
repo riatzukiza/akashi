@@ -17,7 +17,8 @@
  {:main     {:target           :node-script
              :main             akashi.main.core/main
              :output-to        "app/main.js"
-             :compiler-options {:infer-externs :auto}}
+             ;; without these names a release build finds nothing in any query
+             :compiler-options {:infer-externs :auto :externs ["datascript/externs.js"]}}
 
   :renderer {:target           :browser
              :output-dir       "app/public/js"
@@ -27,4 +28,5 @@
 
   :test     {:target    :node-test
              :output-to "out/test.js"
-             :ns-regexp "-test$"}}}
+             :ns-regexp "-test$"
+             :compiler-options {:externs ["datascript/externs.js"]}}}}

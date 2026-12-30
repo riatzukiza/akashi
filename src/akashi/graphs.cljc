@@ -33,6 +33,15 @@
 
 (defn blank [id] {:id id :name (str "Graph " id) :hidden-kinds #{} :rules []})
 
+(def reaches "How many links away from its windows a graph about some can show things." [1 2 3 4 5])
+
+(defn about
+  "A graph view about the windows in whatever has this id: a window, container or
+  workspace. It leaves out what is more than :reach links away from what is known of
+  them; nil is no limit."
+  [id]
+  (assoc (blank id) :reach 2))
+
 (defn panel
   "What its window is called."
   [id]

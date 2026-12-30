@@ -187,6 +187,16 @@
   (or (desktop/find-window (:live @state) id)
       (throw (js/Error. "That window is no longer open"))))
 
+(defn find-x
+  "The window with this X id, or nil."
+  [xid]
+  (some #(when (= xid (:xid %)) %) (mapcat desktop/windows (:live @state))))
+
+(defn window-id
+  "The id of an X window, also of one that is too new to have been seen, or nil without i3."
+  [xid]
+  (when-let [run (:i3 @state)] (str "window:" xid "@" run)))
+
 (defn title [id] (:title (window id)))
 
 (defn close!

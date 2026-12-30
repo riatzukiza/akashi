@@ -28,6 +28,12 @@
    :note         "M2.5 2.5h11v7l-4 4h-7zM13.5 9.5h-4v4"
    :window       "M1.5 2.5h13v11h-13zM1.5 5.5h13"
    :desktop      "M1.5 2.5h13v9h-13zM5.5 14.5h5M8 11.5v3M8 2.5v9"
+   :frame        "M1.5 2.5h13v11h-13zM1.5 11h13M4 5.5l2.5 1.7L4 9"
+   :buffer       "M2.5 1.5h11v13h-11zM5 5h6M5 8h6M5 11h3"
+   :layer        "M8 2l6.5 3.5L8 9 1.5 5.5zM1.5 9.5L8 13l6.5-3.5"
+   :elisp        "M8 1.5l6 3v7l-6 3-6-3v-7zM5.5 11l2.5-6 2.5 6"
+   :command      "M2 3l5 5-5 5M8.5 13H14"
+   :shortcut     "M1.5 4h13v8.5h-13zM4 6.5h.5M7.7 6.5h.5M11.5 6.5h.5M5 10h6"
    ;; how windows share a container
    :splith       "M1.5 2.5h13v11h-13zM8 2.5v11"
    :splitv       "M1.5 2.5h13v11h-13zM1.5 8h13"

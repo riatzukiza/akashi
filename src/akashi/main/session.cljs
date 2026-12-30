@@ -3,11 +3,13 @@
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename and :desktop/gather, are
-  registered in core, and :query/retry in views."
+  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename, :desktop/gather and
+  :emacs/act, :activity/record and :activity/forget, are registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
+            [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.projection :as projection]
+            [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
             [re-posh.core :as rp]
@@ -27,12 +29,14 @@
     :resource/select :resource/inspect :draft/keep :link/start :link/cancel :command/run
     :toast/error :toast/dismiss
     :filter/search :problems/focus
-    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide
+    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide :graph/reach
     :rule/add :rule/change :rule/remove
     :panel/detach
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
     :workspaces/open :workspaces/close
-    :desktop/show :window/look :window/focus :window/move :window/layout :window/float})
+    :desktop/show :window/look :window/focus :window/move :window/layout :window/float
+    :emacs/go :emacs/show :emacs/split :emacs/unsplit
+    :activity/record})
 
 (def ^:private stride 1000)
 
@@ -83,8 +87,13 @@
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :linking      nil     ; {:from id :rel text} while picking a target
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
+   :subviews     {}      ; {id graph view}, those on the map of workspaces that were changed
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
+   :emacs        nil     ; {:all frames :buffers [...] :version}, see emacs.cljc, nil when it isn't running
+   :recording    {:on? false} ; whether what you do is recorded, kept for the next time
+   :activity     (sorted-map) ; {n entry}, the last ones, see activity.cljc
+   :usage        nil     ; what is used of Spacemacs, as activity/report has it
    :look         nil     ; {:window id :commands {process-id text}} of the window zoomed in on
    :search       ""
    :focus        nil     ; [:cause | :project title] picked in the problems list
@@ -126,14 +135,26 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :inspector :timeline :reader :desktop} panel) (spare-graph? db panel))
+   (when (or (#{:sidebar :inspector :timeline :reader :desktop :emacs :activity} panel) (spare-graph? db panel))
      {:db (update db :detached conj panel) :window/open panel
       :fx [[:dispatch [:panel/moved panel]]]})))
+
+(defn- forget-views [subviews gone?] (into {} (remove (comp gone? key)) subviews))
+(defn- of-emacs? [id] (boolean (re-find #"^(frame:|pane:|buffer:|con:Frame )" id)))
+(defn- container?
+  "In the past these go by where they are, so at another time it may be a different one."
+  [id]
+  (str/starts-with? id "con:"))
 
 (rf/reg-event-fx
  :panel/attach
  (fn [{:keys [db]} [_ panel]]
-   {:db (update db :detached disj panel) :fx [[:dispatch [:panel/moved panel]]]}))
+   {:db (-> db
+            (update :detached disj panel)
+            ;; filters set on a map are for as long as that is open
+            (cond-> (#{:desktop :emacs} panel)
+              (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))
+    :fx [[:dispatch [:panel/moved panel]]]}))
 
 (rf/reg-event-fx
  :panel/moved ; the text editor goes along with the reader, with what you typed so far
@@ -144,6 +165,10 @@
 (rf/reg-event-db ; the same answer again must not wake every view
  :desktop/seen
  (fn [db [_ live]] (if (= live (:desktop db)) db (assoc db :desktop live))))
+
+(rf/reg-event-db
+ :emacs/seen
+ (fn [db [_ live]] (if (= live (:emacs db)) db (assoc db :emacs live))))
 
 ;; --- workspaces --------------------------------------------------------------
 
@@ -254,13 +279,66 @@
                (when-let [word ({"splith" "splith" "splitv" "splitv" "tabbed" "tabbed" "stacked" "stacking"} layout)]
                  [(desktop/on con "layout" word)])))
 
+;; --- Emacs -------------------------------------------------------------------
+
+(defn- reg-pane!
+  "An event about a window in Emacs: [event pane-id & args]. `f` gives what to have Emacs do."
+  [event f]
+  (rf/reg-event-fx
+   event
+   (fn [{:keys [db]} [_ id & args]]
+     (if-let [pane (emacs/find-pane (:emacs db) id)]
+       (when-let [act (apply f pane args)] {:emacs/act act})
+       (complain db "That is no longer open in Emacs")))))
+
+(reg-pane! :emacs/go (fn [{:keys [window]}] ["go" nil window]))
+(reg-pane! :emacs/unsplit (fn [{:keys [window]}] ["unsplit" nil window]))
+(reg-pane! :emacs/split (fn [{:keys [window]} side]
+                          (when-let [act ({:right "right" :below "below"} side)] [act nil window])))
+
+(rf/reg-event-fx
+ :emacs/show ; a buffer, in the window `pane`, or else in the one Emacs used last
+ (fn [{:keys [db]} [_ id pane]]
+   (let [buffer (emacs/find-buffer (:emacs db) id)
+         window (when pane (emacs/find-pane (:emacs db) pane))]
+     (if (and buffer (or window (nil? pane)))
+       {:emacs/act ["show" (:name buffer) (:window window)]}
+       (complain db "That is no longer open in Emacs")))))
+
+;; --- activity ----------------------------------------------------------------
+
+(rf/reg-event-fx
+ :activity/record
+ (fn [{:keys [db]} [_ on?]]
+   (when (boolean? on?)
+     {:db (assoc-in db [:recording :on?] on?) :activity/record on?})))
+
+(def ^:private shown-ms "Older ones are only in the files." 330000)
+
+(rf/reg-event-db
+ :activity/seen
+ (fn [db [_ entries status]]
+   (let [now  (reduce max 0 (map :at entries))
+         ours (into (or (:activity db) (sorted-map)) (map (juxt :n identity)) entries)
+         ;; in order, so what is too old or too much is at the start
+         old  (into [] (comp (take-while (fn [[i [_ e]]] (or (< i (- (count ours) 1500)) (< (:at e) (- now shown-ms)))))
+                             (map (comp first second)))
+                    (map-indexed vector ours))]
+     (assoc db :activity (reduce dissoc ours old) :recording (merge (:recording db) status)))))
+
+(rf/reg-event-db
+ :activity/forgotten
+ (fn [db _] (update db :activity #(into (sorted-map) (remove (comp #{:keys} :source val)) %))))
+
+(rf/reg-event-db :usage/seen (fn [db [_ usage]] (if (= usage (:usage db)) db (assoc db :usage usage))))
+
 ;; --- time travel -------------------------------------------------------------
 
 (rf/reg-event-fx
  :timeline/seek
  (fn [{:keys [db]} [_ n]]
    (when (and (not= n (:cursor db)) (>= n (projection/earliest (:events db))))
-     {:db             (assoc db :cursor n :linking nil)
+     {:db             (-> db (assoc :cursor n :linking nil) (update :subviews forget-views container?))
       ;; dragging fires far faster than a long log can be replayed
       :dispatch-later {:ms 60 :dispatch [:timeline/settle n]}})))
 
@@ -280,7 +358,7 @@
 (rf/reg-event-fx
  :timeline/live
  (fn [{:keys [db]} _]
-   {:db (assoc db :cursor nil) :graph/show [(:events db) (count (:events db))]}))
+   {:db (-> db (assoc :cursor nil) (update :subviews forget-views container?)) :graph/show [(:events db) (count (:events db))]}))
 
 (rf/reg-event-fx
  :graph/replay ; from the start, for when the projection itself changed
@@ -354,17 +432,27 @@
      (-> (update :graphs (partial filterv #(not= id (:id %))))
          (update :workspaces (partial mapv #(desktop/without-panel % (graphs/panel id))))))))
 
+(defn- change-graph
+  "A graph view has a number, or the id of what it is about on the map of workspaces."
+  [db id f & args]
+  (if (string? id)
+    (update-in db [:subviews id] #(apply f (or % (graphs/about id)) args))
+    (update db :graphs #(apply graphs/change % id f args))))
+
 (defn- reg-change!
   "An event about one graph view: [event graph-id & args]."
   [event f]
-  (rf/reg-event-db event (fn [db [_ id & args]]
-                           (update db :graphs #(apply graphs/change % id f args)))))
+  (rf/reg-event-db event (fn [db [_ id & args]] (apply change-graph db id f args))))
 
 (reg-change! :graph/rename (fn [graph text] (assoc graph :name text)))
 (reg-change! :graph/hide (fn [graph kinds] (assoc graph :hidden-kinds (set kinds))))
 (reg-change! :graph/toggle-kind
              (fn [graph kind]
                (update graph :hidden-kinds #(if (% kind) (disj % kind) (conj % kind)))))
+
+(reg-change! :graph/reach ; for one about windows
+             (fn [graph n] (cond-> graph
+                             (contains? graph :reach) (assoc :reach (some #{n} graphs/reaches)))))
 
 (reg-change! :rule/add graphs/add-rule)
 (reg-change! :rule/remove
@@ -374,10 +462,11 @@
  :rule/change ; turning one on is asking to try it, even if it took too long before
  (fn [{:keys [db]} [_ id rule changes]]
    (let [changes (select-keys changes [:does :query :color :on?])
-         db      (update db :graphs graphs/change id update :rules graphs/change rule merge changes)]
+         db      (change-graph db id update :rules graphs/change rule merge changes)
+         graph   (if (string? id) (get-in db [:subviews id]) (graphs/by-id (:graphs db) id))]
      (cond-> {:db db}
        (:on? changes)
-       (assoc :query/retry (:query (graphs/by-id (:rules (graphs/by-id (:graphs db) id)) rule)))))))
+       (assoc :query/retry (:query (graphs/by-id (:rules graph) rule)))))))
 
 ;; --- shared by all graph views -----------------------------------------------
 

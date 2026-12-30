@@ -8,6 +8,7 @@
             [akashi.main.commands :as commands]
             [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
+            [akashi.main.emacs :as emacs]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.log :as log]
@@ -414,6 +415,106 @@
                      (shows (conj base "a/x.log" "a/later.log"))))
             (.catch #(is (nil? %)))
             (.finally (fn [] (files/stop!) (rm dir) (done))))))))
+
+(deftest an-ignored-folder-you-add-is-shown
+  (async done
+    (let [dir  (tmp) root (with-store dir)
+          git! (fn [& args] (cp/execFileSync "git" (clj->js (into ["-C" dir] args)) #js {:stdio "ignore"}))
+          seen (fn [] (into #{} (map :resource/label) (store/resources-from :files)))]
+      ;; as when your home folder is a repository. One tracked file must not hide the others
+      (git! "init" "-q")
+      (fs/writeFileSync (path/join dir ".gitignore") "work\n")
+      (fs/mkdirSync (path/join root "inbox"))
+      (fs/writeFileSync (path/join root "tracked.md") "")
+      (git! "add" "-f" "work/tracked.md")
+      (fs/writeFileSync (path/join root "inbox" "today.md") "")
+      (files/sync-roots! (path/join dir "private") (fn [_ _]))
+      (-> (until 5000 #(= 4 (count (seen))))
+          (.then (fn [_] (is (= #{"work" "tracked.md" "inbox" "today.md"} (seen)))))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (files/stop!) (rm dir) (done)))))))
+
+(deftest what-is-open-is-shown-though-it-is-left-out
+  (let [dir (tmp) root (with-store dir) p #(apply path/join root %&)]
+    (fs/mkdirSync (p "out" "deep") #js {:recursive true})
+    (fs/writeFileSync (p "out" "deep" "a.txt") "x")
+    (store/reconcile! :files [(store/snapshot (files/file-id root) :directory "work" {:file/path root} [])])
+    (let [found (files/lineage (p "out" "deep" "a.txt"))]
+      (is (= ["a.txt" "deep" "out"] (map :resource/label found)) "up to what is watched")
+      (is (= [:file :directory :directory] (map :resource/kind found)))
+      (is (= #{["in" (files/file-id root)]} (:edges (last found))))
+      (store/reconcile! :emacs found)
+      (is (= 3 (count (files/lineage (p "out" "deep" "a.txt")))) "for as long as it is open")
+      (store/update! :files [(assoc-in (first found) [:attrs :file/size] 1)] [])
+      (is (empty? (files/lineage (p "out" "deep" "a.txt"))) "until the watcher finds it")
+      (store/reconcile! :emacs [])
+      (is (store/resource (files/file-id (p "out" "deep" "a.txt"))) "whose it then is"))
+    (is (files/reachable? (p "out" "deep" "a.txt")))
+    (is (not (files/reachable? (p ".git" "COMMIT_EDITMSG"))))
+    (is (not (files/reachable? (path/join dir "elsewhere.txt"))))
+    (is (empty? (files/lineage (path/join dir "elsewhere.txt"))))
+    (rm dir)))
+
+(deftest who-reports-a-file-can-change
+  (let [dir (tmp) root (with-store dir) p #(apply path/join root %&)
+        id  files/file-id source #(:source (store/resource (id %)))
+        out (p "out") file (p "out" "a.txt")
+        folder #(store/snapshot (id %) :directory (path/basename %) {:file/path %} [["in" (id (path/dirname %))]])]
+    (fs/mkdirSync out)
+    (fs/writeFileSync file "x")
+    (store/reconcile! :files [(store/snapshot (id root) :directory "work" {:file/path root} [])])
+    (store/reconcile! :emacs (files/lineage file))
+    (testing "the watcher only removes what is its own"
+      (store/update! :files [] [(id file)])
+      (is (= :emacs (source file))))
+    (testing "a folder looks the same to both, and is the watcher's once that sees it"
+      (store/update! :files [(folder out)] [])
+      (is (= :files (source out)))
+      (is (nil? (store/update! :files [(folder out)] [])) "which is said once")
+      (store/reconcile! :emacs [])
+      (is (= :files (source out))))
+    (rm dir)))
+
+(deftest what-is-open-stays-within-what-you-added
+  (let [dir (tmp) root (with-store dir) p #(apply path/join root %&)
+        path-id @#'emacs/path-id]
+    (fs/mkdirSync (path/join dir "elsewhere"))
+    (fs/symlinkSync (path/join dir "elsewhere") (p "link"))
+    (fs/mkdirSync (p "real"))
+    (fs/symlinkSync (p "real") (p "alias"))
+    (fs/mkdirSync (p "private"))
+    (fs/writeFileSync (p "private" "keys.jsonl") "")
+    (files/sync-roots! (p "private") (fn [_ _]))
+    (files/stop!)
+    (is (nil? (path-id (p "link"))) "a link that leads out")
+    (is (= (files/file-id (p "real")) (path-id (p "alias"))))
+    (is (nil? (path-id (p "private" "keys.jsonl"))) "nor what Akashi keeps itself")
+    (testing "in a folder in another one that you added too, the inner one counts"
+      (store/emit! :user [[:workspace/root-added {:path (p "node_modules" "lib")}]])
+      (is (files/reachable? (p "node_modules" "lib" "x.js")))
+      (is (not (files/reachable? (p "node_modules" "other" "x.js")))))
+    (testing "the top of the file system ends it"
+      (store/emit! :user [[:workspace/root-added {:path "/"}]])
+      (is (> 9 (count (take 100 (files/lineage "/etc/hostname"))))))
+    (rm dir)))
+
+(deftest what-you-agreed-to-is-what-is-done
+  (async done
+    (let [dir (tmp) _ (with-store dir) state @#'emacs/state before @state
+          show! (fn [folder]
+                  (fs/mkdirSync (path/join dir folder) #js {:recursive true})
+                  (swap! state assoc :live {:buffers [{:id "buffer:1" :name folder :file (path/join dir folder "a.txt")}]}))
+          asked (atom nil)]
+      (show! "one")
+      (-> (commands/execute! {:confirm (fn [q] (reset! asked q) (show! "two") (js/Promise.resolve true))}
+                             {:command/type :workspace/add-folder-of :resource/id "buffer:1"})
+          (.then (fn [r]
+                   (is (= {:ok true} r))
+                   (is (str/includes? @asked (path/join dir "one")))
+                   (is (contains? (store/roots) (path/join dir "one")))
+                   (is (not (contains? (store/roots) (path/join dir "two"))))))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (reset! state before) (rm dir) (done)))))))
 
 (deftest namespaces-are-read-for-both-platforms
   (is (= {:name "a.b" :needs #{[:cljs 'x.y] [:clj 'x.y] [:cljs 'z.core] [:clj 'z.core]
