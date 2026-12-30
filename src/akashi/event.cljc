@@ -15,6 +15,7 @@
    :person ; who wrote something on GitHub, bots included
    :workflow :run :runner
    :alert ; a security alert or advisory
+   :window :desktop ; on screen, and the i3 workspace they are on
    :note])
 
 (def Snapshot
@@ -66,7 +67,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :github :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :i3 :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

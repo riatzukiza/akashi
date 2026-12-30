@@ -26,6 +26,14 @@
    :runner       "M2 2.5h12v4.5H2zM2 9h12v4.5H2zM4.5 4.75h1M4.5 11.25h1"
    :alert        "M8 1.5l5.5 2v4c0 3.5-2.5 6-5.5 7-3-1-5.5-3.5-5.5-7v-4zM8 5v3.5M8 10.5v.5"
    :note         "M2.5 2.5h11v7l-4 4h-7zM13.5 9.5h-4v4"
+   :window       "M1.5 2.5h13v11h-13zM1.5 5.5h13"
+   :desktop      "M1.5 2.5h13v9h-13zM5.5 14.5h5M8 11.5v3M8 2.5v9"
+   ;; how windows share a container
+   :splith       "M1.5 2.5h13v11h-13zM8 2.5v11"
+   :splitv       "M1.5 2.5h13v11h-13zM1.5 8h13"
+   :tabbed       "M1.5 5.5h13v8h-13zM1.5 5.5v-3h13v3M6 2.5v3M10.5 2.5v3"
+   :stacked      "M1.5 8.5h13v5h-13zM1.5 8.5v-6h13v6M1.5 5.5h13"
+   :float        "M1.5 2.5h9v7h-9zM5.5 9.5v4h9v-7h-4"
    ;; facts
    :clock        "M8 14.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM8 4.5V8l2.5 1.5"
    :size         "M2 13.5h12M3.5 11V8M8 11V5M12.5 11V2.5"
@@ -45,6 +53,8 @@
    :restart      "M13.5 8A5.5 5.5 0 1 1 11.5 3.7M12 1v3.2H8.8"
    :stage        "M2 2h12v12H2zM8 5v6M5 8h6"
    :fetch        "M8 1.5V10M4.5 6.5L8 10l3.5-3.5M2 13.5h12"
+   :save         "M2 2h9l3 3v9H2zM5 2v4h5V2M4.5 14V9.5h7V14"
+   :dock         "M2 2h12v12H2zM10 5L6 9M6 5.5V9h3.5"
    :check        "M2.5 8.5l3.5 4 7.5-9"
    :switch       "M2 5h11M10 2l3 3-3 3M14 11H3M6 8l-3 3 3 3"
    :tag          "M1.5 1.5H8l6.5 6.5L8 14.5 1.5 8zM5 5v.1"

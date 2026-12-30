@@ -1,21 +1,26 @@
 (ns akashi.main.views
   "Everything a window can show, worked out here from the one graph and session.
   Only what someone is watching is kept up to date."
-  (:require [akashi.health :as health]
+  (:require ["vm" :as vm]
+            [akashi.desktop :as desktop]
+            [akashi.graphs :as graphs]
+            [akashi.health :as health]
             [akashi.main.session :as session]
             [akashi.projection :as projection]
             [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
             [re-posh.core :as rp]
-            [reagent.ratom :refer-macros [reaction]]))
+            [reagent.ratom :as ratom :refer-macros [reaction]]))
 
 (def for-windows
   "The views a window may watch. The others only feed these."
-  #{:scene :selected :lit :problems/shown
+  #{:scene :marks :selected :lit :problems/shown
+    :graphs :graph/controls :graph/found :graph/vocabulary
     :search :search/results :problems/groups :focus
-    :roots :status :live? :kind-counts :hidden-kinds
-    :inspector :inspection :timeline :linking :toast :detached})
+    :roots :status :live? :kind-counts
+    :inspector :inspection :timeline :linking :toast :detached
+    :workspaces/list :workspaces/windows})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
@@ -110,7 +115,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :hidden-kinds :search :focus :toast :detached]]
+           :search :focus :toast :detached :workspaces :desktop]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -129,6 +134,31 @@
                  roots))
              (sorted-set)
              (if cursor (subvec events 0 cursor) events)))))
+
+;; --- workspaces --------------------------------------------------------------
+
+(rf/reg-sub
+ :workspaces/list ; those on screen and those only remembered, without what is in them
+ :<- [:workspaces] :<- [:desktop] :<- [:detached]
+ (fn [[saved live detached] _]
+   (let [summary (fn [name]
+                   (let [l (desktop/by-name live name) s (desktop/by-name saved name)]
+                     {:name     name
+                      :output   (:output l)
+                      :visible? (boolean (:visible? l))
+                      :focused? (boolean (:focused? l))
+                      :live?    (some? l)
+                      :saved?   (some? s)
+                      :changed? (boolean (and l s (not (desktop/same? l s))))
+                      :count    (count (desktop/windows (or l s)))
+                      :panels?  (boolean (some detached (desktop/panels (or l s))))}))]
+     {:i3? (some? live)
+      :all (mapv summary (distinct (map :name (concat live saved))))})))
+
+(rf/reg-sub
+ :workspaces/windows ; {name {:tiled :floating}} of those on screen
+ :<- [:desktop]
+ (fn [live _] (into {} (map (juxt :name #(select-keys % [:tiled :floating]))) live)))
 
 ;; --- derived -----------------------------------------------------------------
 
@@ -157,6 +187,102 @@
          (into {} (filter (fn [[id {:keys [label]}]]
                             (or (tagged id) (str/includes? (str/lower-case label) q))))
                nodes))))))
+
+;; --- graph views -------------------------------------------------------------
+
+(rf/reg-sub :graphs/all (fn [db _] (:graphs db)))
+(rf/reg-sub :graphs :<- [:graphs/all] (fn [graphs _] (mapv #(select-keys % [:id :name]) graphs)))
+
+(rf/reg-sub :graph/controls :<- [:graphs/all] (fn [graphs [_ id]] (graphs/by-id graphs id)))
+
+(rf/reg-sub
+ :graph/hidden-kinds
+ (fn [[_ id]] (rf/subscribe [:graph/controls id]))
+ (fn [graph _] (:hidden-kinds graph #{})))
+
+(rf/reg-sub
+ :now ; at the moment shown, so that the past looks like it did then
+ :<- [:events] :<- [:cursor]
+ (fn [[events cursor] _]
+   (let [n (or cursor (count events))]
+     (when (pos? n) (:event/at (nth events (dec n)))))))
+
+(def ^:private patience "In ms. All windows wait while a query runs." 1000)
+
+(defonce ^:private too-slow (atom #{})) ; queries not to try again on every change
+
+(defn- in-time
+  "Calls `f`, but not for longer than `patience`: a timeout of vm interrupts anything."
+  [f]
+  (.runInNewContext vm "f()" #js {:f f} #js {:timeout patience}))
+
+(defn find-in
+  "What a rule's query finds, or {:error text}. nil when there is nothing to ask."
+  [db query about]
+  (if (@too-slow query)
+    {:error "This takes too long. Start from something known, or narrow it down first."}
+    (try
+      (in-time #(graphs/ask db query about))
+      (catch :default e
+        (if (= "ERR_SCRIPT_EXECUTION_TIMEOUT" (.-code e))
+          (do (swap! too-slow conj query) (find-in db query about))
+          {:error (or (ex-message e) (str e))})))))
+
+(rf/reg-sub-raw
+ :rule/found ; by query, so that graph views asking the same share the answer
+ (fn [_ [_ query]]
+   (doto (reaction
+          (find-in @session/graph query
+                   ;; only what the query is about, or it would be asked again on every click
+                   (cond-> {}
+                     (graphs/mentions? query '?selected) (assoc :selected @(rf/subscribe [:selected]))
+                     (graphs/mentions? query 'recent)    (assoc :now @(rf/subscribe [:now]))
+                     (graphs/mentions? query '?now)      (assoc :now @(rf/subscribe [:now])))))
+     ;; so turning a rule off and on tries it once more
+     (ratom/add-on-dispose! (fn [_] (swap! too-slow disj query))))))
+
+(rf/reg-sub-raw
+ :rules/found ; the rules of a graph view that are on and have an answer
+ (fn [_ [_ id]]
+   (reaction
+    (into []
+          (keep (fn [{:keys [query on?] :as rule}]
+                  (when on?
+                    (let [found @(rf/subscribe [:rule/found query])]
+                      (when (and found (not (:error found)))
+                        (assoc (select-keys rule [:does :color]) :found found))))))
+          (:rules @(rf/subscribe [:graph/controls id]))))))
+
+(rf/reg-sub
+ :marks
+ (fn [[_ id]] (rf/subscribe [:rules/found id]))
+ (fn [found _] (graphs/marks found)))
+
+(rf/reg-sub-raw
+ :graph/found ; for the controls: {rule-id {:nodes n :edges n} or {:error text}}
+ (fn [_ [_ id]]
+   (reaction
+    (into {}
+          (for [{:keys [id query on?]} (:rules @(rf/subscribe [:graph/controls id])) :when on?
+                :let [{:keys [error] :as found} @(rf/subscribe [:rule/found query])]]
+            [id (if error found (some-> found (update-vals #(some-> % count))))])))))
+
+(defn vocabulary
+  "What there is to ask about: attributes and relations, each with how many have it
+  and, for an attribute, one of its values."
+  [db]
+  {:attrs     (->> (d/datoms db :aevt)
+                   (partition-by :a)
+                   (keep (fn [datoms]
+                           (let [{:keys [a v]} (first datoms)]
+                             (when-not (#{"edge" "db"} (namespace a))
+                               {:attr a :count (count datoms)
+                                :example (let [s (pr-str v)] (subs s 0 (min 60 (count s))))}))))
+                   (sort-by :attr)
+                   vec)
+   :relations (->> (d/datoms db :aevt :edge/rel) (map :v) frequencies (sort-by key) vec)})
+
+(rf/reg-sub-raw :graph/vocabulary (fn [_ _] (reaction (vocabulary @session/graph))))
 
 ;; --- problems ----------------------------------------------------------------
 
@@ -217,15 +343,19 @@
    (if matches (set (keys matches)) focused)))
 
 (rf/reg-sub
- :scene
- :<- [:nodes-by-id] :<- [:graph/edges] :<- [:hidden-kinds] :<- [:graph/settled]
- (fn [[nodes edges hidden settled] _]
-   (let [shown (into {} (comp (remove (comp hidden :kind val))
+ :scene ; what one graph view draws
+ (fn [[_ id]] [(rf/subscribe [:nodes-by-id]) (rf/subscribe [:graph/edges]) (rf/subscribe [:graph/settled])
+               (rf/subscribe [:graph/hidden-kinds id]) (rf/subscribe [:rules/found id])])
+ (fn [[nodes edges settled hidden found] _]
+   (let [node? (graphs/shown? found :nodes)
+         edge? (graphs/shown? found :edges)
+         shown (into {} (comp (remove (comp hidden :kind val))
+                              (filter (comp node? key))
                               (map (fn [[id n]] [id (cond-> n (settled id) (assoc :settled? true))])))
                      nodes)]
      {:nodes shown
       :edges (into {} (keep (fn [[key from to rel origin]]
-                              (when (and (shown from) (shown to))
+                              (when (and (shown from) (shown to) (edge? key))
                                 [key {:from from :to to :rel rel :origin origin}])))
                    edges)})))
 

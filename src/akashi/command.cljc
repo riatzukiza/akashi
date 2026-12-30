@@ -26,6 +26,7 @@
    :file/write            (conj on-resource [:version :string] [:text [:string {:max 2000000}]])
    :process/signal        (conj on-resource
                                 [:signal [:enum "SIGINT" "SIGTERM" "SIGKILL" "SIGSTOP" "SIGCONT"]])
+   :window/close          on-resource
    :git/stage-all         on-resource
    :git/commit            (conj on-resource [:message Text])
    :git/fetch             on-resource

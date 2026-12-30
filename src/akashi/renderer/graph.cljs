@@ -1,9 +1,10 @@
 (ns akashi.renderer.graph
-  "Keeps a graphology graph in step with the :scene view and lets sigma
+  "Keeps a graphology graph for each graph view in step with its :scene and lets sigma
   draw it. Positions live only here: they are presentation, not knowledge."
   (:require ["graphology" :refer [MultiDirectedGraph]]
             ["sigma" :default Sigma]
             ["sigma/rendering" :refer [extremityArrow]]
+            [akashi.renderer.controls :as controls]
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.layout :as layout]
             [akashi.renderer.remote :refer [<sub dispatch!]]
@@ -54,14 +55,18 @@
   #{"depends on" "develops with" "requires" "uses macros from" "follows"})
 
 (defn- emphasis
-  "Which nodes stay lit: `matches` (a set of ids), else the selection and its neighbours."
-  [{:keys [edges]} selected matches]
-  (cond
-    matches  matches
-    selected (into #{selected}
-                   (mapcat (fn [{:keys [from to]}]
-                             (when (or (= from selected) (= to selected)) [from to])))
-                   (vals edges))))
+  "Which nodes stay lit: `matches` (a set of ids), else what the rules spotlight and
+  the selection with its neighbours. nil when nothing is to stand out."
+  [{:keys [edges]} selected matches light]
+  (if matches
+    matches
+    (when (or selected light)
+      (into (if selected (conj (:nodes light #{}) selected) (:nodes light))
+            (mapcat (fn [[k {:keys [from to]}]]
+                      (when (or (contains? (:edges light) k)
+                                (and selected (or (= from selected) (= to selected))))
+                        [from to])))
+            edges))))
 
 (defn- short-label
   "Both ends, because generated names tend to differ only at the end."
@@ -87,35 +92,46 @@
     (str "rgb(" (str/join "," (map #(js/Math.round (+ (* 0.35 %1) (* 0.65 %2)))
                                    (parts color) (parts "#12161d"))) ")")))
 
-(defn- node-attrs [{:keys [id kind label state settled?]} size span selected lit severity]
+(def ^:private few "Up to this many colored nodes are enlarged to be seen from afar." 200)
+
+(defn- node-attrs [{:keys [id kind label state settled?]} size span selected lit severity colors]
   (let [{:keys [color]} (kinds/style kind)
+        painted  (get colors id)
         failing? (= :failing severity)
         on? (or (nil? lit) (contains? lit id))]
     #js {:label  (if (= id selected) label (short-label label))
-         :size   (node-size size span (= id selected) (and lit (contains? lit id)) failing?)
+         :size   (node-size size span (= id selected)
+                             (or (and lit (contains? lit id)) (and painted (< (count colors) few)))
+                             failing?)
          :ring      (if (and on? severity) "visible" "hidden")
          :ringColor (kinds/problem-color severity "#000")
-         :color  (cond (not on?) faded (= :gone state) "#6b7280"
+         :color  (cond (not on?) faded painted painted (= :gone state) "#6b7280"
                        ;; full color again once you ask for it
                        (and settled? (nil? lit)) (muted color) :else color)
-         :z      (if on? 1 0)
+         :z      (cond (and on? painted) 2 on? 1 :else 0)
          :labels (cond (or (= id selected)
                              (and on? (or failing? (= :missing kind)))) "visible" on? "auto" :else "hidden")}))
 
-(defn- edge-attrs [{:keys [from to rel origin]} parents selected lit]
+(defn- edge-attrs
+  "`light` is what the rules spotlight, unless a search is on."
+  [k {:keys [from to rel origin]} parents selected lit light colors]
   (let [user? (= :user origin)
+        painted (get colors k)
+        ends  (if light (:nodes light) lit)
         home? (or (= to (parents from)) (= from (parents to))
                   ;; the course of a conversation, which stays within one area
                   (= "follows" rel))
         on?   (or (nil? lit)
-                  (cond
-                    selected        (or (= from selected) (= to selected))
-                    (on-demand rel) (or (lit from) (lit to))
-                    :else           (and (lit from) (lit to))))]
-    #js {:size  (if user? 0.5 0.15)
-         :visibility (if (and (on-demand rel) (not (and lit on?))) "hidden" "visible")
+                  (contains? (:edges light) k)
+                  (and selected (or (= from selected) (= to selected)))
+                  (when (or light (nil? selected))
+                    (if (on-demand rel)
+                      (or (contains? ends from) (contains? ends to))
+                      (and (contains? ends from) (contains? ends to)))))]
+    #js {:size  (if (or user? painted) 0.5 0.15)
+         :visibility (if (and (on-demand rel) (not (and on? (or lit painted)))) "hidden" "visible")
          :head  (if (directed rel) "arrow" "none")
-         :color (cond (not on?) "#1d232b" user? user-edge-color
+         :color (cond (not on?) "#1d232b" painted painted user? user-edge-color
                       (and lit on?) "#7b8796"
                       home? edge-color :else crossing-color)}))
 
@@ -123,22 +139,23 @@
   "Applies the difference, except for moves: returns [id x y] for each node that
   should now be elsewhere. One you dragged stays until its place changes."
   [^js graph {:keys [nodes edges] :as scene} {:keys [places parents span]} old-places
-   selected matches problems]
-  (let [lit   (emphasis scene selected matches)
+   {:keys [selected matches problems] {:keys [light colors]} :marks}]
+  (let [lit   (emphasis scene selected matches light)
+        light (when-not matches light)
         moves (volatile! [])]
     (doseq [k (.edges graph) :when (not (contains? edges k))] (.dropEdge graph k))
     (doseq [k (.nodes graph) :when (not (contains? nodes k))] (.dropNode graph k))
     (doseq [[id node] nodes]
       (let [{:keys [x y size]} (places id)
             old   (old-places id)
-            attrs (node-attrs node size span selected lit (:severity (get problems id)))]
+            attrs (node-attrs node size span selected lit (:severity (get problems id)) colors)]
         (if (.hasNode graph id)
           (do (.mergeNodeAttributes graph id attrs)
               (when-not (and (= x (:x old)) (= y (:y old)))
                 (vswap! moves conj [id x y])))
           (.addNode graph id (js/Object.assign attrs #js {:x x :y y})))))
     (doseq [[k {:keys [from to] :as edge}] edges]
-      (let [attrs (edge-attrs edge parents (when-not matches selected) lit)]
+      (let [attrs (edge-attrs k edge parents (when-not matches selected) lit light colors)]
         (if (.hasEdge graph k)
           (.mergeEdgeAttributes graph k attrs)
           (.addDirectedEdgeWithKey graph k from to attrs))))
@@ -194,19 +211,31 @@
         (swap! state assoc :arranged scene :layout new)
         new))))
 
-(defn- show! [state scene selected matches problems]
+(defn- show! [state scene looks]
   (let [old (:places (:layout @state) {})
         new (arrange! state scene)]
-    (move! state (sync! (:graph @state) scene new old selected matches problems))))
+    (move! state (sync! (:graph @state) scene new old looks))))
 
-;; Outlives the component, so a hot reload keeps the layout and the camera.
-(defonce ^:private state
-  (atom {:graph (MultiDirectedGraph.) :layout nil :moving {} :frame nil :sigma nil :camera nil}))
+;; By graph view. Outlives the component, so a hot reload keeps the layout and the camera.
+(defonce ^:private states (atom {}))
 
-(defn- canvas [_scene _selected _matches _problems]
+(defn- state-of [id]
+  (or (@states id)
+      (let [state (atom {:graph (MultiDirectedGraph.) :layout nil :moving {} :frame nil
+                         :sigma nil :camera nil})]
+        (swap! states assoc id state)
+        state)))
+
+(defn- canvas [state _scene _looks]
   (let [el     (atom nil)
-        apply! (fn [[_ scene selected matches problems]]
-                 (show! state scene selected matches problems))]
+        ;; sigma itself only notices when the window changes size, not one graph in it
+        sizes  (js/ResizeObserver.
+                (fn []
+                  (when-let [^js sigma (:sigma @state)]
+                    (when (and @el (pos? (.-offsetWidth @el)) (pos? (.-offsetHeight @el)))
+                      (.resize sigma)
+                      (.scheduleRefresh sigma)))))
+        apply! (fn [[_ _ scene looks]] (show! state scene looks))]
     (r/create-class
      {:display-name "graph-canvas"
       :component-did-mount
@@ -229,6 +258,7 @@
                                                                           #js {:lengthRatio 9 :widthRatio 7})]}}
                                    :styles   styles})]
             (swap! state assoc :sigma sigma)
+            (.observe sizes @el)
             (some->> (:camera @state) (.setState (.getCamera sigma)))
             (.on sigma "clickNode" (fn [^js e] (dispatch! [:resource/select (.-node e)])))
             (.on sigma "clickStage" (fn [] (dispatch! [:resource/select nil])))
@@ -239,20 +269,32 @@
       :component-did-update (fn [this _] (apply! (r/argv this)))
       :component-will-unmount
       (fn [_]
+        (.disconnect sizes)
         (some-> (:frame @state) js/cancelAnimationFrame)
         (when-let [^js sigma (:sigma @state)]
           (swap! state assoc :camera (.getState (.getCamera sigma)))
           (.kill sigma))
         (swap! state assoc :sigma nil :frame nil))
       :reagent-render
-      (fn [_ _ _ _] [:div.canvas {:ref #(reset! el %)}])})))
+      (fn [_ _ _] [:div.canvas {:ref #(reset! el %)}])})))
 
-(defn- fit! []
+(defn- fit! [state]
   (some-> ^js (:sigma @state) .getCamera (.reset #js {:duration (if reduced-motion? 0 300)})))
 
-(defn view []
-  [:div.graph
-   ;; an empty scene would throw away the layout, so wait for the real one
-   (when-let [scene (<sub [:scene])]
-     [canvas scene (<sub [:selected]) (<sub [:lit]) (<sub [:problems/shown])])
-   [:button.fit {:on-click fit!} "Fit to window"]])
+(defn view
+  "One graph view with its controls. `docked?` when it is in the main window, `only?`
+  when no other is."
+  [id place]
+  (let [state (state-of id)]
+    [:section.graph {:aria-label (str "Graph " id)}
+     [controls/bar id (assoc place :on-close #(swap! states dissoc id))]
+     [:div.stage
+      [controls/drawer id]
+      [:div.view
+       ;; an empty scene would throw away the layout, so wait for the real one
+       (when-let [scene (<sub [:scene id])]
+         [canvas state scene {:selected (<sub [:selected])
+                              :matches  (<sub [:lit])
+                              :problems (<sub [:problems/shown])
+                              :marks    (<sub [:marks id])}])
+       [:button.fit {:on-click #(fit! state)} "Fit to window"]]]]))

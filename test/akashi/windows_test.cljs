@@ -104,7 +104,7 @@
   (async done
     (steps done
       [#(do (start! [(note 1 "a") (note 2 "b")])
-            (feeds/watch! 1 1 [:scene])
+            (feeds/watch! 1 1 [:scene 1])
             (feeds/watch! 1 2 [:selected])
             (feeds/watch! 2 1 [:inspector])
             (feeds/watch! 2 2 [:timeline])
@@ -157,7 +157,7 @@
   (async done
     (steps done
       [#(do (start! [(note 1 "a")])
-            (feeds/watch! 1 1 [:scene]))
+            (feeds/watch! 1 1 [:scene 1]))
        #(do (reset! messages [])
             (feeds/restart! (fn [] (rf/dispatch-sync [:graph/replay]))))
        #(do (is (= [] @messages))
@@ -175,7 +175,107 @@
             (rf/dispatch [:panel/attach :inspector]))
        #(is (= #{} (get-in @shown [1 1])))])))
 
+(deftest graph-views-have-controls-of-their-own
+  (async done
+    (steps done
+      [#(do (start! [(note 1 "apple") (assoc-in (note 2 "pear") [:event/data :about] "note:1")])
+            (feeds/watch! 1 1 [:graphs])
+            (feeds/watch! 1 2 [:scene 1])
+            (feeds/watch! 1 3 [:marks 1])
+            (feeds/watch! 1 4 [:graph/found 1])
+            (feeds/watch! 1 5 [:scene 2])
+            (feeds/watch! 1 6 [:detached])
+            (rf/dispatch [:rule/add 1 {:does :only :query "pea"}]))
+       #(do (is (= ["note:2"] (keys (get-in @shown [1 2 :nodes]))))
+            (is (= {} (get-in @shown [1 2 :edges])) "a link needs both ends")
+            (is (= {1 {:nodes 1 :edges nil}} (get-in @shown [1 4])))
+            (rf/dispatch [:graph/add 1])
+            (rf/dispatch [:rule/change 1 1 {:does :color :query "(near ?selected ?node)" :id 9}]))
+       #(testing "a copy goes its own way"
+          (is (= [1 2] (map :id (get-in @shown [1 1]))))
+          (is (= 2 (count (get-in @shown [1 2 :nodes]))))
+          (is (= ["note:2"] (keys (get-in @shown [1 5 :nodes]))))
+          (is (= {1 nil} (get-in @shown [1 4])) "nothing is selected")
+          (rf/dispatch [:resource/select "note:1"]))
+       #(do (is (= ["note:2"] (keys (get-in @shown [1 3 :colors]))))
+            (rf/dispatch [:graph/toggle-kind 2 :note])
+            (rf/dispatch [:rule/change 1 1 {:query "(near ?selected"}]))
+       #(testing "a mistake is reported and changes nothing"
+          (is (string? (get-in @shown [1 4 1 :error])))
+          (is (= 2 (count (get-in @shown [1 2 :nodes]))))
+          (is (= {} (get-in @shown [1 5 :nodes])))
+          (rf/dispatch [:panel/detach :graph-1])
+          (rf/dispatch [:panel/detach :graph-2])
+          (rf/dispatch [:graph/close 2]))
+       #(testing "the main window keeps one"
+          (is (= #{:graph-1} (get-in @shown [1 6])))
+          (is (= [1 2] (map :id (get-in @shown [1 1])))))])))
+
+(deftest a-query-cannot-hang-the-app
+  (let [db    (projection/replay projection/empty-db (map #(note % "x") (range 1 3000)))
+        query "[?node :resource/id ?a] [?b :resource/id ?c] [?d :resource/id ?e] [(not= ?a ?c ?e)]"
+        start (js/Date.now)]
+    (is (re-find #"too long" (:error (views/find-in db query {}))))
+    (is (re-find #"too long" (:error (views/find-in db query {}))) "and is not tried again")
+    (is (< (- (js/Date.now) start) 3000))
+    (is (= 2999 (count (:nodes (views/find-in db "x" {})))) "others still work")))
+
 (deftest windows-only-reach-what-is-meant-for-them
   (is (thrown-with-msg? js/Error #"No such view" (feeds/watch! 1 1 [:events])))
   (is (not (session/from-windows :command/done)))
   (is (not (session/from-windows :session/start))))
+
+(def ^:private effects (atom []))
+
+(deftest workspaces-come-and-go
+  (rf/reg-fx :desktop/send (fn [commands] (swap! effects conj commands)))
+  (rf/reg-fx :desktop/gather (fn [wanted] (swap! effects conj wanted)))
+  (rf/reg-fx :window/close (fn [panels] (swap! effects conj panels)))
+  (async done
+    (let [term {:con 7 :id "window:7@1" :xid 7 :class "term" :title "secret"}
+          read {:con 8 :id "window:8@1" :xid 8 :class "akashi" :title "Akashi" :panel :reader}
+          live [{:name "1" :output "eDP-1" :visible? true :focused? true :floating []
+                 :tiled {:layout "splith" :parts [(assoc term :share 50) (assoc read :share 50)]}}]
+          of   (fn [name] (some #(when (= name (:name %)) %) (get-in @shown [1 1 :all])))]
+      (steps done
+        [#(do (start! [])
+              (reset! effects [])
+              (feeds/watch! 1 1 [:workspaces/list])
+              (feeds/watch! 1 2 [:toast])
+              (feeds/watch! 1 3 [:detached])
+              (rf/dispatch [:workspaces/add "alone"])
+              (rf/dispatch [:panel/detach :reader])
+              (rf/dispatch [:desktop/seen live])
+              (rf/dispatch [:workspaces/save "1"]))
+         #(testing "remembered from what i3 shows"
+            (is (= ["1" "alone"] (map :name (get-in @shown [1 1 :all]))))
+            (is (= [true true false true] ((juxt :live? :saved? :changed? :panels?) (of "1"))))
+            (is (= [false true] ((juxt :live? :saved?) (of "alone"))))
+            (rf/dispatch [:workspaces/rename "1" "alone"])
+            (rf/dispatch [:panel/attach :reader])
+            (rf/dispatch [:desktop/seen (assoc-in live [0 :tiled] term)]))
+         #(do (is (re-find #"already" (get-in @shown [1 2 :text])))
+              (is (true? (:changed? (of "1"))))
+              (is (= [] @effects))
+              (rf/dispatch [:workspaces/open "1"]))
+         #(testing "brings its panels along"
+            (is (= #{:reader} (get-in @shown [1 3])))
+            (is (= [["1" [:reader] ["alone"]]]
+                   (map (juxt (comp :name :workspace) :panels (comp (partial map :name) :others)) @effects)))
+            (reset! effects [])
+            (rf/dispatch [:window/move "window:7@1" "a \"b\""])
+            (rf/dispatch [:window/layout "window:7@1" "tabbed; exec sh"])
+            (rf/dispatch [:window/focus "window:9@1"])
+            (rf/dispatch [:workspaces/rename "1" "one"])
+            (rf/dispatch [:workspaces/close "one"]))
+         #(testing "only known windows, and only what is meant for them"
+            (is (= [["[con_id=7] move --no-auto-back-and-forth container to workspace \"a \\\"b\\\"\""]
+                    ["rename workspace \"1\" to \"one\""]
+                    [:reader]]
+                   @effects))
+            (is (re-find #"no longer open" (get-in @shown [1 2 :text])))
+            (rf/dispatch [:desktop/seen nil])
+            (rf/dispatch [:workspaces/save "panels"]))
+         #(testing "without i3 the open panels are all there is"
+            (is (false? (get-in @shown [1 1 :i3?])))
+            (is (= 1 (:count (of "panels")))))]))))

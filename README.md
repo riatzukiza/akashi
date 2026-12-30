@@ -1,7 +1,7 @@
 # Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
-Docker containers and images), what your projects depend on, what happens to them on
+Docker containers and images, and with i3 your windows), what your projects depend on, what happens to them on
 GitHub, and what you know about it (notes, tags and your own
 connections). Everything is stored as events, so you can scrub back to any earlier
 state.
@@ -60,8 +60,8 @@ user data directory, for example to try things out without touching your real lo
   looking at (`session.cljs`), and works out every view (`views.cljs`). A window names
   the views it shows, gets what changes in them (`feeds.cljs`, `patch.cljc`), and sends
   back events. So all windows agree, and a click in one shows in the others.
-- **Panels don't know about the graph view.** ↗ moves the overview, the inspector or the
-  timeline to a window of its own; closing that window puts it back.
+- **Panels don't know about the graph views.** ↗ moves the overview, the inspector, the
+  timeline or one of several graphs to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
 - **The graph is a fold** (`projection.cljc`). Time travel replays a prefix of the
@@ -77,7 +77,58 @@ user data directory, for example to try things out without touching your real lo
 | an action          | `fields` in `command.cljc`, `run!*` in `main/commands.cljs`, a button in `panels.cljs` |
 | a kind of problem  | a rule in `health.cljc`, and a query feeding `:problems` in `main/views.cljs` if it reads new attributes |
 | a panel            | a component in `panels.cljs` and a place in `renderer/core.cljs`, its window in `windows.cljs`, its name in `:panel/detach`, a view in `main/views.cljs` listed in `for-windows` |
+| a query rule, or an example query | `vocabulary` or `examples` in `graphs.cljc` |
+| something a rule can do | `Graph` and `shown?` or `marks` in `graphs.cljc`, `does` in `renderer/controls.cljs` |
+| something to do with a window | an event with `reg-window!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/desktop.cljs` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
+
+## Several graphs
+
+"+" above a graph adds another that starts out the same. Each has its own name, filters,
+layout and camera; the selection, the search and the moment on the timeline are shared.
+They are kept in `graphs.edn` beside the log.
+
+"Filters" chooses the kinds a graph shows, and takes rules. A rule finds something and
+then shows only that, hides it, puts it in the spotlight, or colors it. Several "Show
+only" rules each narrow down what is left; a later color paints over an earlier one.
+
+A rule is either plain words, which match names and tags, or a DataScript query: the
+clauses of a `:where`, with `?node` for the nodes to find and `?edge` for the links.
+
+```clojure
+[?node :file/size ?size] [(> ?size 100000)]            ; big files
+(link ?edge ?from "requires" ?to)                      ; links of one relation
+(or [(ground ?selected) ?node] (near ?selected ?node)) ; follows what you select
+(needs ?selected ?node)                                ; its dependencies, all the way down
+```
+
+- "Add a rule…" has examples, and "What you can ask" lists the built-in rules and every
+  attribute and relation in your graph.
+- `?selected` is the selected resource and `?now` the moment shown. A rule about the
+  selection does nothing while there is none.
+- Rules are asked again whenever the graph changes. One that takes over a second is
+  stopped, because all windows wait for it; turn it off and on to try again.
+
+## Workspaces
+
+A workspace is a group of windows: Akashi's own panels and graphs, and any other program.
+With the [i3](https://i3wm.org) window manager it is an i3 workspace, and Akashi can
+remember it. ↗ beside "Workspaces" in the overview opens a map of them all.
+
+- The disk icon remembers what is on a workspace and how it is split. "Put it back as
+  remembered" undoes what changed; clicking one that is not open brings it back.
+- Click a window on the map to go to it, move it, let it float, close it, or change how it
+  shares its container. Or drag it to another workspace.
+- Akashi's panels are opened when needed. Other programs are not started: a window that was
+  closed is replaced by another one of the same program, if there is one that no other
+  workspace remembers.
+- i3's keys for numbered workspaces go by the number in front: `$mod+3` finds "3: Review".
+- Windows and workspaces are on the graph too, linked to their processes, once they have
+  been there for 10 seconds.
+- Without i3, a workspace only remembers which panels are open.
+
+Akashi talks to i3 through `i3-msg`, and asks `xprop` which process a window belongs to.
+What you remember is kept in `workspaces.edn` beside the log.
 
 ## Problems
 
@@ -107,7 +158,7 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 
 ## Dependencies
 
-"Only dependencies" above the list of kinds hides everything else. Arrows point at what
+"Only dependencies" in a graph's filters hides everything else. Arrows point at what
 is needed.
 
 - **Projects** are folders with a `package.json`, `shadow-cljs.edn` or `deps.edn`.
@@ -156,9 +207,9 @@ their commit.
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
-text and readable only by your user. Command lines, environments, other file contents
-and container logs are shown in the inspector but never written.
+names, the programs that windows belong to, workspace names, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
+text and readable only by your user. Command lines, environments, window titles,
+other file contents and container logs are shown in the inspector but never written.
 
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.

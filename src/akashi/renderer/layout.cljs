@@ -28,6 +28,7 @@
    :run          [[:out "run of"]]
    :runner       [[:out "works for"]]
    :alert        [[:out "in"]]
+   :window       [[:out "in"]]
    :note         [[:out "about"]]})
 
 (def ^:private peers
