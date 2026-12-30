@@ -4,7 +4,7 @@
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
   :window/open, :window/close, :window/look, :desktop/send, :desktop/rename, :desktop/gather and
-  :emacs/act, are registered in core, and :query/retry in views."
+  :emacs/act, :activity/record and :activity/forget, are registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
@@ -34,7 +34,8 @@
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
     :workspaces/open :workspaces/close
     :desktop/show :window/look :window/focus :window/move :window/layout :window/float
-    :emacs/go :emacs/show :emacs/split :emacs/unsplit})
+    :emacs/go :emacs/show :emacs/split :emacs/unsplit
+    :activity/record})
 
 (def ^:private stride 1000)
 
@@ -89,6 +90,9 @@
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
    :emacs        nil     ; {:all frames :buffers [...] :version}, see emacs.cljc, nil when it isn't running
+   :recording    {:on? false} ; whether what you do is recorded, kept for the next time
+   :activity     (sorted-map) ; {n entry}, the last ones, see activity.cljc
+   :usage        nil     ; what is used of Spacemacs, as activity/report has it
    :look         nil     ; {:window id :commands {process-id text}} of the window zoomed in on
    :search       ""
    :focus        nil     ; [:cause | :project title] picked in the problems list
@@ -130,7 +134,7 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :inspector :timeline :reader :desktop :emacs} panel) (spare-graph? db panel))
+   (when (or (#{:sidebar :inspector :timeline :reader :desktop :emacs :activity} panel) (spare-graph? db panel))
      {:db (update db :detached conj panel) :window/open panel
       :fx [[:dispatch [:panel/moved panel]]]})))
 
@@ -287,6 +291,33 @@
      (if (and buffer (or window (nil? pane)))
        {:emacs/act ["show" (:name buffer) (:window window)]}
        (complain db "That is no longer open in Emacs")))))
+
+;; --- activity ----------------------------------------------------------------
+
+(rf/reg-event-fx
+ :activity/record
+ (fn [{:keys [db]} [_ on?]]
+   (when (boolean? on?)
+     {:db (assoc-in db [:recording :on?] on?) :activity/record on?})))
+
+(def ^:private shown-ms "Older ones are only in the files." 330000)
+
+(rf/reg-event-db
+ :activity/seen
+ (fn [db [_ entries status]]
+   (let [now  (reduce max 0 (map :at entries))
+         ours (into (or (:activity db) (sorted-map)) (map (juxt :n identity)) entries)
+         ;; in order, so what is too old or too much is at the start
+         old  (into [] (comp (take-while (fn [[i [_ e]]] (or (< i (- (count ours) 1500)) (< (:at e) (- now shown-ms)))))
+                             (map (comp first second)))
+                    (map-indexed vector ours))]
+     (assoc db :activity (reduce dissoc ours old) :recording (merge (:recording db) status)))))
+
+(rf/reg-event-db
+ :activity/forgotten
+ (fn [db _] (update db :activity #(into (sorted-map) (remove (comp #{:keys} :source val)) %))))
+
+(rf/reg-event-db :usage/seen (fn [db [_ usage]] (if (= usage (:usage db)) db (assoc db :usage usage))))
 
 ;; --- time travel -------------------------------------------------------------
 

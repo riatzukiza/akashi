@@ -5,6 +5,7 @@
             ["fs" :as fs]
             ["path" :as path]
             [akashi.command :as command]
+            [akashi.main.activity :as activity]
             [akashi.main.docker :as docker]
             [akashi.main.emacs :as emacs]
             [akashi.main.files :as files]
@@ -60,6 +61,7 @@
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
     :window/close   (str "Close the window “" (i3/title id) "”?")
+    :activity/forget-keys "Delete every key press that was recorded? What you used in i3 and Emacs stays."
     :buffer/close   (let [{:keys [name pid]} (emacs/buffer id)]
                       (str "Close “" name "” in Emacs?" (when pid " What runs in it ends too.")))
     :process/signal (when-not (= "SIGCONT" signal)
@@ -106,6 +108,7 @@
 
     ;; by what is open now: it may be too new to be on the graph
     :window/close (i3/close! (:resource/id cmd))
+    :activity/forget-keys (do (activity/forget-keys!) nil)
     :buffer/save  (.then (emacs/act! "save" (:name (emacs/buffer (:resource/id cmd)))) (constantly nil))
     :buffer/close (.then (emacs/act! "close" (:name (emacs/buffer (:resource/id cmd)))) (constantly nil))
 

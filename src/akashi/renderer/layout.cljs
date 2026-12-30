@@ -30,6 +30,9 @@
    :alert        [[:out "in"]]
    :window       [[:out "in"]]
    :frame        [[:out "shown in"] [:out "frame of"]]
+   :elisp        [[:out "part of"]]
+   :command      [[:out "comes from"]]
+   :shortcut     [[:out "runs"] [:out "goes to"]]
    :buffer       [[:out "visits"] [:out "runs"] [:out "open in"]]
    :note         [[:out "about"]]})
 

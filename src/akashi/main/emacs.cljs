@@ -133,3 +133,30 @@
 (defn buffer [id]
   (or (emacs/find-buffer (:live @state) id)
       (throw (js/Error. "That is no longer open in Emacs"))))
+
+;; --- for activity.cljs -------------------------------------------------------
+
+(defn running? [] (some? (:live @state)))
+
+(defn id-of
+  "The id of the buffer with this name. One that wasn't seen yet gets the number it will have."
+  [text]
+  (or (some #(when (= text (:name %)) (:id %)) (:buffers (:live @state)))
+      (str "buffer:new~" (number! text))))
+
+(defn load!
+  "Has Emacs call the function in `form` with a text."
+  [form text]
+  (evaluate (str "(funcall (eval '" form " t) " (quoted text) ")") 5000))
+
+(defn ask-setup!
+  "Resolves to the layers and packages of Spacemacs, {:home :packages-in :layers
+  :packages {name {:layers :loaded}}}, or nil if this isn't one."
+  []
+  (.then (evaluate (rc/inline "akashi/main/emacs-setup.el") 5000)
+         (fn [answer]
+           (when-not (= "nil" (str/trim answer))
+             (let [{:keys [home] :as setup} (parse answer)]
+               (-> setup
+                   (update :layers (partial mapv #(assoc % :own (not (str/starts-with? (:dir %) home)))))
+                   (update :packages (partial into {} (map (juxt :name #(dissoc % :name)))))))))))

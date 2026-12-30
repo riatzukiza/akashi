@@ -17,6 +17,8 @@
    :alert ; a security alert or advisory
    :window :desktop ; on screen, and the i3 workspace they are on
    :frame :buffer ; of Emacs
+   :layer :elisp ; of Spacemacs, and the packages in them
+   :command :shortcut ; that you use
    :note])
 
 (def Snapshot
@@ -68,7 +70,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :github :i3 :emacs :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :i3 :emacs :activity :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

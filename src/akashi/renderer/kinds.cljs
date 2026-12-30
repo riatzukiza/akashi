@@ -29,6 +29,10 @@
    :window       {:color "#9aa653" :size 6  :label "Windows"}
    :frame        {:color "#b58ae8" :size 9  :label "Emacs frames"}
    :buffer       {:color "#8f79c9" :size 5  :label "Emacs buffers"}
+   :layer        {:color "#e06c9f" :size 9  :label "Spacemacs layers"}
+   :elisp        {:color "#a8557c" :size 4  :label "Emacs packages"}
+   :command      {:color "#f0a35e" :size 6  :label "Commands you use"}
+   :shortcut     {:color "#f5d76e" :size 5  :label "Shortcuts you use"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def problem-color {:failing "#ff4b4b" :stopped "#c98a2b"})
@@ -36,9 +40,10 @@
 (def order
   [:directory :file :process :repo :branch :commit :container :image :missing
    :project :package :namespace
-   :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert :desktop :window :frame :buffer :note])
+   :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert :desktop :window :frame :buffer :layer :elisp :command :shortcut :note])
 
 (def presets
   [["Only dependencies" #{:project :package :namespace}]
    ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review :thread :person
-                    :workflow :run :runner :alert}]])
+                    :workflow :run :runner :alert}]
+   ["Only what you use" #{:layer :command :shortcut :desktop}]])

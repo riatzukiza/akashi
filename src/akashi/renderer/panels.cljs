@@ -2,6 +2,7 @@
   "The panels around the graph. Each needs nothing but the main process, so it works
   the same beside the graph and in a window of its own."
   (:require [akashi.renderer.desktop :as desktop]
+            [akashi.renderer.activity :as activity]
             [akashi.renderer.emacs :as emacs]
             [akashi.renderer.editor :refer [editor]]
             [akashi.renderer.facts :as facts]
@@ -141,6 +142,7 @@
    [problems]
    [desktop/section]
    [emacs/section]
+   [activity/section]
    [roots]
    [adapter-problems]
    (when (<sub [:live?])
@@ -532,4 +534,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :emacs emacs/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :activity activity/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})

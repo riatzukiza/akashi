@@ -1,4 +1,4 @@
-# Akashi
+helloxx# Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
 Docker containers and images, and with i3 your windows), what your projects depend on, what happens to them on
@@ -81,6 +81,7 @@ user data directory, for example to try things out without touching your real lo
 | something a rule can do | `Graph` and `shown?` or `marks` in `graphs.cljc`, `does` in `renderer/controls.cljs` |
 | something to do with a window | an event with `reg-window!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/desktop.cljs` |
 | something for Emacs to do | a case in `main/emacs-act.el`, an event with `reg-pane!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/emacs.cljs` |
+| a source of activity | something that calls `take-in!` in `main/activity.cljs`, a lane in `renderer/activity.cljs`, and what can cause it in `causes-of` in `activity.cljc` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## Several graphs
@@ -181,6 +182,34 @@ Akashi asks Emacs every 3 seconds through `emacsclient`, so the server has to ru
 or `M-x server-start`. It adds nothing to Emacs and needs no package or setting. For a server
 with another name, set `EMACS_SOCKET_NAME`.
 
+## Activity
+
+"Activity" in the sidebar shows what you do as it happens, and what led to what: a key, the
+i3 shortcut or Emacs command it ran, and the window or file that changed because of it. What
+an event touches also lights up for a moment in the graphs.
+
+**Recording is off until you start it, and takes in every key you press in every program,
+passwords included.** It stays on for the next time you start Akashi, until you stop it. The
+sidebar says so while it is on.
+
+- What is seen goes to files of its own, `activity/` beside the log, readable only by your
+  user: `keys-*.jsonl`, deleted after 30 days, and `actions-*.jsonl` for i3 and Emacs,
+  deleted after 90. "Delete recorded keys…" removes the first right away.
+- Keys come from X, through `xinput` and `xmodmap`, so not from Wayland.
+- While recording, a hook in the running Emacs tells which commands run, with their keys,
+  mode and file they come from. Letters you type are only counted. It removes itself when
+  recording stops or Akashi is gone, and changes none of your files.
+- Only what each source saw is written. What caused what is worked out when it is shown
+  (`causes` in `activity.cljc`): the same keys told by two programs, what i3 was told to do,
+  the file a command saved. A dashed line or "⇢?" is a guess, by time alone.
+- What was seen three times or more goes on the graph: shortcuts, the commands they run or
+  the workspaces they go to, and the packages and layers of Spacemacs those come from.
+
+The "Spacemacs" tab says which layers you use: those of which a command ran, those that were
+only loaded, which may do their work without any command, and those that weren't even loaded.
+It also lists what could go, such as packages for versions of Emacs you no longer run. Akashi
+removes none of it. It can only tell about the time it recorded.
+
 ## Problems
 
 Resources in trouble get a ring on the graph: red for something failing now, amber for
@@ -261,6 +290,9 @@ The log contains file paths, process names, commit subjects and authors, contain
 names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
+
+Key presses are never in this log. If you record your activity, they are in files of their
+own: see [Activity](#activity).
 
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.

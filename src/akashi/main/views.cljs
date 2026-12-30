@@ -2,6 +2,7 @@
   "Everything a window can show, worked out here from the one graph and session.
   Only what someone is watching is kept up to date."
   (:require ["vm" :as vm]
+            [akashi.activity :as activity]
             [akashi.contents :as contents]
             [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
@@ -24,7 +25,8 @@
     :roots :status :live? :kind-counts
     :inspector :inspection :timeline :linking :toast :detached
     :workspaces/list :workspaces/map :workspaces/contents :look
-    :emacs/summary :emacs/map :emacs/contents})
+    :emacs/summary :emacs/map :emacs/contents
+    :recording :activity :activity/chains :activity/hot :usage})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
@@ -119,7 +121,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :look]]
+           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -220,6 +222,27 @@
      (reaction
       (let [db @session/graph]
         (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))
+
+;; --- activity ----------------------------------------------------------------
+
+(rf/reg-sub :activity/causes :<- [:activity] (fn [entries _] (activity/causes (vals entries))))
+
+(rf/reg-sub
+ :activity/chains ; what led to what, and why it is thought so
+ :<- [:activity] :<- [:activity/causes]
+ (fn [[entries causes] _]
+   {:causes causes
+    :chains (mapv (fn [chain] (update chain :steps (partial mapv (partial mapv :n))))
+                  (take 100 (activity/chains (vals entries) causes)))}))
+
+(rf/reg-sub
+ :activity/hot ; {id at} of what on the graph something just happened to
+ :<- [:activity]
+ (fn [entries _]
+   (let [newest (reverse (vals entries))
+         end    (:at (first newest))]
+     (into {} (for [e (reverse (take-while #(< (- end 3000) (:at %)) newest)), id (activity/touches e)]
+                [id (:at e)])))))
 
 ;; --- derived -----------------------------------------------------------------
 

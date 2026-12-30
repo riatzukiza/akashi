@@ -29,6 +29,7 @@
    :window/close          on-resource
    :file/edit             on-resource ; in Emacs
    :buffer/save           on-resource
+   :activity/forget-keys  []
    :buffer/close          on-resource
    :git/stage-all         on-resource
    :git/commit            (conj on-resource [:message Text])

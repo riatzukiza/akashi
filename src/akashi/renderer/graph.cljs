@@ -201,6 +201,37 @@
         (when (and (seq (:moving @state)) (not (:frame @state)))
           (swap! state assoc :frame (js/requestAnimationFrame #(step! state))))))))
 
+;; --- what just happened ------------------------------------------------------
+
+(def ^:private pulse-color "#ffffff")
+(def ^:private pulse-ms 1200)
+
+(defn- pulse!
+  "Rings a node for a moment. What it had before comes back, unless that changed meanwhile."
+  [state id]
+  (let [^js graph (:graph @state)]
+    (when (and graph (.hasNode graph id) (not= pulse-color (.getNodeAttribute graph id "ringColor")))
+      (let [now    (fn [k] (.getNodeAttribute graph id k))
+            before (into {} (map (juxt identity now)) ["ring" "ringColor" "size" "color" "z"])
+            during {"ring" "visible" "ringColor" pulse-color "size" (* 1.6 (before "size"))
+                    "color" (if (= faded (before "color")) "#c5ccd6" (before "color")) "z" 3}]
+        (.mergeNodeAttributes graph id (clj->js during))
+        (js/setTimeout (fn []
+                         (when (.hasNode graph id)
+                           (doseq [[k v] during :when (= v (now k))] (.setNodeAttribute graph id k (before k)))))
+                       pulse-ms)))))
+
+(defn- pulses
+  "Shows on the graph what is happening to things on it."
+  [state]
+  (r/with-let [seen (atom (js/Date.now))]
+    (let [hot (<sub [:activity/hot])
+          new (filter #(< @seen (val %)) hot)]
+      (when (seq new)
+        (reset! seen (reduce max (vals new)))
+        (js/setTimeout #(doseq [[id] new] (pulse! state id)) 0))
+      nil)))
+
 ;; The last one worked out: graph views about windows mostly show the very same scene.
 (defonce ^:private latest (atom nil))
 
@@ -355,6 +386,7 @@
                                 :problems (<sub [:problems/shown])
                                 :marks    (<sub [:marks id])
                                 :follow?  true}])
+         [pulses state]
          [:div.fit
           [:button {:on-click #(do (swap! state assoc :moved? false) (frame! state 300))}
            (if many? "These windows" "This window")]
@@ -378,4 +410,5 @@
                               :matches  (<sub [:lit])
                               :problems (<sub [:problems/shown])
                               :marks    (<sub [:marks id])}])
+       [pulses state]
        [:button.fit {:on-click #(fit! state)} "Fit to window"]]]]))

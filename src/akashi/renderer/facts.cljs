@@ -120,6 +120,11 @@
                                     "tabbed" "As tabs" "stacked" "As a stack"} (:layout v))))
       :window/floating? (on :off "floating")
 
+      :layer/used?      (on :ok "you use it")
+      :elisp/loaded?    (on :ok "loaded")
+      :shortcut/in      (detail :shortcut (str "in " v))
+      :shortcut/does    (detail :command v "What it does")
+
       :buffer/mode      (detail :buffer v "Mode")
       :buffer/modified? (on :warn "unsaved changes")
       :frame/terminal?  (on :off "in a terminal")
