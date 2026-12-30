@@ -104,7 +104,7 @@
   "A workspace as one tree in which everything has an :id: the workspace itself, the
   containers in it and the windows. Floating windows come after the rest, in a layout
   of their own, \"over\"."
-  [{:keys [name tiled floating]}]
+  [{:keys [id name tiled floating]}]
   (letfn [(named [path {:keys [con parts] :as node}]
             (if parts
               (assoc node
@@ -116,7 +116,7 @@
                               :parts  (into (if tiled [(named name tiled)] []) floating)}
              (:parts tiled)  (named name tiled)
              :else           {:layout "splith" :parts (if tiled [tiled] [])})
-           :id (str "workspace:" name))))
+           :id (or id (str "workspace:" name)))))
 
 (defn path
   "From `node` down to the one with this id, both included, or nil."

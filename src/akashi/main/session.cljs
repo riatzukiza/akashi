@@ -3,9 +3,10 @@
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename and :desktop/gather, are
-  registered in core, and :query/retry in views."
+  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename, :desktop/gather and
+  :emacs/act, are registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
+            [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.projection :as projection]
             [datascript.core :as d]
@@ -32,7 +33,8 @@
     :panel/detach
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
     :workspaces/open :workspaces/close
-    :desktop/show :window/look :window/focus :window/move :window/layout :window/float})
+    :desktop/show :window/look :window/focus :window/move :window/layout :window/float
+    :emacs/go :emacs/show :emacs/split :emacs/unsplit})
 
 (def ^:private stride 1000)
 
@@ -86,6 +88,7 @@
    :subviews     {}      ; {id graph view}, those on the map of workspaces that were changed
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
+   :emacs        nil     ; {:all frames :buffers [...] :version}, see emacs.cljc, nil when it isn't running
    :look         nil     ; {:window id :commands {process-id text}} of the window zoomed in on
    :search       ""
    :focus        nil     ; [:cause | :project title] picked in the problems list
@@ -127,7 +130,7 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :inspector :timeline :reader :desktop} panel) (spare-graph? db panel))
+   (when (or (#{:sidebar :inspector :timeline :reader :desktop :emacs} panel) (spare-graph? db panel))
      {:db (update db :detached conj panel) :window/open panel
       :fx [[:dispatch [:panel/moved panel]]]})))
 
@@ -145,6 +148,10 @@
 (rf/reg-event-db ; the same answer again must not wake every view
  :desktop/seen
  (fn [db [_ live]] (if (= live (:desktop db)) db (assoc db :desktop live))))
+
+(rf/reg-event-db
+ :emacs/seen
+ (fn [db [_ live]] (if (= live (:emacs db)) db (assoc db :emacs live))))
 
 ;; --- workspaces --------------------------------------------------------------
 
@@ -254,6 +261,32 @@
              (fn [{:keys [con]} layout]
                (when-let [word ({"splith" "splith" "splitv" "splitv" "tabbed" "tabbed" "stacked" "stacking"} layout)]
                  [(desktop/on con "layout" word)])))
+
+;; --- Emacs -------------------------------------------------------------------
+
+(defn- reg-pane!
+  "An event about a window in Emacs: [event pane-id & args]. `f` gives what to have Emacs do."
+  [event f]
+  (rf/reg-event-fx
+   event
+   (fn [{:keys [db]} [_ id & args]]
+     (if-let [pane (emacs/find-pane (:emacs db) id)]
+       (when-let [act (apply f pane args)] {:emacs/act act})
+       (complain db "That is no longer open in Emacs")))))
+
+(reg-pane! :emacs/go (fn [{:keys [window]}] ["go" nil window]))
+(reg-pane! :emacs/unsplit (fn [{:keys [window]}] ["unsplit" nil window]))
+(reg-pane! :emacs/split (fn [{:keys [window]} side]
+                          (when-let [act ({:right "right" :below "below"} side)] [act nil window])))
+
+(rf/reg-event-fx
+ :emacs/show ; a buffer, in the window `pane`, or else in the one Emacs used last
+ (fn [{:keys [db]} [_ id pane]]
+   (let [buffer (emacs/find-buffer (:emacs db) id)
+         window (when pane (emacs/find-pane (:emacs db) pane))]
+     (if (and buffer (or window (nil? pane)))
+       {:emacs/act ["show" (:name buffer) (:window window)]}
+       (complain db "That is no longer open in Emacs")))))
 
 ;; --- time travel -------------------------------------------------------------
 

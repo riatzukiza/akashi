@@ -120,6 +120,12 @@
                                     "tabbed" "As tabs" "stacked" "As a stack"} (:layout v))))
       :window/floating? (on :off "floating")
 
+      :buffer/mode      (detail :buffer v "Mode")
+      :buffer/modified? (on :warn "unsaved changes")
+      :frame/terminal?  (on :off "in a terminal")
+      :frame/layout     (let [n (count (remove :parts (tree-seq :parts :parts v)))]
+                          (detail :frame (str n (if (= 1 n) " window" " windows")) "In Emacs"))
+
       :project/packages       (detail :package v "Packages")
       :project/packages-shown (detail :eye (str v " shown") "Only these packages are on the graph")
       :project/duplicates     (listed :warn (map #(str/replace % #"^package:npm:" "") v))

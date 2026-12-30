@@ -1,5 +1,5 @@
 (ns akashi.contents
-  "What the graph knows about windows: what runs in them, what that is connected to, and
+  "What the graph knows about windows, and the buffers of Emacs: what runs in them, what that is connected to, and
   how the workspaces looked at the moment the graph is of. Pure."
   (:require [clojure.string :as str]
             [datascript.core :as d]))
@@ -64,7 +64,9 @@
             (first (filter shown? (by-rel "located at" (in db e))))))
         (above id)))
 
-(def ^:private own "Relations that the map itself shows." #{"child of" "window of"})
+(def ^:private own
+  "Relations that the map itself shows."
+  #{"child of" "window of" "open in" "frame of" "shows" "runs"})
 
 (defn- connections
   "Of the window and what runs in it, with the :from of each."
@@ -77,14 +79,19 @@
                     folder (by-rel "working in" (out db (:db/id p)))
                     :let [repo (repo-of db (:resource/id folder))] :when repo]
                 (cond-> (assoc (named repo) :rel "working in" :from (:resource/id p))
+                  (:git/head repo) (assoc :note (:git/head repo))))
+        homes (for [open (by-rel "visits" (out db (:db/id window)))
+                    :let [repo (repo-of db (:resource/id open))] :when repo]
+                (cond-> (assoc (named repo) :rel "part of" :from (:resource/id window))
                   (:git/head repo) (assoc :note (:git/head repo))))]
     ;; the repository says more than the folder it is in
-    (concat repos near)))
+    (concat repos homes near)))
 
 (defn- inner
   "[root processes opened] of a window: its process, and as `running` has it."
   [db window]
-  (let [root (first (filter shown? (by-rel "window of" (out db (:db/id window)))))]
+  (let [root (let [edges (out db (:db/id window))]
+               (first (filter shown? (concat (by-rel "window of" edges) (by-rel "runs" edges)))))]
     (into [root] (when root (running db root)))))
 
 (defn- known
@@ -182,3 +189,34 @@
                  :floating (filterv (if layout (comp not placed :id) :floating?) (sort-by :id (vals windows)))})))
        (sort-by (fn [{:keys [name]}] [(or (some-> (re-find #"^\d+" name) parse-long) 1000000) name]))
        vec))
+
+(defn emacs
+  "The frames and buffers of Emacs in the graph, like those of emacs/state, or nil. What
+  it had open that is on nothing else in the graph is only known by its mode."
+  [db]
+  (let [of-kind (fn [kind]
+                  (->> (d/datoms db :aevt :resource/kind)
+                       (filter #(= kind (:v %)))
+                       (map #(d/entity db (:e %)))
+                       (filter shown?)
+                       (sort-by :resource/id)))
+        buffers (vec (for [e (of-kind :buffer)]
+                       (cond-> {:id (:resource/id e) :name (:resource/label e) :mode (:buffer/mode e) :graph? true}
+                         (:buffer/modified? e) (assoc :modified? true))))
+        by      (into {} (map (juxt :id identity)) buffers)
+        frames  (vec (for [e (of-kind :frame)
+                           :let [id   (:resource/id e)
+                                 pane (fn pane [{:keys [parts window buffer mode] :as node}]
+                                        (if parts
+                                          (update node :parts (partial mapv pane))
+                                          (let [{:keys [name modified?]} (by buffer)]
+                                            (cond-> {:id (str "pane:" id "/" window) :window window
+                                                     :title (or name mode "?")}
+                                              name      (assoc :buffer buffer)
+                                              modified? (assoc :modified? true)))))]]
+                       {:id id :name (:resource/label e) :live? true
+                        :terminal? (boolean (:frame/terminal? e))
+                        :tiled (some-> (:frame/layout e) pane) :floating []}))]
+    (when (or (seq frames) (seq buffers))
+      {:all frames :buffers buffers})))
+;; test

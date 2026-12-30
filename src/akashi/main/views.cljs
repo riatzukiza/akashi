@@ -4,6 +4,7 @@
   (:require ["vm" :as vm]
             [akashi.contents :as contents]
             [akashi.desktop :as desktop]
+            [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.main.session :as session]
@@ -22,7 +23,8 @@
     :search :search/results :problems/groups :focus
     :roots :status :live? :kind-counts
     :inspector :inspection :timeline :linking :toast :detached
-    :workspaces/list :workspaces/map :workspaces/contents :look})
+    :workspaces/list :workspaces/map :workspaces/contents :look
+    :emacs/summary :emacs/map :emacs/contents})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
@@ -117,7 +119,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :search :focus :toast :detached :subviews :workspaces :desktop :look]]
+           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -180,14 +182,41 @@
                   @(rf/subscribe [:workspaces/past]))}))))
 
 (rf/reg-sub-raw
- :frame/windows ; ids of the windows in a workspace, a container, or of the window itself
- (fn [_ [_ id]] (reaction (desktop/windows-of (:all @(rf/subscribe [:workspaces/map])) id))))
+ :frame/windows ; ids of the windows in a workspace, a container, or of the window itself.
+ ;; Of Emacs, those of the buffers in them
+ (fn [_ [_ id]]
+   (reaction (or (desktop/windows-of (:all @(rf/subscribe [:workspaces/map])) id)
+                 (emacs/resources-of @(rf/subscribe [:emacs/map]) id)))))
 
 (rf/reg-sub-raw
  :workspaces/contents ; {window-id what runs in it and what that is connected to}
  (fn [_ _]
    (let [ids (reaction (into [] (comp (mapcat desktop/windows) (map :id))
                              (:all @(rf/subscribe [:workspaces/map]))))]
+     (reaction
+      (let [db @session/graph]
+        (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))
+
+;; --- Emacs -------------------------------------------------------------------
+
+(rf/reg-sub-raw
+ :emacs/map ; its frames and buffers at the moment shown, or nil
+ (fn [_ _]
+   (reaction (if @(rf/subscribe [:live?])
+               @(rf/subscribe [:emacs])
+               (some-> (contents/emacs @session/graph) (assoc :past? true))))))
+
+(rf/reg-sub
+ :emacs/summary
+ :<- [:emacs]
+ (fn [{:keys [all buffers version]} _]
+   (when version
+     {:frames (count all) :buffers (count buffers) :unsaved (count (filter :modified? buffers))})))
+
+(rf/reg-sub-raw
+ :emacs/contents ; {buffer-id what runs in it and what it is connected to}
+ (fn [_ _]
+   (let [ids (reaction (mapv :id (:buffers @(rf/subscribe [:emacs/map]))))]
      (reaction
       (let [db @session/graph]
         (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))

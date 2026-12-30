@@ -80,6 +80,7 @@ user data directory, for example to try things out without touching your real lo
 | a query rule, or an example query | `vocabulary` or `examples` in `graphs.cljc` |
 | something a rule can do | `Graph` and `shown?` or `marks` in `graphs.cljc`, `does` in `renderer/controls.cljs` |
 | something to do with a window | an event with `reg-window!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/desktop.cljs` |
+| something for Emacs to do | a case in `main/emacs-act.el`, an event with `reg-pane!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/emacs.cljs` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## Several graphs
@@ -155,6 +156,30 @@ are each a view you can go to, and what has enough room is split up further.
 
 Akashi talks to i3 through `i3-msg`, and asks `xprop` which process a window belongs to.
 What you remember is kept in `workspaces.edn` beside the log.
+
+## Emacs
+
+"Emacs" in the sidebar opens a map of what is open in it, which works like that of the
+workspaces: all frames, one frame, a split in it and a single window are each a view to go
+to, with a graph of what the buffers there are about.
+
+- All buffers are listed beside the map, or below it in a narrow window: those used last
+  first, those on screen brighter, and ● for unsaved changes. Type to find one. What
+  doesn't fit is counted.
+- Click a buffer to go to it, also if no window shows it. Drag it onto a window to show it there.
+- Zoom in on a window to go to it, split it, close it, or save or close its buffer. Closing
+  a buffer asks first, and is refused while its file has unsaved changes.
+- "Open in Emacs" in the inspector opens a file there, in a new frame if there is none.
+- Emacs can't ask anything while Akashi has it do something. If it wants to, for example
+  because a file changed on disk, nothing is done and Akashi says so.
+- Frames are on the graph, linked to their window on screen, or the terminal they are in,
+  and to the buffers they show. So are buffers that are about something else on it: a file,
+  a folder (Dired and Magit) or a process. Each once it has stayed as it is for 10 seconds.
+  The others are only on the map, and show by their mode when you go back in time.
+
+Akashi asks Emacs every 3 seconds through `emacsclient`, so the server has to run: a daemon,
+or `M-x server-start`. It adds nothing to Emacs and needs no package or setting. For a server
+with another name, set `EMACS_SOCKET_NAME`.
 
 ## Problems
 
@@ -233,8 +258,8 @@ their commit.
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names and layouts, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
-text and readable only by your user. Command lines, environments, window titles,
+names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
+text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub

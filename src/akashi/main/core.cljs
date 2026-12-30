@@ -7,6 +7,7 @@
             [akashi.main.commands :as commands]
             [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
+            [akashi.main.emacs :as emacs]
             [akashi.main.feeds :as feeds]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
@@ -64,6 +65,8 @@
     "git"       (poke! :git)
     "docker"    (poke! :docker)
     "window"    (poke! :i3)
+    "buffer"    (poke! :emacs)
+    "file"      (when (= :file/edit type) (poke! :emacs))
     nil))
 
 (rf/reg-fx
@@ -103,6 +106,16 @@
              (or-toast! (.then (i3/send! [(desktop/rename from to)]) #(rf/dispatch on-success)))))
 (rf/reg-fx :desktop/gather (fn [wanted] (or-toast! (i3/gather! windows/panel-of wanted))))
 
+(rf/reg-fx
+ :emacs/act ; and then what it shows in may still be on another workspace
+ (fn [args]
+   (-> (apply emacs/act! args)
+       (.then (fn [xid]
+                (poke! :emacs)
+                (when-let [{:keys [con]} (when (= "go" (first args)) (i3/find-x xid))]
+                  (or-toast! (i3/send! [(desktop/on con "focus")])))))
+       (.catch #(rf/dispatch [:toast/error (ex-message %)])))))
+
 (defn- start-adapters! []
   (sync-roots!)
   (reset! pollers
@@ -118,6 +131,7 @@
            :deps      (util/poller 5000 deps/poll!)
            :i3        (i3/start! {:panel-of  windows/panel-of
                                   :on-change #(rf/dispatch [:desktop/seen %])})
+           :emacs     (util/poller 3000 #(emacs/poll! (fn [live] (rf/dispatch [:emacs/seen live]))))
            :github    (util/poller 5000
                                    #(github/poll!
                                      (fn [state detail]

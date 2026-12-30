@@ -2,6 +2,7 @@
   "The panels around the graph. Each needs nothing but the main process, so it works
   the same beside the graph and in a window of its own."
   (:require [akashi.renderer.desktop :as desktop]
+            [akashi.renderer.emacs :as emacs]
             [akashi.renderer.editor :refer [editor]]
             [akashi.renderer.facts :as facts]
             [akashi.renderer.icons :refer [icon mark]]
@@ -139,6 +140,7 @@
    [search-results]
    [problems]
    [desktop/section]
+   [emacs/section]
    [roots]
    [adapter-problems]
    (when (<sub [:live?])
@@ -173,14 +175,20 @@
   "What can be done to it, as [icon label command], [icon label event], or
   [icon label form] with the keyword of one of the `forms`."
   [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
-    :process/keys [zombie?] :github/keys [url]}]
+    :process/keys [zombie?] :github/keys [url]} emacs?]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))]
     (case kind
       (:file :directory)
-      [[:open "Open" (cmd :file/open)]
-       [:directory "Show in folder" (cmd :file/reveal)]
-       [:edit "Rename" :rename]
-       [:trash "Move to trash" (cmd :file/trash)]]
+      (cond->> [[:directory "Show in folder" (cmd :file/reveal)]
+                [:edit "Rename" :rename]
+                [:trash "Move to trash" (cmd :file/trash)]]
+        (and emacs? (= :file kind)) (cons [:buffer "Open in Emacs" (cmd :file/edit)])
+        true                        (cons [:open "Open" (cmd :file/open)]))
+
+      :buffer
+      [[:eye "Show it in Emacs" [:emacs/show id]]
+       [:save "Save" (cmd :buffer/save)]
+       [:trash "Close it in Emacs" (cmd :buffer/close)]]
 
       :process
       (when-not zombie?
@@ -253,7 +261,7 @@
                          :on-click      #(swap! open (fn [now] (when (not= now does) does)))}
                         {:class    (when (#{:trash :kill} k) "danger")
                          :on-click #(if (vector? does) (dispatch! does) (command! does))})])
-            own    (when (= :present state) (actions entity))]
+            own    (when (= :present state) (actions entity (some? (<sub [:emacs/summary]))))]
         [:div.tools
          [:div.toolbar
           (when closer?
@@ -524,4 +532,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})

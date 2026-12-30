@@ -27,6 +27,9 @@
    :process/signal        (conj on-resource
                                 [:signal [:enum "SIGINT" "SIGTERM" "SIGKILL" "SIGSTOP" "SIGCONT"]])
    :window/close          on-resource
+   :file/edit             on-resource ; in Emacs
+   :buffer/save           on-resource
+   :buffer/close          on-resource
    :git/stage-all         on-resource
    :git/commit            (conj on-resource [:message Text])
    :git/fetch             on-resource

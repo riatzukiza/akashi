@@ -27,6 +27,8 @@
    :alert        {:color "#ff7a3d" :size 8  :label "Security alerts"}
    :desktop      {:color "#c9d36a" :size 10 :label "Workspaces"}
    :window       {:color "#9aa653" :size 6  :label "Windows"}
+   :frame        {:color "#b58ae8" :size 9  :label "Emacs frames"}
+   :buffer       {:color "#8f79c9" :size 5  :label "Emacs buffers"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def problem-color {:failing "#ff4b4b" :stopped "#c98a2b"})
@@ -34,7 +36,7 @@
 (def order
   [:directory :file :process :repo :branch :commit :container :image :missing
    :project :package :namespace
-   :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert :desktop :window :note])
+   :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert :desktop :window :frame :buffer :note])
 
 (def presets
   [["Only dependencies" #{:project :package :namespace}]

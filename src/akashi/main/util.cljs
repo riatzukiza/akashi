@@ -14,8 +14,9 @@
                         :env (or env js/process.env)}
                    (fn [err stdout stderr]
                      (if err
-                       (reject (js/Error. (let [s (str/trim (str stderr))]
-                                            (if (seq s) s (.-message err)))))
+                       (reject (ex-info (let [s (str/trim (str stderr))]
+                                          (if (seq s) s (.-message err)))
+                                        {:timed-out? (boolean (.-killed ^js err))}))
                        (resolve (if merge-stderr? (str stdout stderr) stdout)))))))))
 
 (defn inside?

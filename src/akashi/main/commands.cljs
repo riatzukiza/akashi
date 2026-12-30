@@ -6,6 +6,7 @@
             ["path" :as path]
             [akashi.command :as command]
             [akashi.main.docker :as docker]
+            [akashi.main.emacs :as emacs]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.github :as github]
@@ -21,6 +22,7 @@
    :file/trash #{:file :directory}
    :file/rename #{:file :directory}
    :file/write #{:file}
+   :file/edit #{:file}
    :process/signal #{:process}
    :git/stage-all #{:repo}
    :git/commit #{:repo}
@@ -58,6 +60,8 @@
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
     :window/close   (str "Close the window “" (i3/title id) "”?")
+    :buffer/close   (let [{:keys [name pid]} (emacs/buffer id)]
+                      (str "Close “" name "” in Emacs?" (when pid " What runs in it ends too.")))
     :process/signal (when-not (= "SIGCONT" signal)
                       (str "Send " signal " to “" label "” (pid " (:process/pid attrs) ")?"))
     nil))
@@ -96,10 +100,14 @@
 
     :file/write  (do (files/write! r version text) nil)
 
+    :file/edit    (.then (emacs/open! (files/safe-path r)) (constantly nil))
+
     :process/signal (.then (processes/signal! r signal) (constantly nil))
 
     ;; by what is open now: it may be too new to be on the graph
     :window/close (i3/close! (:resource/id cmd))
+    :buffer/save  (.then (emacs/act! "save" (:name (emacs/buffer (:resource/id cmd)))) (constantly nil))
+    :buffer/close (.then (emacs/act! "close" (:name (emacs/buffer (:resource/id cmd)))) (constantly nil))
 
     :git/stage-all (git-in r "add" "--all")
     :git/commit    (git-in r "commit" "-m" message)
