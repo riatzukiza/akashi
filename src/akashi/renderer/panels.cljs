@@ -535,4 +535,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/desktop :sidebar sidebar :inspector inspector :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})

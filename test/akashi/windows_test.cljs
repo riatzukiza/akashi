@@ -242,6 +242,44 @@
          #(rf/dispatch [:rule/change 1 1 {:on? true}])
          #(is (= [{:nodes 3 :edges nil} {:nodes 3 :edges nil}] (found)) "also where it stayed on")]))))
 
+(deftest the-map-knows-what-runs-in-a-window-also-in-the-past
+  (async done
+    (let [seen (fn [n id kind attrs edges]
+                 {:event/seq n :event/at n :event/source :i3 :event/type :resource/observed
+                  :event/data {:resource/id id :resource/kind kind :resource/label id :attrs attrs :edges edges}})
+          log  [(seen 1 "desktop:1" :desktop {:desktop/output "eDP-1" :desktop/layout "window:7@1"} #{})
+                (seen 2 "window:7@1" :window {} #{["in" "desktop:1"] ["window of" "process:7"]})
+                (seen 3 "process:7" :process {} #{})
+                (seen 4 "desktop:1" :desktop {:desktop/output "eDP-1"} #{})
+                (seen 5 "window:7@1" :window {} #{["in" "desktop:2"]})]
+          live [{:name "2" :output "eDP-1" :floating [] :tiled {:id "window:7@1" :title "live" :con 7}}]]
+      (steps done
+        [#(do (start! log)
+              (feeds/watch! 1 1 [:workspaces/map])
+              (feeds/watch! 1 2 [:workspaces/contents])
+              (rf/dispatch [:desktop/seen live]))
+         #(do (is (= [["2" "live"]] (map (juxt :name (comp :title :tiled)) (get-in @shown [1 1 :all]))))
+              (is (= [] (get-in @shown [1 2 "window:7@1" :processes])))
+              (rf/dispatch [:timeline/seek 3]))
+         #(do (is (true? (get-in @shown [1 1 :past?])))
+              (is (= [["desktop:1" "window:7@1"]] (map (juxt :name (comp :title :tiled)) (get-in @shown [1 1 :all]))))
+              (is (= ["process:7"] (map :id (get-in @shown [1 2 "window:7@1" :processes])))))]))))
+
+(deftest what-processes-were-started-with-is-only-looked-up-live
+  (let [asked (atom [])]
+    (rf/reg-fx :window/look (fn [wanted] (swap! asked conj wanted)))
+    (async done
+      (steps done
+        [#(do (start! [(note 1 "one") (note 2 "two")])
+              (feeds/watch! 1 1 [:look])
+              (rf/dispatch [:window/look "window:7@1" ["process:7"]]))
+         #(do (is (= [{:ids ["process:7"] :on-result [:window/looked "window:7@1"]}] @asked))
+              (rf/dispatch [:window/looked "window:7@1" {"process:7" "node x"}]))
+         #(do (is (= {:window "window:7@1" :commands {"process:7" "node x"}} (get-in @shown [1 1])))
+              (rf/dispatch [:timeline/seek 1])
+              (rf/dispatch [:window/look "window:7@1" ["process:7"]]))
+         #(is (= 1 (count @asked)) "not for the past")]))))
+
 (def ^:private effects (atom []))
 
 (deftest workspaces-come-and-go

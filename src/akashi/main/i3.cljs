@@ -62,10 +62,15 @@
 
 (defn snapshots [settled process-of]
   (mapcat
-   (fn [{:keys [name output windows]}]
-     (cons (store/snapshot (desktop-id name) :desktop name {:desktop/output output} [])
+   (fn [{:keys [name output windows visible? floating] :as workspace}]
+     (cons (store/snapshot (desktop-id name) :desktop name
+                           {:desktop/output   output
+                            :desktop/visible? (when visible? true)
+                            :desktop/layout   (desktop/outline workspace (into #{} (map :id) windows))}
+                           [])
            (for [{:keys [id class title panel]} windows]
-             (store/snapshot id :window (if panel title (or class "Unnamed window")) {}
+             (store/snapshot id :window (if panel title (or class "Unnamed window"))
+                             {:window/floating? (when (some #(= id (:id %)) floating) true)}
                              (cond-> [["in" (desktop-id name)]]
                                (process-of id) (conj ["window of" (process-of id)]))))))
    settled))

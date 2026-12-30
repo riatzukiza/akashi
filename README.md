@@ -116,16 +116,31 @@ A workspace is a group of windows: Akashi's own panels and graphs, and any other
 With the [i3](https://i3wm.org) window manager it is an i3 workspace, and Akashi can
 remember it. ↗ beside "Workspaces" in the overview opens a map of them all.
 
+The map never scrolls: whatever the size of its window, everything has a place on it.
+Click or turn the wheel to zoom in on a workspace and then on a window, and Escape or
+turn it back to zoom out. The other workspaces stay in a strip below.
+
+- Each window shows what runs in it, and what on the graph that has to do with: the
+  repository and folders it works in, windows it opened, and what you wrote about it.
+  "+3" means there are three more than fit; zoom in to see them.
+- Up close that is a diagram, with the command each process was started with. Click
+  anything in it to select it on the graph. What you selected there is outlined on the map.
+- Processes of the same name are shown as one. Those of a window opened from another, like
+  an editor started from a terminal, only show in the window they opened.
+- Go back on the timeline and the map shows the workspaces as they were. Titles are not
+  recorded, so windows then go by the name of their program.
+
 - The disk icon remembers what is on a workspace and how it is split. "Put it back as
   remembered" undoes what changed, sizes included; clicking one that is not open brings it back.
-- Click a window on the map to go to it, move it, let it float, close it, or change how it
+- Zoom in on a window to go to it, move it, let it float, close it, or change how it
   shares its container. Or drag it to another workspace.
 - Akashi's panels are opened when needed. Other programs are not started: a window that was
   closed is replaced by another one of the same program, if there is one that no other
   workspace remembers.
 - i3's keys for numbered workspaces go by the number in front: `$mod+3` finds "3: Review".
 - Windows and workspaces are on the graph too, linked to their processes, once they have
-  been there for 10 seconds.
+  been there for 10 seconds; processes after 30. The graph also has how a workspace is
+  laid out, whether it is on screen, and which windows float.
 - Without i3, a workspace only remembers which panels are open.
 
 Akashi talks to i3 through `i3-msg`, and asks `xprop` which process a window belongs to.
@@ -208,9 +223,9 @@ their commit.
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
+names, the programs that windows belong to, workspace names and layouts, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, window titles,
-other file contents and container logs are shown in the inspector but never written.
+other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.

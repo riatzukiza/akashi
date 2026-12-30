@@ -79,6 +79,16 @@
  (fn [{:keys [id on-result]}]
    (.then (commands/inspect id) #(rf/dispatch (conj on-result %)))))
 
+(rf/reg-fx
+ :window/look
+ (fn [{:keys [ids on-result]}]
+   (.then (js/Promise.all
+           (for [id ids :let [r (store/resource id)] :when (= :process (:resource/kind r))]
+             (-> (processes/command-line r)
+                 (.then (fn [text] [id (subs text 0 (min 500 (count text)))])
+                        (constantly nil)))))
+          #(rf/dispatch (conj on-result (into {} (remove nil?) %))))))
+
 (rf/reg-fx :window/open windows/open!)
 (rf/reg-fx :window/close (fn [panels] (run! windows/close! panels)))
 
