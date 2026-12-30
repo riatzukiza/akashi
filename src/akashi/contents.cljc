@@ -116,7 +116,10 @@
         {edge :e} (d/datoms db :avet attr (d/entid db [:resource/id id]))]
     (d/entity db edge)))
 
-(defn- ends [edge] [(:resource/id (:edge/from edge)) (:resource/id (:edge/to edge))])
+(defn- ends
+  "Only what is there: two things that both point at something that is gone aren't close."
+  [edge]
+  (map :resource/id (filter shown? [(:edge/from edge) (:edge/to edge)])))
 
 (defn around
   "What to light up on the graph for windows: what is known of them, and whatever is
@@ -151,6 +154,8 @@
             links              (concat (for [[w opener] opened]
                                          (assoc (named w) :rel "opened" :from (:resource/id opener)))
                                        (connections db window (map second processes)))
+            ;; what is in the window is listed as that, also if you connected it to the rest
+            links              (remove #(or (= id (:id %)) (contains? stand-in (:id %))) links)
             from               (group-by :id links)]
         {:processes (vec (summed processes stand-in))
          :links     (vec (for [id (distinct (map :id links)) :let [same (from id)]]

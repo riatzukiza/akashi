@@ -9,6 +9,7 @@
             [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.projection :as projection]
+            [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
             [re-posh.core :as rp]
@@ -138,10 +139,22 @@
      {:db (update db :detached conj panel) :window/open panel
       :fx [[:dispatch [:panel/moved panel]]]})))
 
+(defn- forget-views [subviews gone?] (into {} (remove (comp gone? key)) subviews))
+(defn- of-emacs? [id] (boolean (re-find #"^(frame:|pane:|buffer:|con:Frame )" id)))
+(defn- container?
+  "In the past these go by where they are, so at another time it may be a different one."
+  [id]
+  (str/starts-with? id "con:"))
+
 (rf/reg-event-fx
  :panel/attach
  (fn [{:keys [db]} [_ panel]]
-   {:db (update db :detached disj panel) :fx [[:dispatch [:panel/moved panel]]]}))
+   {:db (-> db
+            (update :detached disj panel)
+            ;; filters set on a map are for as long as that is open
+            (cond-> (#{:desktop :emacs} panel)
+              (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))
+    :fx [[:dispatch [:panel/moved panel]]]}))
 
 (rf/reg-event-fx
  :panel/moved ; the text editor goes along with the reader, with what you typed so far
@@ -325,7 +338,7 @@
  :timeline/seek
  (fn [{:keys [db]} [_ n]]
    (when (and (not= n (:cursor db)) (>= n (projection/earliest (:events db))))
-     {:db             (assoc db :cursor n :linking nil)
+     {:db             (-> db (assoc :cursor n :linking nil) (update :subviews forget-views container?))
       ;; dragging fires far faster than a long log can be replayed
       :dispatch-later {:ms 60 :dispatch [:timeline/settle n]}})))
 
@@ -345,7 +358,7 @@
 (rf/reg-event-fx
  :timeline/live
  (fn [{:keys [db]} _]
-   {:db (assoc db :cursor nil) :graph/show [(:events db) (count (:events db))]}))
+   {:db (-> db (assoc :cursor nil) (update :subviews forget-views container?)) :graph/show [(:events db) (count (:events db))]}))
 
 (rf/reg-event-fx
  :graph/replay ; from the start, for when the projection itself changed

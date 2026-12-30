@@ -21,8 +21,17 @@
 
 (defonce ^:private watchers (atom {}))
 
-(defn root-of [p]
-  (first (filter #(util/inside? % p) (store/roots))))
+(defonce ^:private private-to-us (atom nil)) ; the folder with our log and what you typed
+
+(defn root-of
+  "The folder you added that a path is in, the innermost if there are more."
+  [p]
+  (last (sort-by count (filter #(util/inside? % p) (store/roots)))))
+
+(defn real-path
+  "Where a path leads, or nil if that is nowhere."
+  [p]
+  (try (fs/realpathSync p) (catch :default _ nil)))
 
 (defn- describe [root p]
   (when-let [stat (try (fs/lstatSync p) (catch :default _ nil))]
@@ -37,9 +46,10 @@
                         [["in" (file-id (path/dirname p))]])))))
 
 (defn reachable?
-  "Whether a path is in a folder that was added, and not among what is skipped everywhere."
+  "Whether a path is in a folder that was added, and not among what is skipped everywhere.
+  Takes the path as it is, so give it the real one."
   [p]
-  (when-let [root (root-of p)]
+  (when-let [root (when-not (some-> @private-to-us (util/inside? p)) (root-of p))]
     (not-any? ignored-names (str/split (path/relative root p) (re-pattern path/sep)))))
 
 (defn lineage
@@ -48,8 +58,8 @@
   differ from what the watcher says if it finds them after all."
   [p]
   (when-let [root (root-of p)]
-    (->> (iterate path/dirname p)
-         (take-while #(and (util/inside? root %) (not= :files (:source (store/resource (file-id %))))))
+    (->> (iterate #(when (not= root %) (path/dirname %)) p)
+         (take-while #(and % (not= :files (:source (store/resource (file-id %))))))
          (map #(some-> (describe root %) (update :attrs select-keys [:file/path])))
          (remove nil?))))
 
@@ -131,6 +141,7 @@
 (defn sync-roots!
   "Starts and stops watchers to match the roots in the log."
   [private-dir on-status]
+  (reset! private-to-us (or (real-path private-dir) private-dir))
   (let [roots (store/roots)]
     (doseq [[root {:keys [close]}] @watchers :when (not (roots root))]
       (close)

@@ -37,16 +37,21 @@
    :docker/remove #{:container}
    :knowledge/remove-note #{:note}})
 
-(defn- target [{:command/keys [type] :resource/keys [id]}]
-  (when-let [kinds (expected-kinds type)]
-    (let [r (store/resource id)]
-      (when-not (contains? kinds (:resource/kind r))
-        (throw (js/Error. "That resource no longer exists")))
-      r)))
+(defn- target
+  "What a command is about, looked up once: what you were asked about is what it is done to."
+  [{:command/keys [type] :resource/keys [id]}]
+  (case type
+    (:buffer/save :buffer/close) (emacs/buffer id)
+    :workspace/add-folder-of     {:dir (emacs/folder-of id)}
+    (when-let [kinds (expected-kinds type)]
+      (let [r (store/resource id)]
+        (when-not (contains? kinds (:resource/kind r))
+          (throw (js/Error. "That resource no longer exists")))
+        r))))
 
 (defn- question
   "Asked by the main process, so no renderer code can skip it."
-  [{:command/keys [type] :keys [signal url] :resource/keys [id]} {:resource/keys [label] :keys [attrs]}]
+  [{:command/keys [type] :keys [signal url] :resource/keys [id]} {:resource/keys [label] :keys [attrs dir name runs?]}]
   (case type
     :file/trash     (str "Move “" (:file/path attrs) "” to the trash?")
     ;; to git, staging a conflicted file means its conflict is resolved
@@ -61,10 +66,9 @@
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
     :window/close   (str "Close the window “" (i3/title id) "”?")
-    :workspace/add-folder-of (str "Add the folder “" (emacs/folder-of id) "” to the graph? All files in it will be on it, and in the log.")
+    :workspace/add-folder-of (str "Add the folder “" dir "” to the graph? All files in it will be on it, and in the log.")
     :activity/forget-keys "Delete every key press that was recorded? What you used in i3 and Emacs stays."
-    :buffer/close   (let [{:keys [name pid]} (emacs/buffer id)]
-                      (str "Close “" name "” in Emacs?" (when pid " What runs in it ends too.")))
+    :buffer/close   (str "Close “" name "” in Emacs?" (when runs? " What runs in it ends too."))
     :process/signal (when-not (= "SIGCONT" signal)
                       (str "Send " signal " to “" label "” (pid " (:process/pid attrs) ")?"))
     nil))
@@ -87,9 +91,8 @@
                  (when-not ((store/roots) dir)
                    [:workspace/root-added {:path dir}])))))
 
-    :workspace/add-folder-of (let [dir (emacs/folder-of (:resource/id cmd))]
-                               (when-not ((store/roots) dir)
-                                 [:workspace/root-added {:path dir}]))
+    :workspace/add-folder-of (when-not ((store/roots) (:dir r))
+                               [:workspace/root-added {:path (:dir r)}])
 
     :workspace/remove-root (when ((store/roots) (:path cmd))
                              [:workspace/root-removed (pick cmd :path)])
@@ -114,8 +117,8 @@
     ;; by what is open now: it may be too new to be on the graph
     :window/close (i3/close! (:resource/id cmd))
     :activity/forget-keys (do (activity/forget-keys!) nil)
-    :buffer/save  (.then (emacs/act! "save" (:name (emacs/buffer (:resource/id cmd)))) (constantly nil))
-    :buffer/close (.then (emacs/act! "close" (:name (emacs/buffer (:resource/id cmd)))) (constantly nil))
+    :buffer/save  (.then (emacs/act! "save" (:name r)) (constantly nil))
+    :buffer/close (.then (emacs/act! "close" (:name r)) (constantly nil))
 
     :git/stage-all (git-in r "add" "--all")
     :git/commit    (git-in r "commit" "-m" message)

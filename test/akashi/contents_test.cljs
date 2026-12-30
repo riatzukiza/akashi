@@ -81,3 +81,17 @@
   (is (nil? (contents/around db ["w9"])))
   (is (= (into (:nodes (contents/around db ["w1"])) (:nodes (contents/around db ["w4"])))
          (:nodes (contents/around db ["w1" "w4" "w9"]))) "or for several at once"))
+
+(deftest what-you-connect-inside-a-window
+  (let [db (graph ["w1" :window "Terminal" #{["window of" "p1"] ["about" "p2"]}]
+                  ["p1" :process "term" #{["talks to" "p2"]}]
+                  ["p2" :process "bash" #{["child of" "p1"]}])
+        {:keys [processes links]} (contents/of-window db "w1")]
+    (is (= ["term" "bash"] (map :label processes)))
+    (is (empty? links) "is not listed a second time")))
+
+(deftest what-is-gone-brings-nothing-together
+  (let [db (graph ["w1" :window "Terminal" #{["window of" "p1"]}]
+                  ["p1" :process "term" #{["reads" "gone"]}]
+                  ["other" :process "other" #{["reads" "gone"]}])]
+    (is (= #{"w1" "p1"} (contents/within db ["w1"] 5)))))

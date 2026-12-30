@@ -22,6 +22,8 @@
 (defonce ^:private state
   (atom {:dir nil :on-news nil :use activity/no-use :setup nil
          :stops []        ; what ends the recording
+         :later nil       ; entries that came in while reading what was used before
+         :cleaner nil     ; the timer that removes old files, whether or not we record
          :window nil      ; the X window with the focus
          :emacs nil}))    ; the connection of the hook
 
@@ -52,22 +54,26 @@
                        #js {:mode 0600})))
 
 (defn- drop-old! []
-  (doseq [[kind d file] (recorded)
-          :when (neg? (compare d (day (- (js/Date.now) (* 86400000 (keep-days kind))))))]
-    (fs/rmSync file)))
+  (try
+    (doseq [[kind d file] (recorded)
+            :when (neg? (compare d (day (- (js/Date.now) (* 86400000 (keep-days kind))))))]
+      (fs/rmSync file))
+    (catch :default e (js/console.error "could not remove old recordings:" (ex-message e)))))
 
 (defn- read-use!
-  "What was used according to the files, a line at a time."
+  "What was used according to the files as they are now, a line at a time."
   []
-  (reduce (fn [done [kind _ file]]
-            (if (= "keys" kind)
+  (reduce (fn [done [file size]]
+            (if (zero? size)
               done
               (.then done
                      (fn [use]
                        (js/Promise.
                         (fn [resolve]
                           (let [use   (volatile! use)
-                                lines (readline/createInterface #js {:input (fs/createReadStream file)})]
+                                input (fs/createReadStream file #js {:end (dec size)})
+                                lines (readline/createInterface #js {:input input})]
+                            (.on input "error" #(resolve @use)) ; it may be gone by now
                             (.on lines "line"
                                  (fn [line]
                                    ;; one cut short by a crash says nothing
@@ -76,7 +82,7 @@
                                      (vswap! use activity/count-in (update e :source keyword)))))
                             (.on lines "close" #(resolve @use)))))))))
           (js/Promise.resolve activity/no-use)
-          (recorded)))
+          (vec (for [[kind _ file] (recorded) :when (= "actions" kind)] [file (.-size (fs/statSync file))]))))
 
 (defn forget-keys!
   "Removes every key press there is on disk."
@@ -90,7 +96,9 @@
   (when-let [entries (seq @waiting)]
     (reset! waiting [])
     (write! (remove #(= :graph (:source %)) entries)) ; those have a log
-    (swap! state update :use #(reduce activity/count-in % entries))
+    (swap! state #(if (:later %)
+                    (update % :later into entries)
+                    (update % :use (partial reduce activity/count-in) entries)))
     ((:on-news @state) (filterv #(not= "origin" (:what %)) entries))))
 
 (defn- take-in! [source entry]
@@ -108,7 +116,8 @@
               (when-not @ended?
                 (let [child (cp/spawn program (clj->js args) #js {:stdio #js ["ignore" "pipe" "ignore"]})]
                   (reset! now child)
-                  (.on (readline/createInterface #js {:input (.-stdout child)}) "line" f)
+                  (.on (readline/createInterface #js {:input (.-stdout child)}) "line"
+                       #(when-not @ended? (f %))) ; it may have more to say after it was told to end
                   (.on child "error" (fn [_]))
                   (.on child "close" #(when-not @ended? (js/setTimeout run 3000))))))]
       (run)
@@ -130,7 +139,7 @@
                                                (:window @state) (assoc :window (:window @state))))))))]
       #(do (js/clearInterval timer) (end!)))))
 
-(defn- window-id [xid] (or (:id (i3/find-x xid)) (str "window:" xid)))
+(defn- window-id [xid] (or (i3/window-id xid) (str "window:" xid)))
 
 (defn- watch-i3! []
   (child! "i3-msg" ["-t" "subscribe" "-m" "[\"window\",\"workspace\",\"binding\"]"]
@@ -157,25 +166,31 @@
                  :window (some-> xid (js/parseInt 10) window-id)))))
 
 (defn- watch-emacs! []
-  (let [;; always the same one, so that a crash leaves nothing that stays
-        dir    (path/join (or (.. process -env -XDG_RUNTIME_DIR) (os/tmpdir))
-                          (str "akashi-" (.getuid process) "-" (js/Math.abs (hash (:dir @state)))))
+  (let [ours   (not-empty (.. process -env -XDG_RUNTIME_DIR))
+        ;; always the same one, so that a crash leaves nothing that stays. Where others can
+        ;; write too, one that nobody can have made before us
+        dir    (if ours
+                 (path/join ours (str "akashi-" (.getuid process) "-" (js/Math.abs (hash (:dir @state)))))
+                 (fs/mkdtempSync (path/join (os/tmpdir) "akashi-")))
+        ended? (atom false)
         socket (path/join dir "emacs")
         server (net/createServer
                 (fn [^js connection]
+                  (when @ended? (.destroy connection))
                   (some-> ^js (:emacs @state) .destroy)
                   (swap! state assoc :emacs connection)
                   (.on connection "error" (fn [_]))
                   (.on connection "close" #(when (identical? connection (:emacs @state)) (swap! state assoc :emacs nil)))
                   (.on (readline/createInterface #js {:input connection}) "line"
                        (fn [line]
-                         (.write connection ".") ; the hook ends itself if nobody listens
-                         (when-let [said (try (js->clj (js/JSON.parse line) :keywordize-keys true) (catch :default _ nil))]
-                           (take-in! :emacs (of-emacs said)))))))
+                         (when-not @ended?
+                           (.write connection ".") ; the hook ends itself if nobody listens
+                           (when-let [said (try (js->clj (js/JSON.parse line) :keywordize-keys true) (catch :default _ nil))]
+                             (take-in! :emacs (of-emacs said))))))))
         clean! #(fs/rmSync dir #js {:recursive true :force true})
         ;; Emacs may be started, or started again, at any time
         look!  (fn []
-                 (when (and (emacs/running?) (nil? (:emacs @state)))
+                 (when (and (not @ended?) (emacs/running?) (nil? (:emacs @state)))
                    (-> (emacs/load! (rc/inline "akashi/main/emacs-watch.el") socket)
                        (.then #(emacs/ask-setup!))
                        (.then (fn [setup]
@@ -183,12 +198,14 @@
                                 ((:on-news @state) [])))
                        (.catch #(js/console.error "could not watch Emacs:" (ex-message %))))))]
     (.on server "error" (fn [_]))
-    (clean!)
-    (fs/mkdirSync dir #js {:mode 0700})
+    (when ours
+      (clean!)
+      (fs/mkdirSync dir #js {:mode 0700}))
     (.listen server socket)
     (.once process "exit" clean!)
     (let [{:keys [stop]} (util/poller 3000 #(js/Promise.resolve (look!)))]
       (fn []
+        (reset! ended? true)
         (stop)
         (some-> ^js (:emacs @state) .destroy)
         (.close server)
@@ -218,21 +235,31 @@
   (swap! state assoc :stops [] :window nil))
 
 (defn start!
-  "Records until `stop!`. `focused` is the window with the focus, if known."
+  "Records until `stop!`. `focused` is the window with the focus, if known. If one of the
+  sources can't be watched it throws, and then watches none."
   [focused]
   (when (empty? (:stops @state))
-    (drop-old!)
-    (swap! state assoc
-           :window focused
-           :stops [(watch-keys!) (watch-i3!) (watch-emacs!)
-                   (let [t (js/setInterval drop-old! 3600000)] #(js/clearInterval t))])))
+    (swap! state assoc :window focused)
+    (try
+      (doseq [watch! [watch-emacs! watch-i3! watch-keys!]]
+        (let [end! (watch!)] (swap! state update :stops conj end!)))
+      (catch :default e
+        (stop!)
+        (throw e)))))
 
 (defn open!
-  "Reads what was used before from `dir`. `on-news` gets new entries."
+  "Reads what was used before from `dir`, where from now on nothing is kept for too long.
+  `on-news` gets new entries."
   [dir on-news]
   (fs/mkdirSync dir #js {:recursive true :mode 0700})
-  (swap! state assoc :dir dir :on-news on-news)
-  (.then (read-use!) (fn [use] (swap! state assoc :use use) (on-news []))))
+  (some-> (:cleaner @state) js/clearInterval)
+  (swap! state assoc :dir dir :on-news on-news :later []
+         :cleaner (doto (js/setInterval drop-old! 3600000) (.unref)))
+  (drop-old!)
+  (.then (read-use!)
+         (fn [use]
+           (swap! state #(assoc % :use (reduce activity/count-in use (:later %)) :later nil))
+           (on-news []))))
 
 ;; --- what came of it ---------------------------------------------------------
 

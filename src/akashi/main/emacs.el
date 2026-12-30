@@ -13,6 +13,12 @@
                    (if (string-match "\\`#<window \\([0-9]+\\)" s)
                        (string-to-number (match-string 1 s))
                      0))))
+       ;; frame-id is new in Emacs 31. Before, a frame can go by its own minibuffer
+       (frame-number (lambda (f)
+                       (cond ((fboundp 'frame-id) (frame-id f))
+                             ((eq f (window-frame (minibuffer-window f)))
+                              (funcall number (minibuffer-window f)))
+                             (t (funcall number (frame-first-window f))))))
        (node nil))
   (setq node
         (lambda (tree selected)
@@ -40,7 +46,7 @@
                (unless (equal (terminal-name (frame-terminal f)) "initial_terminal")
                  (let ((tty (frame-parameter f 'tty))
                        (xid (frame-parameter f 'outer-window-id)))
-                   (list :id (frame-id f)
+                   (list :id (funcall frame-number f)
                          :xid (if (stringp xid) xid :null)
                          :tty (if (stringp tty) tty :null)
                          :terminal (funcall yes (eq t (framep f)))
@@ -57,12 +63,14 @@
                  (with-current-buffer b
                    (let* ((file (or buffer-file-truename buffer-file-name))
                           (away (file-remote-p (or file default-directory "")))
+                          ;; not always where the file is, and looking there could take long
+                          (far (and default-directory (file-remote-p default-directory)))
                           (process (get-buffer-process b))
                           (pid (and process (process-id process))))
                      (list :name (funcall text (buffer-name b))
                            :file (if (and file (not away))
                                      (funcall text (expand-file-name file)) :null)
-                           :folder (if (and default-directory (not away))
+                           :folder (if (and default-directory (not away) (not far))
                                        (funcall text (directory-file-name
                                                       (expand-file-name default-directory)))
                                      :null)
@@ -71,6 +79,7 @@
                            :modified (funcall yes (and buffer-file-name (buffer-modified-p b)))
                            :readonly (funcall yes buffer-read-only)
                            :size (buffer-size b)
+                           :process (funcall yes process)
                            :pid (if (integerp pid) pid :null))))))
              (buffer-list))))))
    t))

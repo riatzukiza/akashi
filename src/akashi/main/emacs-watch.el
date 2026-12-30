@@ -19,7 +19,7 @@
            (lambda (&rest message)
              ;; sending would wait if Akashi is stuck, so stop well before that
              (if (or (not (process-live-p akashi)) (< 400 (setq waiting (1+ waiting))))
-                 (akashi--stop)
+                 (when (fboundp 'akashi--stop) (akashi--stop))
                (process-send-string akashi (concat (json-serialize message) "\n")))))
           (now (lambda () (floor (* 1000 (float-time)))))
           ;; JSON has no room for the raw bytes that a name may have in it
@@ -34,11 +34,12 @@
             (run-with-idle-timer
              2 t (lambda ()
                    (dotimes (_ 5)
-                     (let ((command (pop unknown)))
-                       (when command
-                         (let ((file (ignore-errors (symbol-file command 'defun))))
-                           (funcall tell :what "origin" :command (symbol-name command)
-                                    :file (if file (file-truename file) :null)))))))))
+                     (ignore-errors
+                       (let ((command (and (process-live-p akashi) (pop unknown))))
+                         (when command
+                           (let ((file (ignore-errors (symbol-file command 'defun))))
+                             (funcall tell :what "origin" :command (funcall clean (symbol-name command))
+                                      :file (if file (funcall clean (file-truename file)) :null))))))))))
       (defalias 'akashi--before
         (lambda ()
           (ignore-errors

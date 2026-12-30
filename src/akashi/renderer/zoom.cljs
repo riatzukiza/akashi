@@ -115,13 +115,14 @@
       (step name (pop path)))))
 
 (defn in
-  "One step down the tree, towards what has this `id`."
-  [workspaces [chosen from] name id]
+  "One step down the tree, towards what has this `id`. Without one there is nowhere to go."
+  [workspaces [chosen from :as focus] name id]
   (if (not= name chosen)
     [name]
-    (let [path (desktop/path (desktop/tree (desktop/by-name workspaces name)) id)
-          deep (if from (count (take-while #(not= from (:id %)) path)) 0)]
-      (step name (vec (take (+ 2 deep) path))))))
+    (if-let [path (when id (desktop/path (desktop/tree (desktop/by-name workspaces name)) id))]
+      (let [deep (if from (count (take-while #(not= from (:id %)) path)) 0)]
+        (step name (vec (take (+ 2 deep) path))))
+      focus)))
 
 (defn arrange
   "`focus` is nil for all workspaces, [name] for one, or [name id] for a container or

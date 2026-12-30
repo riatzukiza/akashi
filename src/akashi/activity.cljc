@@ -77,10 +77,12 @@
 (defn- as-emacs
   "What Emacs calls a key."
   [{:keys [key mods sign]}]
-  (let [has  (set mods)
-        base (or (emacs-names key) sign (str "<" (str/lower-case key) ">"))]
+  (let [has    (set mods)
+        ;; with Ctrl there are no capitals: C-S-a
+        letter (when (and (has "Ctrl") (has "Shift") sign (re-matches #"[A-Za-z]" sign)) (str/lower-case sign))
+        base   (or (emacs-names key) letter sign (str "<" (str/lower-case key) ">"))]
     (str (when (has "Ctrl") "C-") (when (has "Alt") "M-")
-         (when (and (has "Shift") (or (emacs-names key) (nil? sign))) "S-")
+         (when (and (has "Shift") (or (emacs-names key) letter (nil? sign))) "S-")
          (when (has "Super") "s-") base)))
 
 (defn- emacs-keys
@@ -121,14 +123,17 @@
 (defn- same-chord? [a b]
   (and (= (str/lower-case (or (:key a) "")) (str/lower-case (or (:key b) ""))) (= (set (:mods a)) (set (:mods b)))))
 
+(defn- distance [at entry] (abs (- at (:at entry))))
+
 (defn- latest
-  "The last of `entries`, newest first, that fits and is at most `ms` before `entry`.
-  `early` allows for one that was reported a bit too late."
+  "The one of `entries`, newest first, that fits and is closest to `entry`, at most `ms`
+  before it. `early` allows for one that was reported a bit too late."
   [entries {:keys [at]} ms early fits?]
   (->> entries
        (drop-while #(< (+ at early) (:at %)))
        (take-while #(<= (- at ms) (:at %)))
        (filter fits?)
+       (sort-by #(distance at %))
        first))
 
 (defn- expects?
@@ -146,18 +151,23 @@
 (defn- typed-in
   "The key presses for `wanted`, newest last, if those were the last ones in that window."
   [before {:keys [at window]} wanted]
-  (loop [[k & more] (->> before
-                         (drop-while #(< (+ at 60) (:at %)))
-                         (filter #(and (= :keys (:source %))
-                                       (or (nil? window) (nil? (:window %)) (= window (:window %))))))
-         [w & left]  (reverse wanted)
-         until       at
-         found       ()]
-    (cond
-      (nil? w) found
-      ;; thinking halfway through a sequence is fine, for a while
-      (or (nil? k) (< 10000 (- until (:at k))) (not= w (as-emacs k))) nil
-      :else (recur more left (:at k) (cons k found)))))
+  (let [pressed      (->> before
+                          (drop-while #(< (+ at 60) (:at %)))
+                          (filter #(and (= :keys (:source %))
+                                        (or (nil? window) (nil? (:window %)) (= window (:window %))))))
+        ;; one just after it may be the last key, told late, or already the next thing you type
+        [late early] (split-with #(< at (:at %)) pressed)
+        match        (fn [pressed]
+                       (loop [[k & more] pressed, [w & left] (reverse wanted), until at, found ()]
+                         (cond
+                           (nil? w) found
+                           ;; thinking halfway through a sequence is fine, for a while
+                           (or (nil? k) (< 10000 (- until (:at k))) (not= w (as-emacs k))) nil
+                           :else (recur more left (:at k) (cons k found)))))]
+    (->> (cons early (map #(drop % pressed) (range (count late))))
+         (filter seq)
+         (sort-by #(distance at (first %)))
+         (some match))))
 
 (defn- of-git? [{:keys [command]}] (boolean (re-find #"^(magit|with-editor|git-commit|vc-)" (or command ""))))
 

@@ -48,9 +48,11 @@
   "The id of a path that is on the graph, or can be: whatever is open in a folder you added
   belongs there."
   [p]
-  (when (or (= :files (:source (store/resource (files/file-id p))))
-            (and (files/reachable? p) (fs/existsSync p)))
-    (files/file-id p)))
+  (if (= :files (:source (store/resource (files/file-id p))))
+    (files/file-id p)
+    ;; a link may lead out of the folders you added
+    (when-let [real (files/real-path p)]
+      (when (files/reachable? real) (files/file-id real)))))
 
 (defn- clients
   "{terminal pid} of the emacsclients in a terminal. Emacs doesn't say which is whose."
@@ -136,11 +138,14 @@
 (defn open!
   "Shows a file in the frame used last, or in a new one."
   [path]
-  (if (seq (:all (:live @state)))
-    (.then (act! "open" nil nil path)
-           #(when-let [{:keys [con]} (i3/find-x %)]
-              (i3/send! [(desktop/on con "focus")])))
-    (util/exec "emacsclient" ["--no-wait" "--create-frame" "--" path] {:env (env)})))
+  (let [new-frame! #(util/exec "emacsclient" ["--no-wait" "--create-frame" "--" path] {:env (env)})]
+    (if (seq (:all (:live @state)))
+      (.then (act! "open" nil nil path)
+             #(when-let [{:keys [con]} (i3/find-x %)]
+                (i3/send! [(desktop/on con "focus")]))
+             ;; the last one may have been closed since we looked
+             #(if (str/includes? (ex-message %) "no frame open") (new-frame!) (throw %)))
+      (new-frame!))))
 
 (defn buffer [id]
   (or (emacs/find-buffer (:live @state) id)

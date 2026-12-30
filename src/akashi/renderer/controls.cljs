@@ -12,6 +12,8 @@
 
 (defn- toggle [s x] (if (contains? s x) (disj s x) (conj s x)))
 
+(defn close! [id] (swap! open disj id))
+
 (defn- draft-field
   "Text that counts once you leave the field or press Enter, not while half typed.
   Shift+Enter starts a new line where there is room for one."

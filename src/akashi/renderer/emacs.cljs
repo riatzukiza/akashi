@@ -49,10 +49,10 @@
       [tool :eye "Go to this window" {:on-click #(dispatch! [:emacs/go (:id node)])}]
       [tool :splith "Split it, with a new window to the right" {:on-click #(dispatch! [:emacs/split (:id node) :right])}]
       [tool :splitv "Split it, with a new window below" {:on-click #(dispatch! [:emacs/split (:id node) :below])}]
-      (when (< 2 (count path))
+      (when (next (desktop/leaves (first path)))
         [tool :stop "Close this window. Its buffer stays" {:on-click #(dispatch! [:emacs/unsplit (:id node)])}])
       [graph-tool buffer]
-      [buffer-tools buffer]]
+      (when buffer [buffer-tools buffer])]
 
      buffer
      [:div.toolbar

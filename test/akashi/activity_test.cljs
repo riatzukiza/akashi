@@ -8,6 +8,7 @@
             ["process" :as process]
             [akashi.activity :as activity]
             [akashi.event :as event]
+            [akashi.main.activity :as recorder]
             [akashi.main.emacs :as emacs]
             [akashi.main.session :as session]
             [akashi.main.store :as store]
@@ -89,6 +90,20 @@
                              (numbered (key-at 1 "space") (key-at 2 "g") (key-at 3 "s") (command 4 "magit-status" "SPC g s")))))
       "a leader key"))
 
+(defn- causes-in [& entries] (update-vals (activity/causes (apply numbered entries)) (partial mapv :from)))
+
+(deftest quick-hands-are-followed
+  (let [shortcut (fn [at] {:source :i3 :what "shortcut" :at at :key "j" :mods ["Super"] :command "focus down"})]
+    (is (= {1 [0] 3 [2]} (causes-in (key-at 1000 "j" "Super") (shortcut 1002) (key-at 1200 "j" "Super") (shortcut 1202)))
+        "each to its own key")
+    (is (= {0 [1] 2 [3]} (causes-in (shortcut 1000) (key-at 1003 "j" "Super") (shortcut 1200) (key-at 1203 "j" "Super")))
+        "also when the key is told last"))
+  (is (= {1 [0]} (causes-in (key-at 1000 "Return") (command 1001 "newline" "RET") (key-at 1045 "a"))) "typing on right away")
+  (is (= {1 [0] 3 [2]} (causes-in (key-at 1000 "n" "Ctrl") (command 1001 "next-line" "C-n")
+                                  (key-at 1050 "n" "Ctrl") (command 1051 "next-line" "C-n"))))
+  (is (= {2 [0 1]} (causes-in (key-at 1000 "x" "Ctrl") (key-at 1103 "s" "Ctrl") (command 1100 "save-buffer" "C-x C-s"))))
+  (is (= {1 [0]} (causes-in (assoc (key-at 1000 "s" "Ctrl" "Shift") :sign "S") (command 1001 "x" "C-S-s")))))
+
 (defn- numbered-all [total]
   (apply numbered (mapcat (fn [i] (let [at (* i 400)]
                                     [(key-at at "x" "Ctrl") (key-at (+ at 100) "s" "Ctrl") (command (+ at 101) "save-buffer" "C-x C-s")
@@ -161,6 +176,48 @@
 
 ;; --- a real Emacs ------------------------------------------------------------
 
+(defn- later [ms f] (js/setTimeout f ms))
+
+(deftest nothing-is-heard-after-the-end
+  (async done
+    (let [heard (atom [])
+          end!  (@#'recorder/child! "sh" ["-c" "trap 'echo late; exit' TERM; echo first; while :; do sleep .05; done"]
+                                    #(swap! heard conj %))]
+      (later 300 end!)
+      (later 700 #(do (is (= ["first"] @heard)) (done))))))
+
+(deftest recordings-do-not-outstay-their-time
+  (async done
+    (let [dir   (fs/mkdtempSync (path/join (os/tmpdir) "akashi-activity-"))
+          state @#'recorder/state before @state
+          today (@#'recorder/day (js/Date.now))
+          line  (str (js/JSON.stringify #js {:source "emacs" :what "command" :command "a" :at 1 :n 1}) "\n")
+          used  #(get-in @state [:use :commands "a" :n])]
+      (doseq [n ["keys-2020-01-01" "actions-2020-01-01" (str "keys-" today) (str "actions-" today)]]
+        (fs/writeFileSync (path/join dir (str n ".jsonl")) line))
+      (let [opened (recorder/open! dir (fn [_]))]
+        (is (= #{(str "keys-" today ".jsonl") (str "actions-" today ".jsonl")} (set (fs/readdirSync dir)))
+            "also while recording is off")
+        ;; what happens while that is read counts, once
+        (@#'recorder/take-in! :emacs {:what "command" :command "a"})
+        (@#'recorder/flush!)
+        (-> opened
+            (.then (fn []
+                     (is (= 2 (used)))
+                     (is (= [] (:stops @state)))
+                     (testing "one source that fails stops the others"
+                       (let [env (.. process -env -XDG_RUNTIME_DIR)]
+                         (set! (.. process -env -XDG_RUNTIME_DIR) (path/join dir "nowhere" "at" "all"))
+                         (is (thrown? js/Error (recorder/start! nil)))
+                         (is (= [] (:stops @state)))
+                         (if env (set! (.. process -env -XDG_RUNTIME_DIR) env) (js-delete (.-env process) "XDG_RUNTIME_DIR"))))))
+            (.catch #(is (nil? %)))
+            (.then (fn []
+                     (js/clearInterval (:cleaner @state))
+                     (reset! state before)
+                     (fs/rmSync dir #js {:recursive true :force true})
+                     (done))))))))
+
 (def ^:private installed? (zero? (.-status (cp/spawnSync "sh" #js ["-c" "command -v emacs && command -v emacsclient"]))))
 
 (deftest the-hook-comes-and-goes
@@ -192,6 +249,11 @@
                        (is (= #{:what :command :typed :at} (set (keys typed))) "never what was typed")
                        (is (= ["forward-char" "näme "] ((juxt :command :buffer) moved))))
                      (is (= "nil" (run (rc/inline "akashi/main/emacs-setup.el"))) "this isn't Spacemacs")
+                     (is (= "fine" (run (str "(let ((timer (seq-find (lambda (x) (equal 2 (decoded-time-second (decode-time (timer--time x) t))))"
+                                             " timer-idle-list)) (hook (get-process \"akashi\")))"
+                                             " (if (not timer) 'no-timer (set-process-sentinel hook #'ignore) (delete-process hook)"
+                                             " (funcall (timer--function timer)) (akashi--stop) 'fine))")))
+                         "its timer bears that the other side is gone")
                      (.destroy ^js @peer)
                      (wait 300)))
             (.then (fn [] (is (= "(nil nil nil)" (hooks)) "nothing stays behind")))

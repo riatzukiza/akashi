@@ -31,7 +31,7 @@
 (defn- buffers
   [found run {:keys [number added?] :as known}]
   (first
-   (reduce (fn [[done taken] {:keys [name size pid file folder remote modified readonly] mode-of :mode :as b}]
+   (reduce (fn [[done taken] {:keys [name size pid process file folder remote modified readonly] mode-of :mode :as b}]
              (let [{:keys [key label edges]} (about b known)
                    id    (when key (str "buffer:" run "#" key))
                    ;; two about the same thing: the second has to do without
@@ -42,6 +42,7 @@
                              file      (assoc :file file)
                              folder    (assoc :folder folder)
                              pid       (assoc :pid pid)
+                             (or pid process) (assoc :runs? true)
                              remote    (assoc :remote? true)
                              modified  (assoc :modified? true)
                              readonly  (assoc :readonly? true)

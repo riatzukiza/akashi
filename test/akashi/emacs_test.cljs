@@ -181,3 +181,52 @@
                        (js-delete (.-env process) "EMACS_SOCKET_NAME"))
                      (fs/rmSync dir #js {:recursive true :force true})
                      (done))))))))
+
+(deftest while-emacs-is-in-the-middle-of-something
+  (async done
+    (if-not (and installed? (zero? (.-status (cp/spawnSync "sh" #js ["-c" "command -v script"]))))
+      (do (println "Skipped: Emacs is not installed") (done))
+      (let [before (.. process -env -EMACS_SOCKET_NAME)
+            socket (str "akashi-busy-" (.-pid process))
+            run    (fn [form] (str/trim (str (.-stdout (cp/spawnSync "emacsclient" #js ["--eval" form] #js {:timeout 5000})))))
+            wait   (fn [ms] (js/Promise. (fn [resolve] (js/setTimeout resolve ms))))
+            frame  "(seq-find (lambda (f) (frame-parameter f 'tty)) (frame-list))"
+            look   #(.then (live/look!) (fn [_] (:live @@#'live/state)))]
+        (set! (.. process -env -EMACS_SOCKET_NAME) socket)
+        (cp/spawnSync "emacs" #js ["-Q" (str "--daemon=" socket)] #js {:timeout 20000})
+        (let [terminal (cp/spawn "script" #js ["-qfc" "stty rows 40 cols 120; TERM=xterm emacsclient -t" "/dev/null"]
+                                 #js {:stdio #js ["pipe" "ignore" "ignore"]})]
+          (-> (wait 1500)
+              (.then (fn [] (run "(progn (run-with-timer 0 nil (lambda () (read-from-minibuffer \"x \"))) nil)") (wait 500)))
+              (.then (fn []
+                       (is (= "t" (run (str "(window-minibuffer-p (frame-selected-window " frame "))"))))
+                       (live/act! "open" nil nil "/etc/hosts")))
+              (.then (fn []
+                       (is (= "((t nil) (nil t))"
+                              (run (str "(mapcar (lambda (w) (list (window-minibuffer-p w) (equal \"hosts\" (buffer-name (window-buffer w)))))"
+                                        " (sort (window-list " frame " t) (lambda (a _) (window-minibuffer-p a))))")))
+                           "a file goes to a window, not to where you are asked something")
+                       (run "(let ((b (get-buffer-create \"run\"))) (start-process \"p\" b \"sleep\" \"30\") (with-current-buffer b (add-hook 'kill-buffer-query-functions #'ignore nil t)) nil)")
+                       (.then (live/act! "close" "run") (constantly nil) ex-message)))
+              (.then (fn [said]
+                       (is (str/includes? (str said) "kept it open"))
+                       (is (= "t" (run "(process-query-on-exit-flag (get-process \"p\"))")) "and still asks when you quit")
+                       ;; as in versions before 31, and with a folder that is far away
+                       (run (str "(progn (fmakunbound 'frame-id) (with-current-buffer \"hosts\""
+                                 " (setq default-directory \"/ssh:nowhere.invalid:~/\")) nil)"))
+                       (look)))
+              (.then (fn [{:keys [all buffers]}]
+                       (let [hosts (some #(when (= "hosts" (:name %)) %) buffers)]
+                         (is (= 1 (count all)))
+                         (is (re-matches #"Frame \d+" (:name (first all))))
+                         (is (:file hosts))
+                         (is (nil? (:folder hosts))))
+                       (is (:runs? (some #(when (= "run" (:name %)) %) buffers)))))
+              (.catch (fn [e] (is (nil? e))))
+              (.then (fn []
+                       (run "(let (kill-emacs-hook) (kill-emacs))")
+                       (.kill terminal)
+                       (if before
+                         (set! (.. process -env -EMACS_SOCKET_NAME) before)
+                         (js-delete (.-env process) "EMACS_SOCKET_NAME"))
+                       (done)))))))))

@@ -9,6 +9,7 @@
             [cljs.test :refer [async deftest is testing]]
             [datascript.core :as d]
             [re-frame.core :as rf]
+            [re-frame.db :as db]
             [re-posh.core :as rp]))
 
 (defn- note [n text]
@@ -317,6 +318,25 @@
               (rf/dispatch [:graph/reach 1 1]))
          #(do (is (nil? (get-in @shown [1 5 :reach])) "not just any number")
               (is (= 3 (count (get-in @shown [1 4 :nodes]))) "nor for a graph about no window"))]))))
+
+(deftest a-graph-about-a-window-that-is-gone-is-empty
+  (async done
+    (steps done
+      [#(do (start! [(note 1 "apple") (note 2 "pear")])
+            (feeds/watch! 1 1 [:scene "window:9@1"]))
+       #(is (= {} (get-in @shown [1 1 :nodes])) "and not the whole graph")])))
+
+(deftest filters-on-a-map-are-not-kept
+  (let [views  {"window:7@1" 1 "con:94" 1 "frame:1#2" 1 "pane:3" 1 "con:Frame 2/0" 1}
+        after  (fn [event]
+                 (reset! db/app-db (assoc session/initial-db :events [] :subviews views :detached #{:desktop :emacs}))
+                 (rf/dispatch-sync event)
+                 (set (keys (:subviews @db/app-db))))]
+    (is (= #{"frame:1#2" "pane:3" "con:Frame 2/0"} (after [:panel/attach :desktop])))
+    (is (= #{"window:7@1" "con:94"} (after [:panel/attach :emacs])))
+    (is (= 5 (count (after [:panel/attach :inspector]))))
+    (is (= #{"window:7@1" "frame:1#2" "pane:3"} (after [:timeline/live]))
+        "at another time a container may be a different one")))
 
 (def ^:private effects (atom []))
 

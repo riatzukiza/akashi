@@ -344,7 +344,9 @@
  :reach/found ; ids of what is close enough to the windows a graph view is about
  (fn [_ [_ id]]
    (let [reach (reaction (:reach @(rf/subscribe [:graph/controls id])))]
-     (reaction (when @reach (contents/within @session/graph @(rf/subscribe [:frame/windows id]) @reach))))))
+     ;; nothing when those windows are gone: without an answer it would be the whole graph
+     (reaction (when @reach
+                 (or (contents/within @session/graph @(rf/subscribe [:frame/windows id]) @reach) #{}))))))
 
 (rf/reg-sub-raw
  :rules/found ; the rules of a graph view that are on and have an answer

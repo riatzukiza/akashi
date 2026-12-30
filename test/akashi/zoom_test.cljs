@@ -72,7 +72,8 @@
   (is (= ["2" "g"] (zoom/in all ["2" "g"] "2" "g")) "no further")
   (is (= ["2"] (zoom/in all ["1" "a"] "2" "g")))
   (is (= ["1" "b"] (zoom/in all ["1" "con:9"] "1" "b")))
-  (is (= ["1"] (zoom/in all ["1"] "1" nil))))
+  (is (= ["1"] (zoom/in all ["1"] "1" nil)))
+  (is (= ["1" "a"] (zoom/in all ["1" "a"] "1" nil)) "not back out when the pointer is on no window"))
 
 (deftest what-is-gone-is-zoomed-out-of
   (is (= ["1" "a"] (zoom/closest all ["1" "a"])))

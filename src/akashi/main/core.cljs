@@ -121,7 +121,13 @@
 (defn- focused-window []
   (some #(when (:focused? %) (:id %)) (mapcat desktop/windows (:desktop @db/app-db))))
 
-(rf/reg-fx :activity/record (fn [on?] (if on? (activity/start! (focused-window)) (activity/stop!))
+(defn- record-activity! []
+  (try (activity/start! (focused-window))
+       (catch :default e
+         (rf/dispatch [:activity/record false])
+         (rf/dispatch [:toast/error (str "What you do can't be recorded: " (ex-message e))]))))
+
+(rf/reg-fx :activity/record (fn [on?] (if on? (record-activity!) (activity/stop!))
                               (rf/dispatch [:activity/seen [] (activity/status)])))
 
 (defn- learn!
@@ -165,7 +171,7 @@
   []
   (.then (activity/open! (path/join (.getPath app "userData") "activity")
                          #(rf/dispatch [:activity/seen % (activity/status)]))
-         #(when (get-in @db/app-db [:recording :on?]) (activity/start! (focused-window)))))
+         #(when (get-in @db/app-db [:recording :on?]) (record-activity!))))
 
 (defn ^:dev/after-load reload!
   "Development only. Swaps in new code behind the open windows; the log, what is known

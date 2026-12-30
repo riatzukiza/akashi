@@ -257,10 +257,12 @@
 ;; By graph view. Outlives the component, so a hot reload keeps the layout and the camera.
 (defonce ^:private states (atom {}))
 
+(defn- fresh-state []
+  (atom {:graph (MultiDirectedGraph.) :layout nil :moving {} :frame nil :sigma nil :camera nil}))
+
 (defn- state-of [id]
   (or (@states id)
-      (let [state (atom {:graph (MultiDirectedGraph.) :layout nil :moving {} :frame nil
-                         :sigma nil :camera nil})]
+      (let [state (fresh-state)]
         (swap! states assoc id state)
         state)))
 
@@ -367,7 +369,7 @@
   those and what they have to do with lit up. The same controls, of its own. `title` goes
   before those, and `over` in a corner of the graph."
   [id {:keys [title over many?]}]
-  (r/with-let [state (state-of id)
+  (r/with-let [state (fresh-state) ; its own: while a window moves there are two for it
                shown (atom nil)]
     (let [{:keys [rules hidden-kinds reach] :as controls} (<sub [:graph/controls id])
           ;; without any limit it is the same scene for every window, so they share a copy
@@ -392,7 +394,7 @@
            (if many? "These windows" "This window")]
           [:button {:on-click #(do (swap! state assoc :moved? true) (fit! state))} "Whole graph"]]
          over]]])
-    (finally (swap! states dissoc id))))
+    (finally (controls/close! id))))
 
 (defn view
   "One graph view with its controls. `docked?` when it is in the main window, `only?`
