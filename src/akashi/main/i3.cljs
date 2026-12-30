@@ -156,8 +156,11 @@
 (defn send! [commands]
   (if (seq commands) (msg (str/join "; " commands)) (js/Promise.resolve)))
 
+(defonce ^:private gathers (atom 0))
+
 (defn gather!
-  "Brings back a remembered workspace, once the `panels` that were just opened are there."
+  "Brings back a remembered workspace, once the `panels` that were just opened are there.
+  Gives up when asked for another one meanwhile, which is then the one to end up at."
   [panel-of {:keys [workspace others panels]}]
   (letfn [(ready [tries]
             (.then (look! panel-of)
@@ -166,12 +169,14 @@
                              (every? (into #{} (mapcat desktop/panels) live) panels))
                        live
                        (js/Promise. (fn [resolve] (js/setTimeout #(resolve (ready (dec tries))) 100)))))))]
-    (.then (ready 30)
-           (fn [live]
-             (let [[places sizes] (desktop/gather live workspace others)]
-               (.then (send! places)
-                      ;; a window may refuse a size, which is no reason to complain
-                      #(.catch (send! sizes) (constantly nil))))))))
+    (let [turn  (swap! gathers inc)
+          send! #(if (= turn @gathers) (send! %) (js/Promise.resolve))]
+      (.then (ready 30)
+             (fn [live]
+               (let [[places sizes] (desktop/gather live workspace others)]
+                 (.then (send! places)
+                        ;; a window may refuse a size, which is no reason to complain
+                        #(.catch (send! sizes) (constantly nil)))))))))
 
 (defn- window [id]
   (or (desktop/find-window (:live @state) id)

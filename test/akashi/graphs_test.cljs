@@ -88,9 +88,10 @@
     (is (nil? (store/load! file graphs/valid?)))
     (is (= "[{:id 1}]" (str (fs/readFileSync (str file ".damaged")))) "set aside")
     (testing "one that can't be read may be fine, so it stays"
-      (fs/mkdirSync file)
-      (is (thrown? js/Error (store/load! file graphs/valid?)))
-      (is (fs/existsSync file)))
+      (let [file (path/join dir "other.edn")]
+        (fs/mkdirSync file)
+        (is (thrown-with-msg? js/Error #"EISDIR" (store/load! file graphs/valid?)))
+        (is (fs/existsSync file))))
     (fs/rmSync dir #js {:recursive true})))
 
 (deftest only-the-very-symbol-is-a-mention

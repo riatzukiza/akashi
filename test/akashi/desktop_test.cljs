@@ -7,6 +7,7 @@
             [akashi.desktop :as desktop]
             [akashi.event :as event]
             [akashi.main.i3 :as i3]
+            [akashi.main.util :as util]
             [clojure.string :as str]
             [cljs.test :refer [async deftest is testing]]))
 
@@ -95,6 +96,31 @@
                    (reset! asked [])
                    (i3/learn-pids pids windows ask)))
           (.then (fn [_] (is (= [3] @asked)) (done)))))))
+
+(deftest the-workspace-asked-for-last-wins
+  (async done
+    (let [exec  util/exec
+          sent  (atom [])
+          shown (atom (tree (workspace 1 "work" [] (win 11 "term"))))
+          stub  (fn [args]
+                  (js/Promise.resolve
+                   (cond (= ["-t" "get_tree"] args) (js/JSON.stringify (clj->js @shown))
+                         (= ["--get-socketpath"] args) "ipc.1"
+                         :else (do (swap! sent into args) "[]"))))
+          open! (fn [name panels]
+                  (i3/gather! {12 :reader} {:workspace (desktop/of-panels name panels)
+                                            :others [] :panels panels}))]
+      (set! util/exec (fn ([_ args] (stub args)) ([_ args _] (stub args))))
+      (let [slow (open! "slow" #{:reader})
+            fast (open! "fast" #{})]
+        (-> fast
+            (.then (fn []
+                     (is (some #(str/includes? % "\"fast\"") @sent))
+                     (reset! shown (tree (workspace 1 "work" [] (win 11 "term") (win 12 "Akashi"))))
+                     slow))
+            (.then (fn [] (is (not-any? #(str/includes? % "\"slow\"") @sent))))
+            (.catch #(is (nil? %)))
+            (.then (fn [] (set! util/exec exec) (done))))))))
 
 (deftest which-window-is-meant
   (let [saved  (desktop/remember (first live))
