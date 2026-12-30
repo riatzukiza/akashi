@@ -130,7 +130,11 @@
     (let [words (str/replace (str/trim text) #"[.*+?^${}()|\[\]\\]" "\\$&")]
       [(list 'or (list 'has '?node :resource/label words) (list 'has '?node :resource/tags words))])))
 
-(defn mentions? [text sym] (str/includes? text (str sym)))
+(defn mentions?
+  "Whether a query uses `sym` itself, not just a longer name or a string with it in.
+  Not when it can't be read, which `ask` reports."
+  [text sym]
+  (boolean (some #{sym} (tree-seq coll? seq (try (clauses text) (catch :default _ nil))))))
 
 (defn- pick [db where rules sym attr]
   (when (some #{sym} (tree-seq coll? seq where))

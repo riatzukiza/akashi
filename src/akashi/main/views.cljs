@@ -11,6 +11,7 @@
             [datascript.core :as d]
             [re-frame.core :as rf]
             [re-posh.core :as rp]
+            [reagent.core :as r]
             [reagent.ratom :as ratom :refer-macros [reaction]]))
 
 (def for-windows
@@ -150,6 +151,7 @@
                       :live?    (some? l)
                       :saved?   (some? s)
                       :changed? (boolean (and l s (not (desktop/same? l s))))
+                      :resized? (boolean (and l s (desktop/resized? l s)))
                       :count    (count (desktop/windows (or l s)))
                       :panels?  (boolean (some detached (desktop/panels (or l s))))}))]
      {:i3? (some? live)
@@ -210,6 +212,14 @@
 (def ^:private patience "In ms. All windows wait while a query runs." 1000)
 
 (defonce ^:private too-slow (atom #{})) ; queries not to try again on every change
+(defonce ^:private retries (r/atom {}))  ; {query n}, for the views waiting on its answer
+
+(rf/reg-fx
+ :query/retry ; one graph view may ask for it while others still show that it was too slow
+ (fn [query]
+   (when (@too-slow query)
+     (swap! too-slow disj query)
+     (swap! retries update query inc))))
 
 (defn- in-time
   "Calls `f`, but not for longer than `patience`: a timeout of vm interrupts anything."
@@ -232,13 +242,14 @@
  :rule/found ; by query, so that graph views asking the same share the answer
  (fn [_ [_ query]]
    (doto (reaction
+          @(r/cursor retries [query])
           (find-in @session/graph query
                    ;; only what the query is about, or it would be asked again on every click
                    (cond-> {}
                      (graphs/mentions? query '?selected) (assoc :selected @(rf/subscribe [:selected]))
                      (graphs/mentions? query 'recent)    (assoc :now @(rf/subscribe [:now]))
                      (graphs/mentions? query '?now)      (assoc :now @(rf/subscribe [:now])))))
-     ;; so turning a rule off and on tries it once more
+     ;; no longer asked by any view, so the next to ask starts afresh
      (ratom/add-on-dispose! (fn [_] (swap! too-slow disj query))))))
 
 (rf/reg-sub-raw

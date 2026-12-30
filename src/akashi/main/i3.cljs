@@ -70,13 +70,18 @@
                                (process-of id) (conj ["window of" (process-of id)]))))))
    settled))
 
-(defn- learn-pids! [windows]
-  (js/Promise.all
-   (for [{:keys [id xid]} windows :when (not (contains? (:pids @state) id))]
-     (-> (util/exec "xprop" ["-id" (str xid) "_NET_WM_PID"] {:timeout 2000})
-         (.catch (constantly ""))
-         (.then #(swap! state assoc-in [:pids id]
-                        (some-> (re-find #"= (\d+)" %) second js/parseInt)))))))
+(defn- ask-pid [xid] (util/exec "xprop" ["-id" (str xid) "_NET_WM_PID"] {:timeout 2000}))
+
+(defn learn-pids
+  "Resolves to `known` with the pids of new windows, nil for one that has none. Those
+  for which `ask` fails are left out, to be asked about again."
+  [known windows ask]
+  (.then (js/Promise.all
+          (for [{:keys [id xid]} windows :when (not (contains? known id))]
+            (.then (ask xid)
+                   (fn [answer] [id (some-> (re-find #"= (\d+)" answer) second js/parseInt)])
+                   (constantly nil))))
+         #(into known (remove nil?) %)))
 
 (defn- record! [live]
   (let [windows (mapcat desktop/windows live)
@@ -85,9 +90,10 @@
     (swap! state #(-> %
                       (update :pids select-keys ids)
                       (update :first-seen (fn [seen] (into {} (map (juxt identity (fn [id] (seen id now)))) ids)))))
-    (.then (learn-pids! windows)
-           (fn []
-             (let [{:keys [first-seen pids]} @state
+    (.then (learn-pids (:pids @state) windows ask-pid)
+           (fn [pids]
+             (swap! state assoc :pids pids)
+             (let [{:keys [first-seen]} @state
                    processes (into {} (map (juxt (comp :process/pid :attrs) :resource/id))
                                    (store/resources-from :processes))]
                (store/reconcile! :i3 (snapshots (settled live store/resource first-seen now)

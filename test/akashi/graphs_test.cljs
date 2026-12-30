@@ -87,4 +87,16 @@
     (fs/writeFileSync file "[{:id 1}]")
     (is (nil? (store/load! file graphs/valid?)))
     (is (= "[{:id 1}]" (str (fs/readFileSync (str file ".damaged")))) "set aside")
+    (testing "one that can't be read may be fine, so it stays"
+      (fs/mkdirSync file)
+      (is (thrown? js/Error (store/load! file graphs/valid?)))
+      (is (fs/existsSync file)))
     (fs/rmSync dir #js {:recursive true})))
+
+(deftest only-the-very-symbol-is-a-mention
+  (is (graphs/mentions? "(near ?selected ?node)" '?selected))
+  (is (graphs/mentions? "(not [(= ?x ?selected)])" '?selected))
+  (is (not (graphs/mentions? "(near ?selected-file ?node)" '?selected)))
+  (is (not (graphs/mentions? "(has ?node :file/path \"?selected\")" '?selected)))
+  (is (not (graphs/mentions? "what about ?selected" '?selected)) "plain words")
+  (is (not (graphs/mentions? "(near ?selected" '?selected)) "unreadable"))

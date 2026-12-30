@@ -33,8 +33,8 @@
                 :button (if i3? "Add" "Save open panels")}
      #(dispatch! [:workspaces/add %])]))
 
-(defn- status [{:keys [live? changed? output]}]
-  [:span.count (cond (not live?) "not open" changed? "changed" :else output)])
+(defn- status [{:keys [live? changed? resized? output]}]
+  [:span.count (cond (not live?) "not open" changed? "changed" resized? "resized" :else output)])
 
 ;; --- in the sidebar ----------------------------------------------------------
 
@@ -128,7 +128,7 @@
 
 (defn- workspace [_ _ _ _]
   (let [renaming? (r/atom false)]
-    (fn [picked {:keys [name live? saved? changed? focused? panels?] :as w} names i3?]
+    (fn [picked {:keys [name live? saved? changed? resized? focused? panels?] :as w} names i3?]
       [:section.workspace {:class (when focused? "current") :aria-label (str "Workspace " name)}
        (if @renaming?
          [name-form {:label "Name" :button "Rename" :initial name :done #(reset! renaming? false)}
@@ -139,8 +139,8 @@
           [status w]
           (when (or live? (not i3?))
             [tool :save (if saved? "Remember it as it is now" "Remember this workspace")
-             {:disabled (and saved? i3? (not changed?)) :on-click #(dispatch! [:workspaces/save name])}])
-          (when (and saved? (or changed? (not live?)))
+             {:disabled (and saved? i3? (not changed?) (not resized?)) :on-click #(dispatch! [:workspaces/save name])}])
+          (when (and saved? (or changed? resized? (not live?)))
             [tool :restart (if live? "Put it back as remembered" "Bring it back")
              {:on-click #(dispatch! [:workspaces/open name])}])
           (when panels?

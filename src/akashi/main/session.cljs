@@ -3,7 +3,8 @@
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :desktop/send and :desktop/gather, are registered in core."
+  :window/open, :window/close, :desktop/send, :desktop/rename and :desktop/gather, are
+  registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
             [akashi.projection :as projection]
@@ -179,8 +180,16 @@
      (= from to)      nil
      (unusable db to) (complain db (unusable db to))
      :else
-     (cond-> {:db (update db :workspaces (partial mapv #(cond-> % (= from (:name %)) (assoc :name to))))}
-       (desktop/by-name (:desktop db) from) (assoc :desktop/send [(desktop/rename from to)])))))
+     (if (desktop/by-name (:desktop db) from)
+       {:desktop/rename {:from from :to to :on-success [:workspaces/renamed from to]}}
+       {:dispatch [:workspaces/renamed from to]}))))
+
+(rf/reg-event-db
+ :workspaces/renamed ; only once i3 agreed, or the two would no longer be the same one
+ (fn [db [_ from to]]
+   (cond-> db
+     (not (desktop/by-name (:workspaces db) to))
+     (update :workspaces (partial mapv #(cond-> % (= from (:name %)) (assoc :name to)))))))
 
 (rf/reg-event-db
  :workspaces/forget ; its windows stay as they are
@@ -331,7 +340,8 @@
  (fn [db [_ id]]
    (cond-> db
      (spare-graph? db (graphs/panel id))
-     (update :graphs (partial filterv #(not= id (:id %)))))))
+     (-> (update :graphs (partial filterv #(not= id (:id %))))
+         (update :workspaces (partial mapv #(desktop/without-panel % (graphs/panel id))))))))
 
 (defn- reg-change!
   "An event about one graph view: [event graph-id & args]."
@@ -348,10 +358,15 @@
 (reg-change! :rule/add graphs/add-rule)
 (reg-change! :rule/remove
              (fn [graph rule] (update graph :rules (partial filterv #(not= rule (:id %))))))
-(reg-change! :rule/change
-             (fn [graph rule changes]
-               (update graph :rules graphs/change rule merge
-                       (select-keys changes [:does :query :color :on?]))))
+
+(rf/reg-event-fx
+ :rule/change ; turning one on is asking to try it, even if it took too long before
+ (fn [{:keys [db]} [_ id rule changes]]
+   (let [changes (select-keys changes [:does :query :color :on?])
+         db      (update db :graphs graphs/change id update :rules graphs/change rule merge changes)]
+     (cond-> {:db db}
+       (:on? changes)
+       (assoc :query/retry (:query (graphs/by-id (:rules (graphs/by-id (:graphs db) id)) rule)))))))
 
 ;; --- shared by all graph views -----------------------------------------------
 

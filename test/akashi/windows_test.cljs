@@ -225,10 +225,28 @@
   (is (not (session/from-windows :command/done)))
   (is (not (session/from-windows :session/start))))
 
+(deftest a-rule-turned-on-again-is-tried-again
+  (async done
+    (let [query "[?node :resource/id ?a] [?b :resource/id ?c] [?d :resource/id ?e] [(not= ?a ?c ?e)]"
+          found (fn [] [(get-in @shown [1 1 1]) (get-in @shown [1 2 1])])]
+      (steps done
+        [#(start! (mapv (fn [n] (note n "x")) (range 1 3000)))
+         #(do (rf/dispatch-sync [:rule/add 1 {:does :light :query query}])
+              (rf/dispatch-sync [:graph/add 1])
+              (feeds/watch! 1 1 [:graph/found 1])
+              (feeds/watch! 1 2 [:graph/found 2]))
+         #(do (is (every? (comp (partial re-find #"too long") :error) (found)))
+              (rf/dispatch [:timeline/seek 3]))
+         #(do (is (every? :error (found)) "not by itself, though it would be quick now")
+              (rf/dispatch [:rule/change 1 1 {:on? false}]))
+         #(rf/dispatch [:rule/change 1 1 {:on? true}])
+         #(is (= [{:nodes 3 :edges nil} {:nodes 3 :edges nil}] (found)) "also where it stayed on")]))))
+
 (def ^:private effects (atom []))
 
 (deftest workspaces-come-and-go
   (rf/reg-fx :desktop/send (fn [commands] (swap! effects conj commands)))
+  (rf/reg-fx :desktop/rename (fn [wanted] (swap! effects conj wanted)))
   (rf/reg-fx :desktop/gather (fn [wanted] (swap! effects conj wanted)))
   (rf/reg-fx :window/close (fn [panels] (swap! effects conj panels)))
   (async done
@@ -266,13 +284,19 @@
             (rf/dispatch [:window/move "window:7@1" "a \"b\""])
             (rf/dispatch [:window/layout "window:7@1" "tabbed; exec sh"])
             (rf/dispatch [:window/focus "window:9@1"])
-            (rf/dispatch [:workspaces/rename "1" "one"])
-            (rf/dispatch [:workspaces/close "one"]))
+            (rf/dispatch [:workspaces/rename "1" "one"]))
          #(testing "only known windows, and only what is meant for them"
             (is (= [["[con_id=7] move --no-auto-back-and-forth container to workspace \"a \\\"b\\\"\""]
-                    ["rename workspace \"1\" to \"one\""]
-                    [:reader]]
+                    {:from "1" :to "one" :on-success [:workspaces/renamed "1" "one"]}]
                    @effects))
+            (is (true? (:saved? (of "1"))) "i3 may still refuse")
+            (reset! effects [])
+            (rf/dispatch [:workspaces/renamed "1" "one"])
+            (rf/dispatch [:workspaces/rename "alone" "solo"])
+            (rf/dispatch [:workspaces/close "one"]))
+         #(do
+            (is (= [[:reader]] @effects))
+            (is (= [false true true] (map (comp boolean :saved? of) ["alone" "solo" "one"])))
             (is (re-find #"no longer open" (get-in @shown [1 2 :text])))
             (rf/dispatch [:desktop/seen nil])
             (rf/dispatch [:workspaces/save "panels"]))

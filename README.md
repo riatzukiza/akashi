@@ -86,7 +86,8 @@ user data directory, for example to try things out without touching your real lo
 
 "+" above a graph adds another that starts out the same. Each has its own name, filters,
 layout and camera; the selection, the search and the moment on the timeline are shared.
-They are kept in `graphs.edn` beside the log.
+Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Layout and camera
+are not: they last as long as the window that shows the graph.
 
 "Filters" chooses the kinds a graph shows, and takes rules. A rule finds something and
 then shows only that, hides it, puts it in the spotlight, or colors it. Several "Show
@@ -116,7 +117,7 @@ With the [i3](https://i3wm.org) window manager it is an i3 workspace, and Akashi
 remember it. ↗ beside "Workspaces" in the overview opens a map of them all.
 
 - The disk icon remembers what is on a workspace and how it is split. "Put it back as
-  remembered" undoes what changed; clicking one that is not open brings it back.
+  remembered" undoes what changed, sizes included; clicking one that is not open brings it back.
 - Click a window on the map to go to it, move it, let it float, close it, or change how it
   shares its container. Or drag it to another workspace.
 - Akashi's panels are opened when needed. Other programs are not started: a window that was

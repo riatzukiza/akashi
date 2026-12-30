@@ -146,6 +146,18 @@
   (let [f (juxt (comp shape :tiled) (comp set (partial map shape) :floating))]
     (= (f (remember live)) (f saved))))
 
+(defn- sizes-differ? [a b]
+  (and (:parts a) (:parts b)
+       (or (and (#{"splith" "splitv"} (:layout a)) ; tabs all have the same room
+                ;; i3 sets sizes in whole percents, so a little off is as remembered
+                (some #(<= 2 (abs %)) (map - (:shares a) (:shares b))))
+           (some true? (map sizes-differ? (:parts a) (:parts b))))))
+
+(defn resized?
+  "Whether a workspace is as remembered but for its sizes."
+  [live saved]
+  (boolean (and (same? live saved) (sizes-differ? (:tiled (remember live)) (:tiled saved)))))
+
 ;; --- bringing back -----------------------------------------------------------
 
 (defn claim
@@ -190,6 +202,16 @@
           :shares (mapv #(/ (* 100 (second %)) total) parts)
           :parts  (mapv first parts)})
        n])))
+
+(defn without-panel
+  "For when a graph is closed: the next one may get its id."
+  [saved panel]
+  (let [keep? #(not= panel (:panel %))]
+    (if (every? keep? (windows saved))
+      saved
+      (-> saved
+          (update :tiled #(when % (first (fill % 0 (mapv (fn [leaf] (when (keep? leaf) leaf)) (leaves %))))))
+          (update :floating (partial filterv keep?))))))
 
 (defn quoted [text] (str "\"" (str/replace text #"[\\\"]" "\\$&") "\""))
 

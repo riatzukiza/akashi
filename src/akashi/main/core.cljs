@@ -88,6 +88,9 @@
       (.catch #(rf/dispatch [:toast/error (str "i3 didn't do that: " (ex-message %))]))))
 
 (rf/reg-fx :desktop/send (fn [commands] (or-toast! (i3/send! commands))))
+(rf/reg-fx :desktop/rename
+           (fn [{:keys [from to on-success]}]
+             (or-toast! (.then (i3/send! [(desktop/rename from to)]) #(rf/dispatch on-success)))))
 (rf/reg-fx :desktop/gather (fn [wanted] (or-toast! (i3/gather! windows/panel-of wanted))))
 
 (defn- start-adapters! []

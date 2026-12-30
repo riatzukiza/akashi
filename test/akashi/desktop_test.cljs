@@ -8,7 +8,7 @@
             [akashi.event :as event]
             [akashi.main.i3 :as i3]
             [clojure.string :as str]
-            [cljs.test :refer [deftest is testing]]))
+            [cljs.test :refer [async deftest is testing]]))
 
 (defn- win [xid class & {:as more}]
   (merge {:id xid :window xid :type "con" :name (str "title " xid) :nodes [] :floating_nodes []
@@ -55,6 +55,46 @@
     (is (not (desktop/same? (assoc (second live) :name "work") saved)))
     (is (desktop/valid? [(desktop/of-panels "a" #{}) (desktop/of-panels "b" #{:reader})
                          (desktop/of-panels "c" #{:reader :main})]))))
+
+(deftest sizes-are-compared-on-their-own
+  (let [saved   (desktop/remember (first live))
+        resized #(assoc-in (first live) (into [:tiled :parts] %1) %2)]
+    (is (not (desktop/resized? (first live) saved)))
+    (is (not (desktop/resized? (resized [0 :share] 26) saved)) "i3 rounds")
+    (is (desktop/resized? (resized [0 :share] 40) saved))
+    (is (desktop/same? (resized [0 :share] 40) saved))
+    (is (not (desktop/resized? (resized [1 :parts 0 :share] 90) saved)) "tabs")))
+
+(deftest a-closed-graph-is-forgotten
+  (let [saved {:name "a" :floating [{:panel :graph-2} {:panel :main}]
+               :tiled {:layout "splith" :shares [20 20 60]
+                       :parts [{:panel :graph-2} {:panel :reader}
+                               {:layout "tabbed" :shares [50 50] :parts [{:panel :graph-2} {:class "x"}]}]}}
+        left  (desktop/without-panel saved :graph-2)]
+    (is (= {:name "a" :floating [{:panel :main}]
+            :tiled {:layout "splith" :shares [25 75] :parts [{:panel :reader} {:class "x"}]}}
+           left))
+    (is (desktop/valid? [left]))
+    (is (= left (desktop/without-panel left :graph-2)))
+    (is (= {:name "b" :tiled nil :floating []}
+           (desktop/without-panel (desktop/of-panels "b" #{:graph-2}) :graph-2)))))
+
+(deftest a-pid-that-could-not-be-asked-for-is-asked-again
+  (async done
+    (let [windows [{:id "a" :xid 1} {:id "b" :xid 2} {:id "c" :xid 3} {:id "d" :xid 4}]
+          asked   (atom [])
+          ask     (fn [xid]
+                    (swap! asked conj xid)
+                    (case xid
+                      1 (js/Promise.resolve "_NET_WM_PID(CARDINAL) = 42")
+                      2 (js/Promise.resolve "_NET_WM_PID:  not found.")
+                      (js/Promise.reject (js/Error. "timed out"))))]
+      (-> (i3/learn-pids {"d" 7} windows ask)
+          (.then (fn [pids]
+                   (is (= {"a" 42 "b" nil "d" 7} pids))
+                   (reset! asked [])
+                   (i3/learn-pids pids windows ask)))
+          (.then (fn [_] (is (= [3] @asked)) (done)))))))
 
 (deftest which-window-is-meant
   (let [saved  (desktop/remember (first live))
