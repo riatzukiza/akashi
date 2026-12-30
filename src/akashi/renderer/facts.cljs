@@ -25,8 +25,8 @@
                                :warn ["changes requested" "action_required" "action required" "triage" "medium" "moderate"
                                       "warning"]
                                :busy ["pending" "expected" "in_progress" "in progress" "queued" "waiting" "requested"
-                                      "paused" "removing"]
-                               :done ["merged" "published"]}
+                                      "paused" "removing" "unresolved"]
+                               :done ["merged" "published" "resolved"]}
                  word words]
              [word tone])))
 
@@ -60,7 +60,7 @@
 (def ^:private order
   "What comes first. The rest follows by name."
   (zipmap [:docker/status :docker/oom? :docker/unhealthy? :process/zombie?
-           :github/severity :github/state :github/draft? :github/failing? :github/status
+           :github/severity :github/state :github/draft? :github/outdated? :github/failing? :github/status
            :github/conclusion :github/busy? :github/verdict :github/checks :github/conflicting?
            :github/decision :github/archived? :git/current? :git/changes
            :git/head :git/branch :github/branch :github/default-branch
@@ -123,6 +123,7 @@
       :github/conclusion   (state v)
       :github/checks       (assoc (state v "checks") :title (str "Checks: " (words v)))
       :github/draft?       (on :off "draft")
+      :github/outdated?    (on :off "outdated")
       :github/failing?     (on :bad "failing")
       :github/conflicting? (on :warn "conflicts")
       :github/busy?        (on :busy "busy")
@@ -131,6 +132,7 @@
       :github/author       (detail :person (cond-> v (:github/yours? entity) (str " (you)")) "Author")
       :github/branch       (detail :branch v "Branch")
       :github/default-branch     (detail :branch v "Default branch")
+      :github/line               (detail :number (str "line " v) "Line in the file")
       :github/comments           (detail :comment v "Comments")
       :github/open-issues        (detail :issue v "Open issues")
       :github/open-pull-requests (detail :pull-request v "Open pull requests")

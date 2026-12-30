@@ -242,7 +242,7 @@
         [[:play "Start" (cmd :docker/start)]
          [:trash "Remove" (cmd :docker/remove)]])
 
-      (:github-repo :issue :pull-request :comment :review :workflow :run :alert)
+      (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
       (when url [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
 
       :note
@@ -265,7 +265,7 @@
 
 (def ^:private has-detail
   #{:file :process :repo :branch :commit :container
-    :github-repo :issue :pull-request :comment :review :workflow :run :alert})
+    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert})
 
 (defn- toolbar
   "Every action in one row. Those that need text open a form under it, one at a time."

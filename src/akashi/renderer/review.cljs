@@ -97,8 +97,8 @@
 
 (defn- thread
   "With `hunk?`, the lines it is about come along, for when they are not around it."
-  [_ {:keys [resolved?]} & _]
-  (let [open? (r/atom (not resolved?))]
+  [_ {:keys [resolved? alone?]} & _]
+  (let [open? (r/atom (or alone? (not resolved?)))]
     (fn [id {:keys [path line start resolved? outdated? hunk comments]} & [hunk?]]
       [:div.thread {:class (when resolved? "resolved")}
        (when (or hunk? resolved? outdated?)
@@ -228,9 +228,10 @@
     (some tones [:bad :warn :busy :ok])))
 
 (defn- conversation [id talk threads]
-  [:div.talk
-   (for [c talk] ^{:key (:id c)} [said id c])
-   (for [t threads] ^{:key (:id t)} [thread id t true])])
+  (let [alone? (and (empty? talk) (= 1 (count threads)))]
+    [:div.talk
+     (for [c talk] ^{:key (:id c)} [said id c])
+     (for [t threads] ^{:key (:id t)} [thread id (assoc t :alone? alone?) true])]))
 
 (defn- pull-request [{:keys [files]}]
   (let [tab (r/atom (if (seq files) :files :talk))]

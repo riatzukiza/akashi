@@ -25,8 +25,8 @@
    :git/commit #{:repo}
    :git/fetch #{:repo}
    :git/switch #{:branch}
-   :github/open #{:github-repo :issue :pull-request :comment :review :workflow :run :alert}
-   :github/open-link #{:github-repo :issue :pull-request :comment :review :run :alert}
+   :github/open #{:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
+   :github/open-link #{:github-repo :issue :pull-request :comment :review :thread :run :alert}
    :docker/start #{:container}
    :docker/stop #{:container}
    :docker/restart #{:container}
@@ -157,7 +157,7 @@
                    :process                (processes/inspect r)
                    (:repo :branch :commit) (git/inspect r)
                    :container              (docker/logs r)
-                   (:github-repo :issue :pull-request :comment :review :workflow :run :alert) (review/inspect r)
+                   (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)
                    nil))))
       (.then (fn [found] (if (map? found) found {:text found})))
       (.catch (fn [e] {:error (ex-message e)}))))

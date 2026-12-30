@@ -11,6 +11,8 @@
    :missing ; a folder that containers mount but that is gone
    :project :package :namespace
    :github-repo :issue :pull-request :comment :review
+   :thread ; review comments about the same lines
+   :person ; who wrote something on GitHub, bots included
    :workflow :run :runner
    :alert ; a security alert or advisory
    :note])
