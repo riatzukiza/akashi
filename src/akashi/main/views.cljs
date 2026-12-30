@@ -2,6 +2,7 @@
   "Everything a window can show, worked out here from the one graph and session.
   Only what someone is watching is kept up to date."
   (:require ["vm" :as vm]
+            [akashi.contents :as contents]
             [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
             [akashi.health :as health]
@@ -21,7 +22,7 @@
     :search :search/results :problems/groups :focus
     :roots :status :live? :kind-counts
     :inspector :inspection :timeline :linking :toast :detached
-    :workspaces/list :workspaces/windows})
+    :workspaces/list :workspaces/map :workspaces/contents :look})
 
 ;; --- the graph, straight from DataScript -------------------------------------
 
@@ -116,7 +117,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspection :linking
-           :search :focus :toast :detached :workspaces :desktop]]
+           :search :focus :toast :detached :workspaces :desktop :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -138,29 +139,54 @@
 
 ;; --- workspaces --------------------------------------------------------------
 
+(defn- summary [live saved detached name]
+  (let [l (desktop/by-name live name) s (desktop/by-name saved name)]
+    {:name     name
+     :output   (:output l)
+     :visible? (boolean (:visible? l))
+     :focused? (boolean (:focused? l))
+     :live?    (some? l)
+     :saved?   (some? s)
+     :changed? (boolean (and l s (not (desktop/same? l s))))
+     :resized? (boolean (and l s (desktop/resized? l s)))
+     :count    (count (desktop/windows (or l s)))
+     :panels?  (boolean (some detached (desktop/panels (or l s))))}))
+
 (rf/reg-sub
  :workspaces/list ; those on screen and those only remembered, without what is in them
  :<- [:workspaces] :<- [:desktop] :<- [:detached]
  (fn [[saved live detached] _]
-   (let [summary (fn [name]
-                   (let [l (desktop/by-name live name) s (desktop/by-name saved name)]
-                     {:name     name
-                      :output   (:output l)
-                      :visible? (boolean (:visible? l))
-                      :focused? (boolean (:focused? l))
-                      :live?    (some? l)
-                      :saved?   (some? s)
-                      :changed? (boolean (and l s (not (desktop/same? l s))))
-                      :resized? (boolean (and l s (desktop/resized? l s)))
-                      :count    (count (desktop/windows (or l s)))
-                      :panels?  (boolean (some detached (desktop/panels (or l s))))}))]
-     {:i3? (some? live)
-      :all (mapv summary (distinct (map :name (concat live saved))))})))
+   {:i3? (some? live)
+    :all (mapv #(summary live saved detached %) (distinct (map :name (concat live saved))))}))
 
-(rf/reg-sub
- :workspaces/windows ; {name {:tiled :floating}} of those on screen
- :<- [:desktop]
- (fn [live _] (into {} (map (juxt :name #(select-keys % [:tiled :floating]))) live)))
+(rf/reg-sub-raw
+ :workspaces/past ; as the graph has them
+ (fn [_ _] (reaction (contents/workspaces @session/graph))))
+
+(rf/reg-sub-raw
+ :workspaces/map ; the same with their windows, at the moment shown
+ (fn [_ _]
+   (reaction
+    (if @(rf/subscribe [:live?])
+      (let [live  @(rf/subscribe [:desktop])
+            saved @(rf/subscribe [:workspaces])]
+        (update @(rf/subscribe [:workspaces/list]) :all
+                (partial mapv (fn [{:keys [name] :as w}]
+                                (merge w (select-keys (or (desktop/by-name live name)
+                                                          (desktop/recalled (desktop/by-name saved name)))
+                                                      [:tiled :floating]))))))
+      {:i3? true :past? true
+       :all (mapv #(assoc % :live? true :count (count (desktop/windows %)))
+                  @(rf/subscribe [:workspaces/past]))}))))
+
+(rf/reg-sub-raw
+ :workspaces/contents ; {window-id what runs in it and what that is connected to}
+ (fn [_ _]
+   (let [ids (reaction (into [] (comp (mapcat desktop/windows) (map :id))
+                             (:all @(rf/subscribe [:workspaces/map]))))]
+     (reaction
+      (let [db @session/graph]
+        (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))
 
 ;; --- derived -----------------------------------------------------------------
 

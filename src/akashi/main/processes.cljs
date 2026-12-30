@@ -132,6 +132,15 @@
 (defn signal! [resource signal]
   (.then (live-pid resource) #(process/kill % signal)))
 
+(defn command-line
+  "Live, and never logged: it may hold a password."
+  [resource]
+  (.then (live-pid resource)
+         (fn [pid]
+           (if linux?
+             (str/trim (str/replace (or (slurp (str "/proc/" pid "/cmdline")) "") "\u0000" " "))
+             (.then (util/exec "ps" ["-p" (str pid) "-o" "command="]) str/trim)))))
+
 (defn inspect [resource]
   (.then (live-pid resource)
          (fn [pid]

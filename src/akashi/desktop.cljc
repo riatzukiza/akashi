@@ -203,6 +203,32 @@
           :parts  (mapv first parts)})
        n])))
 
+(defn outline
+  "The layout of a workspace for the graph: containers with the ids of the windows in
+  them that `keep?` accepts. Sizes are rough, as each change is an event."
+  [{:keys [tiled]} keep?]
+  (letfn [(rough [node]
+            (if (:parts node)
+              (-> node
+                  (update :shares (partial mapv #(max 5 (* 5 (Math/round (double (/ % 5)))))))
+                  (update :parts (partial mapv rough)))
+              node))]
+    (when tiled
+      (some-> (fill (remember-node tiled) 0 (mapv #(when (keep? (:id %)) (:id %)) (leaves tiled)))
+              first rough))))
+
+(defn recalled
+  "A remembered workspace like one that is open, to be drawn."
+  [{:keys [tiled floating] :as saved}]
+  (let [n    (volatile! 0)
+        leaf (fn [{:keys [panel class]}]
+               (cond-> {:id    (str "remembered:" (vswap! n inc))
+                        :title (if panel (str "Akashi: " (str/capitalize (name panel))) (or class "A window"))}
+                 panel (assoc :panel panel)
+                 class (assoc :class class)))
+        tree (fn tree [node] (if (:parts node) (update node :parts (partial mapv tree)) (leaf node)))]
+    (assoc saved :tiled (some-> tiled tree) :floating (mapv leaf floating))))
+
 (defn without-panel
   "For when a graph is closed: the next one may get its id."
   [saved panel]

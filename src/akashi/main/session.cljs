@@ -3,7 +3,7 @@
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :desktop/send, :desktop/rename and :desktop/gather, are
+  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename and :desktop/gather, are
   registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
@@ -32,7 +32,7 @@
     :panel/detach
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
     :workspaces/open :workspaces/close
-    :desktop/show :window/focus :window/move :window/layout :window/float})
+    :desktop/show :window/look :window/focus :window/move :window/layout :window/float})
 
 (def ^:private stride 1000)
 
@@ -85,6 +85,7 @@
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
+   :look         nil     ; {:window id :commands {process-id text}} of the window zoomed in on
    :search       ""
    :focus        nil     ; [:cause | :project title] picked in the problems list
    :toast        nil
@@ -223,6 +224,16 @@
  :desktop/show
  (fn [{:keys [db]} [_ text]]
    (when (desktop/by-name (:desktop db) text) {:desktop/send [(desktop/show text)]})))
+
+(rf/reg-event-fx
+ :window/look ; at what runs in it right now
+ (fn [{:keys [db]} [_ id processes]]
+   (when (nil? (:cursor db))
+     {:window/look {:ids (take 100 processes) :on-result [:window/looked id]}})))
+
+(rf/reg-event-db
+ :window/looked
+ (fn [db [_ id commands]] (assoc db :look {:window id :commands commands})))
 
 (defn- reg-window!
   "An event about one window: [event window-id & args]. `f` gives i3 commands."

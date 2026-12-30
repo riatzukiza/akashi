@@ -111,7 +111,14 @@
       :docker/id           (detail :number (subs (str/replace v "sha256:" "") 0 12) v)
       :docker/lost-folders (listed :warn v)
 
-      :desktop/output (detail :desktop v "Screen")
+      :desktop/output   (detail :desktop v "Screen")
+      :desktop/visible? (on :ok "on screen")
+      :desktop/layout   (let [n (count (filter string? (tree-seq :parts :parts v)))]
+                          (detail (keyword (:layout v "window"))
+                                  (str n (if (= 1 n) " window" " windows"))
+                                  ({"splith" "Side by side" "splitv" "One below the other"
+                                    "tabbed" "As tabs" "stacked" "As a stack"} (:layout v))))
+      :window/floating? (on :off "floating")
 
       :project/packages       (detail :package v "Packages")
       :project/packages-shown (detail :eye (str v " shown") "Only these packages are on the graph")

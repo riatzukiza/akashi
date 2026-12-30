@@ -230,3 +230,26 @@
         "titles of other programs stay out of the log")
     (doseq [data recorded]
       (event/check {:event/seq 1 :event/at 1 :event/source :i3 :event/type :resource/observed :event/data data}))))
+
+(deftest a-layout-for-the-graph
+  (let [win       (fn [id & [share]] (cond-> {:id id :title "secret"} share (assoc :share share)))
+        workspace {:name "1" :output "eDP-1" :visible? true :floating [(win "f")]
+                   :tiled {:layout "splith"
+                           :parts [(win "a" 33) {:layout "tabbed" :share 67 :parts [(win "b" 50) (win "c" 50)]}]}}]
+    (is (= {:layout "splith" :shares [35 65] :parts ["a" {:layout "tabbed" :shares [50 50] :parts ["b" "c"]}]}
+           (desktop/outline workspace (constantly true))))
+    (is (= "a" (desktop/outline workspace #{"a"})) "nothing around a window on its own")
+    (is (nil? (desktop/outline workspace #{})))
+    (is (nil? (desktop/outline {:tiled nil} (constantly true))))
+    (let [[there floating] (i3/snapshots [(assoc workspace :windows [(win "f")])] {})]
+      (is (true? (get-in there [:attrs :desktop/visible?])))
+      (is (true? (get-in floating [:attrs :window/floating?])))
+      (is (not (re-find #"secret" (pr-str [there floating]))) "titles stay out of the log"))))
+
+(deftest a-remembered-workspace-can-be-drawn
+  (let [{:keys [tiled floating]}
+        (desktop/recalled {:tiled {:layout "splith" :shares [50 50] :parts [{:panel :timeline} {:class "Firefox"}]}
+                           :floating [{:class "Mpv"}]})]
+    (is (= ["Akashi: Timeline" "Firefox"] (map :title (:parts tiled))))
+    (is (= ["Mpv"] (map :title floating)))
+    (is (apply distinct? (map :id (concat (:parts tiled) floating))))))
