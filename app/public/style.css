@@ -401,6 +401,9 @@ pre {
 /* Emacs: the map of its frames, and all buffers beside it or below */
 .emacs { container-type: size; }
 .with-buffers { flex: 1; min-height: 0; display: flex; }
+.missing { flex: none; display: flex; align-items: center; gap: 8px; margin: 0; padding: 0 10px 6px; font-size: 12px; min-width: 0; }
+.missing .row-text { flex: 0 1 auto; }
+.missing .count { flex: none; }
 .buffers { flex: none; width: 250px; min-height: 0; display: flex; flex-direction: column; gap: 6px; padding: 0 8px 8px 2px; }
 .buffers ul { flex: 1; min-height: 0; margin: 0; padding: 0; overflow: hidden; list-style: none; display: grid; grid-auto-rows: 22px; align-content: start; column-gap: 8px; }
 .buffers li { min-width: 0; }

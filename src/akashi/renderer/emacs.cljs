@@ -129,6 +129,32 @@
                        :title (some #(when (= id (:id %)) (:name %)) buffers)}})
     all))
 
+(defn- add-folder [id]
+  [:button {:on-click #(dispatch! [:command/run {:command/type :workspace/add-folder-of :resource/id id}])}
+   "Add its folder…"])
+
+(defn- missing
+  "Says which of the files in view aren't on the graph, as a graph of several windows
+  can't show what it lacks."
+  [buffers]
+  (when-let [{:keys [id name file]} (first buffers)]
+    [:p.missing
+     [:span.row-text {:title file} name]
+     [:span.count (str (when (next buffers) (str "and " (dec (count buffers)) " more "))
+                       "not on the graph")]
+     [add-folder id]]))
+
+(defn- nothing
+  "Why the graph has nothing about a buffer, and what to do about that."
+  [{:keys [id graph? file elsewhere?]} past?]
+  (cond
+    past?      "Nothing else on the graph had to do with it."
+    graph?     "It will be on the graph once it has been open for 10 seconds."
+    elsewhere? [:<> "Its file isn't in a folder that you added, so it isn't on the graph. "
+                [add-folder id]]
+    file       "Akashi leaves files like this one out."
+    :else      "It isn't about a file, a folder or a process, so nothing on the graph has to do with it."))
+
 (defn panel []
   (r/with-let [wanted (r/atom nil)] ; [frame id] zoomed in on, either may be missing
     (let [{:keys [buffers past?] :as shown} (<sub [:emacs/map])
@@ -146,6 +172,12 @@
                                [elsewhere id])))]
       [:aside.desktop.emacs
        [bar shown focus node (by chosen) path #(reset! wanted %)]
+       (when-not (or past? chosen) ; a single window says so itself
+         [missing (->> (if-let [at (peek path)] [at] (mapcat desktop/windows all))
+                       (mapcat #(desktop/leaves %))
+                       (keep #(by (:buffer %)))
+                       (filter :elsewhere?)
+                       distinct)])
        [:div.with-buffers
         [tiles/stage
          {:wanted wanted :all all :focus focus
@@ -155,7 +187,7 @@
           :looks  (cond-> {:contents (<sub [:emacs/contents])
                            :selected (<sub [:selected])
                            :noun     ""
-                           :nothing  "Nothing else on the graph has to do with it."
+                           :nothing  #(nothing (by (:buffer %)) past?)
                            :facts    #(some-> (by (:buffer %)) about)
                            :status   (fn [{:keys [terminal? visible? xid]}]
                                        [:span.count (cond terminal? "in a terminal" (and xid (not visible?)) "not on screen")])}

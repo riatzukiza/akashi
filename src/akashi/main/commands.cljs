@@ -61,6 +61,7 @@
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
     :window/close   (str "Close the window “" (i3/title id) "”?")
+    :workspace/add-folder-of (str "Add the folder “" (emacs/folder-of id) "” to the graph? All files in it will be on it, and in the log.")
     :activity/forget-keys "Delete every key press that was recorded? What you used in i3 and Emacs stays."
     :buffer/close   (let [{:keys [name pid]} (emacs/buffer id)]
                       (str "Close “" name "” in Emacs?" (when pid " What runs in it ends too.")))
@@ -85,6 +86,10 @@
                (let [dir (fs/realpathSync dir)]
                  (when-not ((store/roots) dir)
                    [:workspace/root-added {:path dir}])))))
+
+    :workspace/add-folder-of (let [dir (emacs/folder-of (:resource/id cmd))]
+                               (when-not ((store/roots) dir)
+                                 [:workspace/root-added {:path dir}]))
 
     :workspace/remove-root (when ((store/roots) (:path cmd))
                              [:workspace/root-removed (pick cmd :path)])

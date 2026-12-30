@@ -29,7 +29,7 @@
        :edges (cond-> [] visits (conj ["visits" visits]) runs (conj ["runs" runs]))})))
 
 (defn- buffers
-  [found run {:keys [number] :as known}]
+  [found run {:keys [number added?] :as known}]
   (first
    (reduce (fn [[done taken] {:keys [name size pid file folder remote modified readonly] mode-of :mode :as b}]
              (let [{:keys [key label edges]} (about b known)
@@ -45,7 +45,8 @@
                              remote    (assoc :remote? true)
                              modified  (assoc :modified? true)
                              readonly  (assoc :readonly? true)
-                             ours?     (assoc :graph? true :label label :edges edges)))
+                             ours?     (assoc :graph? true :label label :edges edges)
+                             (and file (not remote) (not (added? file))) (assoc :elsewhere? true)))
                 (conj taken id)]))
            [[] #{}] found)))
 
@@ -64,7 +65,8 @@
 (defn state
   "The answer of emacs.el as {:version :pid :all frames :buffers [...]}. `known` has
   :path-id and :process-id, which give the id of a path or pid if that is on the graph, and
-  :number, which gives a number for a name, the same each time."
+  :number, which gives a number for a name, the same each time, and :added?, whether a path
+  is in a folder that you added."
   [{:keys [pid started version frames] found :buffers} known]
   (let [run  (str pid "-" started)
         all  (buffers found run known)

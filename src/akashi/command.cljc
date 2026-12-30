@@ -16,6 +16,7 @@
 (def ^:private fields
   {:workspace/add-root    []
    :workspace/remove-root [[:path :string]]
+   :workspace/add-folder-of on-resource ; the file in a buffer of Emacs
    :file/open             on-resource
    :file/reveal           on-resource
    :file/trash            on-resource

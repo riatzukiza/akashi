@@ -6,7 +6,8 @@
             ["path" :as path]
             [akashi.main.ignore :as ignore]
             [akashi.main.store :as store]
-            [akashi.main.util :as util]))
+            [akashi.main.util :as util]
+            [clojure.string :as str]))
 
 (def max-entries
   "Per root. Beyond this the graph stops being readable and watches get costly."
@@ -35,6 +36,23 @@
                       (when (not= p root)
                         [["in" (file-id (path/dirname p))]])))))
 
+(defn reachable?
+  "Whether a path is in a folder that was added, and not among what is skipped everywhere."
+  [p]
+  (when-let [root (root-of p)]
+    (not-any? ignored-names (str/split (path/relative root p) (re-pattern path/sep)))))
+
+(defn lineage
+  "Snapshots of a file or folder that isn't watched, as git ignores it or there are too many,
+  and of the folders it is in, up to one that is. With only their paths, so that they
+  differ from what the watcher says if it finds them after all."
+  [p]
+  (when-let [root (root-of p)]
+    (->> (iterate path/dirname p)
+         (take-while #(and (util/inside? root %) (not= :files (:source (store/resource (file-id %))))))
+         (map #(some-> (describe root %) (update :attrs select-keys [:file/path])))
+         (remove nil?))))
+
 (defn- known-under [root]
   (filter #(util/inside? root (get-in % [:attrs :file/path]))
           (store/resources-from :files)))
@@ -48,7 +66,7 @@
         repos   (atom #{root})
         hidden  (atom (ignore/existing root))
         ;; someone who adds an ignored folder by hand wants to see what is in it
-        filter? (not (contains? @hidden root))
+        filter? (not (ignore/ignored? root))
         enter-repo! (fn [p]
                       (when (and (not (@repos p)) (fs/existsSync (path/join p ".git")))
                         (swap! repos conj p)

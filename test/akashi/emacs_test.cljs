@@ -41,7 +41,8 @@
    :process-id {7 "process:7" 8 "process:8"}
    :window-id  {42 "window:42"}
    :client-id  {"/dev/pts/4" "process:9"}
-   :number     hash})
+   :number     hash
+   :added?     #(str/starts-with? % "/code")})
 
 (def ^:private open (emacs/state answer known))
 
@@ -56,6 +57,7 @@
     (is (= [1 4 5] (map :window (desktop/windows two))))
     (is (= [true nil nil] (map :focused? (desktop/windows two))))
     (is (:terminal? three))
+    (is (= [nil nil true nil nil nil] (map :elsewhere? (:buffers open))) "only what has a file somewhere else")
     (is (apply distinct? (map :id (:buffers open))))
     (is (= [true nil nil true nil true] (map :shown? (:buffers open))))
     (is (= [(:id two) (:id (first (:buffers open))) (:id (last (:buffers open)))]

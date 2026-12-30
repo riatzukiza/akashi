@@ -177,6 +177,9 @@ to, with a graph of what the buffers there are about.
   and to the buffers they show. So are buffers that are about something else on it: a file,
   a folder (Dired and Magit) or a process. Each once it has stayed as it is for 10 seconds.
   The others are only on the map, and show by their mode when you go back in time.
+- A file that is open is on the graph if it is in a folder you added, also when git ignores
+  it or the folder has too many files. For one that is somewhere else, Akashi offers to add
+  its folder.
 
 Akashi asks Emacs every 3 seconds through `emacsclient`, so the server has to run: a daemon,
 or `M-x server-start`. It adds nothing to Emacs and needs no package or setting. For a server
@@ -315,7 +318,7 @@ GitHub only enforces rulesets on public repositories and on paid plans.
 - The timeline goes back 30 days. On startup, older observations are dropped for good
   once there are 1,000 of them. Your notes, tags, connections and action history, and
   the last known state of every resource, are always kept.
-- Files ignored by git are left out, unless the folder you add is itself ignored.
+- Files ignored by git are left out, unless the folder you add is itself ignored, or they are open in Emacs.
 - 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each.
 - Commits are linked to files that still exist. After a rename, older commits stay with
   the old name. Merge commits are not linked to files.

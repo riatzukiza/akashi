@@ -28,6 +28,16 @@
          (into #{} (map #(path/resolve dir %))))
     (catch :default _ #{})))
 
+(defn ignored?
+  "Whether git ignores the whole of `dir`, as a repository around it may. One that is a
+  repository itself isn't: there its own rules count. By the rules alone, as a single
+  tracked file in it would otherwise make it look wanted."
+  [dir]
+  (try
+    (cp/execFileSync "git" (args dir ["check-ignore" "--no-index" "-q" dir]) #js {:timeout 10000 :stdio "ignore"})
+    true
+    (catch :default _ false)))
+
 (defn- check-in [repo paths]
   (js/Promise.
    (fn [resolve _]

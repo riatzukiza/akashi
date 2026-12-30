@@ -2,7 +2,7 @@
   "A map to zoom in on, of things that are split up like i3's workspaces: those, and the
   frames of Emacs. It always fits, see zoom.cljs. What differs is in `looks`: :contents of
   what the graph knows, :selected, :commands, :facts of a window in a line, :nothing to say
-  when there are none, :noun, :status of a workspace, and if things can be moved :drag,
+  when there are none, or a function of the window that gives that, :noun, :status of a workspace, and if things can be moved :drag,
   what a window is dragged as, and :drop! for what was dropped where."
   (:require [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
@@ -173,7 +173,7 @@
                  (when-not graph [:div.bar title])
                  (when facts [:p.count.tree-head.facts {:title facts} facts])
                  [close-up (update text :h - top (if graph 0 34)) about selected
-                  (when close? commands) (boolean (and close? graph)) nothing]])])
+                  (when close? commands) (boolean (and close? graph)) (if (fn? nothing) (nothing node) nothing)]])])
      (when graph
        [:div.tile-part.tile-graph {:key "graph" :style (at graph)}
         [graph/about id {:title title

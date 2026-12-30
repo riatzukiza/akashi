@@ -2,7 +2,9 @@
   "What is open in Emacs, by way of `emacsclient`, for which its server has to run. The
   names of buffers often say what you are reading or writing to whom, so like the titles of
   windows they are only kept in memory and never logged."
-  (:require ["process" :as process]
+  (:require ["fs" :as fs]
+            ["path" :as path]
+            ["process" :as process]
             [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
             [akashi.main.files :as files]
@@ -42,6 +44,14 @@
 
 (defn- on-graph [id] (when (store/resource id) id))
 
+(defn- path-id
+  "The id of a path that is on the graph, or can be: whatever is open in a folder you added
+  belongs there."
+  [p]
+  (when (or (= :files (:source (store/resource (files/file-id p))))
+            (and (files/reachable? p) (fs/existsSync p)))
+    (files/file-id p)))
+
 (defn- clients
   "{terminal pid} of the emacsclients in a terminal. Emacs doesn't say which is whose."
   [live]
@@ -61,13 +71,14 @@
                  before  (or (:settled @state) (emacs/recorded (store/resources-from :emacs)))
                  settled (emacs/settle before live (js/Date.now))]
              (swap! state assoc :settled settled)
-             (store/reconcile!
-              :emacs
-              (map #(apply store/snapshot %)
-                   (emacs/resources live settled
-                                    {:process-id by-pid
-                                     :window-id  #(some-> (i3/find-x %) :id on-graph)
-                                     :client-id  #(some-> (client-of %) by-pid)})))))))
+             (let [ours   (map #(apply store/snapshot %)
+                               (emacs/resources live settled
+                                                {:process-id by-pid
+                                                 :window-id  #(some-> (i3/find-x %) :id on-graph)
+                                                 :client-id  #(some-> (client-of %) by-pid)}))
+                   ;; what nobody else reports of the files that are open
+                   paths  (for [r ours, [rel id] (:edges r) :when (= "visits" rel)] (subs id (count "file:")))]
+               (store/reconcile! :emacs (concat (distinct (mapcat files/lineage paths)) ours)))))))
 
 (def ^:private patience "Restarting Emacs takes a moment." 3)
 
@@ -76,9 +87,10 @@
   []
   (.then (evaluate (rc/inline "akashi/main/emacs.el") 5000)
          (fn [answer]
-           (let [live (emacs/state (parse answer) {:path-id    (comp on-graph files/file-id)
+           (let [live (emacs/state (parse answer) {:path-id    path-id
                                                    :process-id (processes)
-                                                   :number     number!})]
+                                                   :number     number!
+                                                   :added?     (comp some? files/root-of)})]
              (swap! state assoc :live live :misses 0)
              live))))
 
@@ -160,3 +172,10 @@
                (-> setup
                    (update :layers (partial mapv #(assoc % :own (not (str/starts-with? (:dir %) home)))))
                    (update :packages (partial into {} (map (juxt :name #(dissoc % :name)))))))))))
+
+(defn folder-of
+  "The folder of the file in a buffer, to add to the graph."
+  [id]
+  (let [{:keys [file remote?]} (buffer id)]
+    (when (or remote? (nil? file)) (throw (js/Error. "That has no file on this computer")))
+    (fs/realpathSync (path/dirname file))))

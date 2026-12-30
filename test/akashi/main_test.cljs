@@ -415,6 +415,45 @@
             (.catch #(is (nil? %)))
             (.finally (fn [] (files/stop!) (rm dir) (done))))))))
 
+(deftest an-ignored-folder-you-add-is-shown
+  (async done
+    (let [dir  (tmp) root (with-store dir)
+          git! (fn [& args] (cp/execFileSync "git" (clj->js (into ["-C" dir] args)) #js {:stdio "ignore"}))
+          seen (fn [] (into #{} (map :resource/label) (store/resources-from :files)))]
+      ;; as when your home folder is a repository. One tracked file must not hide the others
+      (git! "init" "-q")
+      (fs/writeFileSync (path/join dir ".gitignore") "work\n")
+      (fs/mkdirSync (path/join root "inbox"))
+      (fs/writeFileSync (path/join root "tracked.md") "")
+      (git! "add" "-f" "work/tracked.md")
+      (fs/writeFileSync (path/join root "inbox" "today.md") "")
+      (files/sync-roots! (path/join dir "private") (fn [_ _]))
+      (-> (until 5000 #(= 4 (count (seen))))
+          (.then (fn [_] (is (= #{"work" "tracked.md" "inbox" "today.md"} (seen)))))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (files/stop!) (rm dir) (done)))))))
+
+(deftest what-is-open-is-shown-though-it-is-left-out
+  (let [dir (tmp) root (with-store dir) p #(apply path/join root %&)]
+    (fs/mkdirSync (p "out" "deep") #js {:recursive true})
+    (fs/writeFileSync (p "out" "deep" "a.txt") "x")
+    (store/reconcile! :files [(store/snapshot (files/file-id root) :directory "work" {:file/path root} [])])
+    (let [found (files/lineage (p "out" "deep" "a.txt"))]
+      (is (= ["a.txt" "deep" "out"] (map :resource/label found)) "up to what is watched")
+      (is (= [:file :directory :directory] (map :resource/kind found)))
+      (is (= #{["in" (files/file-id root)]} (:edges (last found))))
+      (store/reconcile! :emacs found)
+      (is (= 3 (count (files/lineage (p "out" "deep" "a.txt")))) "for as long as it is open")
+      (store/update! :files [(assoc-in (first found) [:attrs :file/size] 1)] [])
+      (is (empty? (files/lineage (p "out" "deep" "a.txt"))) "until the watcher finds it")
+      (store/reconcile! :emacs [])
+      (is (store/resource (files/file-id (p "out" "deep" "a.txt"))) "whose it then is"))
+    (is (files/reachable? (p "out" "deep" "a.txt")))
+    (is (not (files/reachable? (p ".git" "COMMIT_EDITMSG"))))
+    (is (not (files/reachable? (path/join dir "elsewhere.txt"))))
+    (is (empty? (files/lineage (path/join dir "elsewhere.txt"))))
+    (rm dir)))
+
 (deftest namespaces-are-read-for-both-platforms
   (is (= {:name "a.b" :needs #{[:cljs 'x.y] [:clj 'x.y] [:cljs 'z.core] [:clj 'z.core]
                                 [:clj 'only.clj] [:cljs 'only.cljs] [:macros 'm.n]
