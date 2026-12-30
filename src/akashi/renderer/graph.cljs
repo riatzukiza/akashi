@@ -45,8 +45,8 @@
                    :visibility #js {:attribute "visibility" :defaultValue "visible"}}})
 
 (def ^:private on-demand
-  "Relations only drawn while one of their ends is selected: a few people wrote
-  thousands of comments, all over the map."
+  "Relations only drawn while one of their ends is selected or found: a few people
+  wrote thousands of comments, all over the map."
   #{"written by"})
 
 (def ^:private directed
@@ -108,9 +108,10 @@
                   ;; the course of a conversation, which stays within one area
                   (= "follows" rel))
         on?   (or (nil? lit)
-                  (if selected
-                    (or (= from selected) (= to selected))
-                    (and (lit from) (lit to))))]
+                  (cond
+                    selected        (or (= from selected) (= to selected))
+                    (on-demand rel) (or (lit from) (lit to))
+                    :else           (and (lit from) (lit to))))]
     #js {:size  (if user? 0.5 0.15)
          :visibility (if (and (on-demand rel) (not (and lit on?))) "hidden" "visible")
          :head  (if (directed rel) "arrow" "none")

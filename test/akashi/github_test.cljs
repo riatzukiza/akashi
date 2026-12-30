@@ -8,7 +8,7 @@
             [akashi.main.files :as files]
             [akashi.main.github :as github]
             [akashi.main.store :as store]
-            [cljs.test :refer [deftest is testing]]
+            [cljs.test :refer [async deftest is testing]]
             [clojure.string :as str]))
 
 (deftest remotes
@@ -121,6 +121,25 @@
              (into {} (keep (fn [s] (when-let [p (health/problem (:attrs s))]
                                       [(:resource/id s) (:severity p)])))
                    all))))))
+
+(deftest threads-are-asked-for-in-groups
+  (async done
+    (let [graphql github/graphql
+          ask     @#'github/with-threads
+          sizes   (atom [])
+          pull    (fn [n] {:id (str "P" n) :reviewThreads {:totalCount (if (= 3 n) 0 1)}})]
+      (set! github/graphql
+            (fn [_ vars]
+              (swap! sizes conj (count vars))
+              (js/Promise.resolve {:nodes (for [[_ id] vars] {:id id :reviewThreads {:nodes [id]}})})))
+      (-> (js/Promise.resolve {:open {:nodes (map pull (range 50))} :merged {:nodes (map pull (range 50 70))}})
+          (.then ask)
+          (.then (fn [{:keys [open merged]}]
+                   (is (= [20 20 20 9] @sizes) "one has none")
+                   (is (= (for [n (range 70)] (when (not= 3 n) [(str "P" n)]))
+                          (map (comp :nodes :reviewThreads) (concat (:nodes open) (:nodes merged)))))))
+          (.catch #(is (nil? %)))
+          (.then (fn [] (set! github/graphql graphql) (done)))))))
 
 (deftest people-are-shared-between-repositories
   (let [by  (fn [id who] (store/snapshot id :comment id {:github/author who} [["on" "x#1"]]))

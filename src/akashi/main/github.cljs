@@ -348,6 +348,11 @@
      :secret-scanning (at "secret-scanning/alerts?state=open&per_page=50&hide_secret=true")
      :advisories      (at "security-advisories?per_page=30")}))
 
+(def ^:private pulls-at-once
+  "How many pull requests to ask the threads of in one go. With 50 threads of 20
+  comments each, all 70 could answer with more than `util/exec` takes."
+  20)
+
 (defn- with-threads
   "`pulls` with their review threads. Those are asked for separately, and only where
   there are any: GitHub charges for every pull request that might have some."
@@ -357,9 +362,11 @@
               id)]
     (if (empty? ids)
       (js/Promise.resolve pulls)
-      (.then (graphql threads-query (map #(vector "ids[]" %) ids))
-             (fn [{:keys [nodes]}]
-               (let [threads (into {} (map (juxt :id :reviewThreads)) nodes)
+      (.then (js/Promise.all
+              (into-array (for [group (partition-all pulls-at-once ids)]
+                            (graphql threads-query (map #(vector "ids[]" %) group)))))
+             (fn [answers]
+               (let [threads (into {} (comp (mapcat :nodes) (map (juxt :id :reviewThreads))) answers)
                      add     (fn [pull] (update pull :reviewThreads #(get threads (:id pull) %)))]
                  (update-vals pulls (fn [group] (update group :nodes #(mapv add %))))))))))
 
