@@ -2,6 +2,8 @@
   (:require ["electron" :refer [app dialog shell]]
             ["path" :as path]
             ["process" :as process]
+            [akashi.desktop :as desktop]
+            [akashi.graphs :as graphs]
             [akashi.main.commands :as commands]
             [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
@@ -9,12 +11,15 @@
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.github :as github]
+            [akashi.main.graphs :as saved]
+            [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
             [akashi.main.session :as session]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [akashi.main.windows :as windows]
             [re-frame.core :as rf]
+            [re-frame.db :as db]
             [re-posh.core :as rp]))
 
 (defonce ^:private pollers (atom {}))
@@ -58,6 +63,7 @@
     "process"   (poke! :processes)
     "git"       (poke! :git)
     "docker"    (poke! :docker)
+    "window"    (poke! :i3)
     nil))
 
 (rf/reg-fx
@@ -74,6 +80,18 @@
    (.then (commands/inspect id) #(rf/dispatch (conj on-result %)))))
 
 (rf/reg-fx :window/open windows/open!)
+(rf/reg-fx :window/close (fn [panels] (run! windows/close! panels)))
+
+(defn- or-toast! [promise]
+  (-> promise
+      (.then #(poke! :i3))
+      (.catch #(rf/dispatch [:toast/error (str "i3 didn't do that: " (ex-message %))]))))
+
+(rf/reg-fx :desktop/send (fn [commands] (or-toast! (i3/send! commands))))
+(rf/reg-fx :desktop/rename
+           (fn [{:keys [from to on-success]}]
+             (or-toast! (.then (i3/send! [(desktop/rename from to)]) #(rf/dispatch on-success)))))
+(rf/reg-fx :desktop/gather (fn [wanted] (or-toast! (i3/gather! windows/panel-of wanted))))
 
 (defn- start-adapters! []
   (sync-roots!)
@@ -88,6 +106,8 @@
                                    #(.then (git/poll!)
                                            (fn [] (set-status! :git {:state :ok}))))
            :deps      (util/poller 5000 deps/poll!)
+           :i3        (i3/start! {:panel-of  windows/panel-of
+                                  :on-change #(rf/dispatch [:desktop/seen %])})
            :github    (util/poller 5000
                                    #(github/poll!
                                      (fn [state detail]
@@ -115,13 +135,29 @@
   (.showErrorBox dialog "Akashi could not start" (or (ex-message e) (str e)))
   (.exit app 1))
 
+(defn- keep!
+  "Graph views and workspaces come back as they were. They are how you look at things,
+  not something that happened, so they are not in the log."
+  [k valid? what]
+  (let [file (path/join (.getPath app "userData") (str (name k) ".edn"))]
+    (when-let [before (saved/load! file valid?)] (rf/dispatch-sync [:saved/restore k before]))
+    (add-watch db/app-db [::keep k]
+               (fn [_ _ old new]
+                 (when-not (identical? (k old) (k new))
+                   (try (saved/save! file (k new))
+                        (catch :default e
+                          (rf/dispatch [:toast/error (str "Your " what " can't be saved: " (ex-message e))]))))))))
+
 (defn- start! []
   (try
     (store/open! (path/join (.getPath app "userData") "events.edn"))
     (rp/connect! session/conn)
     (windows/listen!)
     (windows/open! :main)
-    (-> (session/load! store/events)
+    (-> (let [loaded (session/load! store/events)] ; which first resets the session
+          (keep! :graphs graphs/valid? "graph views")
+          (keep! :workspaces desktop/valid? "workspaces")
+          loaded)
         (.then (fn []
                  (store/listen! #(rf/dispatch [:events/recorded %]))
                  (start-adapters!)))

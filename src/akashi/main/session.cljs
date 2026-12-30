@@ -2,9 +2,12 @@
   "What all windows share. app-db holds the log and what you are looking at: the
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
-  The effects that need Electron, :command/execute, :resource/look-up and
-  :window/open, are registered in core."
-  (:require [akashi.projection :as projection]
+  The effects that need Electron or i3, :command/execute, :resource/look-up,
+  :window/open, :window/close, :desktop/send, :desktop/rename and :desktop/gather, are
+  registered in core, and :query/retry in views."
+  (:require [akashi.desktop :as desktop]
+            [akashi.graphs :as graphs]
+            [akashi.projection :as projection]
             [datascript.core :as d]
             [re-frame.core :as rf]
             [re-posh.core :as rp]
@@ -23,8 +26,13 @@
   #{:timeline/seek :timeline/seek-event :timeline/live
     :resource/select :resource/inspect :draft/keep :link/start :link/cancel :command/run
     :toast/error :toast/dismiss
-    :filter/toggle-kind :filter/hide :filter/search :problems/focus
-    :panel/detach})
+    :filter/search :problems/focus
+    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide
+    :rule/add :rule/change :rule/remove
+    :panel/detach
+    :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
+    :workspaces/open :workspaces/close
+    :desktop/show :window/focus :window/move :window/layout :window/float})
 
 (def ^:private stride 1000)
 
@@ -74,7 +82,9 @@
    :inspection   nil
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :linking      nil     ; {:from id :rel text} while picking a target
-   :hidden-kinds #{}
+   :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
+   :workspaces   []      ; those remembered, see desktop.cljc
+   :desktop      nil     ; the workspaces i3 shows right now, nil without i3
    :search       ""
    :focus        nil     ; [:cause | :project title] picked in the problems list
    :toast        nil
@@ -105,10 +115,17 @@
 
 ;; --- windows -----------------------------------------------------------------
 
+;; The main window always keeps one graph.
+(defn- docked-graphs [{:keys [graphs detached]}]
+  (into #{} (comp (map (comp graphs/panel :id)) (remove detached)) graphs))
+
+(defn- spare-graph? [db panel]
+  (let [docked (docked-graphs db)] (and (docked panel) (< 1 (count docked)))))
+
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (#{:sidebar :inspector :timeline :reader} panel)
+   (when (or (#{:sidebar :inspector :timeline :reader :desktop} panel) (spare-graph? db panel))
      {:db (update db :detached conj panel) :window/open panel
       :fx [[:dispatch [:panel/moved panel]]]})))
 
@@ -122,6 +139,109 @@
  (fn [{:keys [db]} [_ panel]]
    (when (and (= :reader panel) (:selected db) (nil? (:cursor db)))
      {:dispatch [:resource/inspect (:selected db)]})))
+
+(rf/reg-event-db ; the same answer again must not wake every view
+ :desktop/seen
+ (fn [db [_ live]] (if (= live (:desktop db)) db (assoc db :desktop live))))
+
+;; --- workspaces --------------------------------------------------------------
+
+(defn- complain [db text] {:db (assoc db :toast {:error? true :text text})})
+
+(defn- unusable
+  "Why a new or renamed workspace can't be called `text`, or nil."
+  [{:keys [workspaces desktop]} text]
+  (or (desktop/problem text)
+      (when (or (desktop/by-name workspaces text) (desktop/by-name desktop text))
+        (str "There is a workspace “" text "” already"))))
+
+(rf/reg-event-fx
+ :workspaces/add ; without i3 there is nothing to fill it from later, so it starts full
+ (fn [{:keys [db]} [_ text]]
+   (if-let [problem (unusable db text)]
+     (complain db problem)
+     {:db (update db :workspaces desktop/put
+                  (desktop/of-panels text (when-not (:desktop db) (:detached db))))})))
+
+(rf/reg-event-fx
+ :workspaces/save ; as it is now
+ (fn [{:keys [db]} [_ text]]
+   (let [live (desktop/by-name (:desktop db) text)]
+     (cond
+       (desktop/problem text) (complain db (desktop/problem text))
+       live                   {:db (update db :workspaces desktop/put (desktop/remember live))}
+       (nil? (:desktop db))   {:db (update db :workspaces desktop/put
+                                           (desktop/of-panels text (:detached db)))}))))
+
+(rf/reg-event-fx
+ :workspaces/rename
+ (fn [{:keys [db]} [_ from to]]
+   (cond
+     (= from to)      nil
+     (unusable db to) (complain db (unusable db to))
+     :else
+     (if (desktop/by-name (:desktop db) from)
+       {:desktop/rename {:from from :to to :on-success [:workspaces/renamed from to]}}
+       {:dispatch [:workspaces/renamed from to]}))))
+
+(rf/reg-event-db
+ :workspaces/renamed ; only once i3 agreed, or the two would no longer be the same one
+ (fn [db [_ from to]]
+   (cond-> db
+     (not (desktop/by-name (:workspaces db) to))
+     (update :workspaces (partial mapv #(cond-> % (= from (:name %)) (assoc :name to)))))))
+
+(rf/reg-event-db
+ :workspaces/forget ; its windows stay as they are
+ (fn [db [_ text]] (update db :workspaces (partial filterv #(not= text (:name %))))))
+
+(rf/reg-event-fx
+ :workspaces/open
+ (fn [{:keys [db]} [_ text]]
+   (when-let [workspace (desktop/by-name (:workspaces db) text)]
+     {:fx (conj (mapv (fn [panel] [:dispatch [:panel/detach panel]])
+                      (sort (remove (conj (:detached db) :main) (desktop/panels workspace))))
+                [:dispatch [:workspaces/gather text]])})))
+
+(rf/reg-event-fx
+ :workspaces/gather ; once its panels are open, except one that can't be
+ (fn [{:keys [db]} [_ text]]
+   (when (:desktop db)
+     (when-let [workspace (desktop/by-name (:workspaces db) text)]
+       {:desktop/gather {:workspace workspace
+                         :others    (filterv #(not= text (:name %)) (:workspaces db))
+                         :panels    (filterv (conj (:detached db) :main) (desktop/panels workspace))}}))))
+
+(rf/reg-event-fx
+ :workspaces/close ; puts its panels back; other programs are left alone
+ (fn [{:keys [db]} [_ text]]
+   {:window/close (filterv (:detached db)
+                           (desktop/panels (or (desktop/by-name (:desktop db) text)
+                                               (desktop/by-name (:workspaces db) text))))}))
+
+(rf/reg-event-fx
+ :desktop/show
+ (fn [{:keys [db]} [_ text]]
+   (when (desktop/by-name (:desktop db) text) {:desktop/send [(desktop/show text)]})))
+
+(defn- reg-window!
+  "An event about one window: [event window-id & args]. `f` gives i3 commands."
+  [event f]
+  (rf/reg-event-fx
+   event
+   (fn [{:keys [db]} [_ id & args]]
+     (if-let [w (desktop/find-window (:desktop db) id)]
+       (when-let [commands (seq (apply f w args))] {:desktop/send commands})
+       (complain db "That window is no longer open")))))
+
+(reg-window! :window/focus (fn [{:keys [con]}] [(desktop/on con "focus")]))
+(reg-window! :window/float (fn [{:keys [con]}] [(desktop/on con "floating toggle")]))
+(reg-window! :window/move
+             (fn [{:keys [con]} to] (when-not (desktop/problem to) [(desktop/move con to)])))
+(reg-window! :window/layout ; of it and those it shares a container with
+             (fn [{:keys [con]} layout]
+               (when-let [word ({"splith" "splith" "splitv" "splitv" "tabbed" "tabbed" "stacked" "stacking"} layout)]
+                 [(desktop/on con "layout" word)])))
 
 ;; --- time travel -------------------------------------------------------------
 
@@ -210,14 +330,45 @@
 (rf/reg-event-db :toast/error (fn [db [_ text]] (assoc db :toast {:error? true :text text})))
 (rf/reg-event-db :toast/dismiss (fn [db _] (assoc db :toast nil)))
 
-;; --- filters -----------------------------------------------------------------
+;; --- graph views -------------------------------------------------------------
+
+(rf/reg-event-db :saved/restore (fn [db [_ k value]] (assoc db k value)))
+(rf/reg-event-db :graph/add (fn [db [_ from]] (update db :graphs graphs/add from)))
 
 (rf/reg-event-db
- :filter/toggle-kind
- (fn [db [_ kind]]
-   (update db :hidden-kinds #(if (% kind) (disj % kind) (conj % kind)))))
+ :graph/close
+ (fn [db [_ id]]
+   (cond-> db
+     (spare-graph? db (graphs/panel id))
+     (-> (update :graphs (partial filterv #(not= id (:id %))))
+         (update :workspaces (partial mapv #(desktop/without-panel % (graphs/panel id))))))))
 
-(rf/reg-event-db :filter/hide (fn [db [_ kinds]] (assoc db :hidden-kinds (set kinds))))
+(defn- reg-change!
+  "An event about one graph view: [event graph-id & args]."
+  [event f]
+  (rf/reg-event-db event (fn [db [_ id & args]]
+                           (update db :graphs #(apply graphs/change % id f args)))))
+
+(reg-change! :graph/rename (fn [graph text] (assoc graph :name text)))
+(reg-change! :graph/hide (fn [graph kinds] (assoc graph :hidden-kinds (set kinds))))
+(reg-change! :graph/toggle-kind
+             (fn [graph kind]
+               (update graph :hidden-kinds #(if (% kind) (disj % kind) (conj % kind)))))
+
+(reg-change! :rule/add graphs/add-rule)
+(reg-change! :rule/remove
+             (fn [graph rule] (update graph :rules (partial filterv #(not= rule (:id %))))))
+
+(rf/reg-event-fx
+ :rule/change ; turning one on is asking to try it, even if it took too long before
+ (fn [{:keys [db]} [_ id rule changes]]
+   (let [changes (select-keys changes [:does :query :color :on?])
+         db      (update db :graphs graphs/change id update :rules graphs/change rule merge changes)]
+     (cond-> {:db db}
+       (:on? changes)
+       (assoc :query/retry (:query (graphs/by-id (:rules (graphs/by-id (:graphs db) id)) rule)))))))
+
+;; --- shared by all graph views -----------------------------------------------
 
 (rf/reg-event-db :filter/search (fn [db [_ text]] (assoc db :search text)))
 

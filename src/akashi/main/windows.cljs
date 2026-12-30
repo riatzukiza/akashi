@@ -4,6 +4,7 @@
   (:require ["electron" :refer [app BrowserWindow dialog ipcMain webContents]]
             ["path" :as path]
             ["url" :as url]
+            [akashi.graphs :as graphs]
             [akashi.main.feeds :as feeds]
             [akashi.main.session :as session]
             [cljs.reader :as reader]
@@ -23,7 +24,13 @@
    :sidebar   {:title "Akashi: Overview" :width 320 :height 900 :minWidth 220 :minHeight 300}
    :inspector {:title "Akashi: Inspector" :width 440 :height 900 :minWidth 280 :minHeight 300}
    :reader    {:title "Akashi: Closer look" :width 1100 :height 950 :minWidth 420 :minHeight 300}
+   :desktop   {:title "Akashi: Workspaces" :width 460 :height 800 :minWidth 300 :minHeight 300}
    :timeline  {:title "Akashi: Timeline" :width 1000 :height 130 :minWidth 400 :minHeight 110}})
+
+(defn- shape [k]
+  (or (shapes k)
+      {:title (str "Akashi: Graph " (graphs/panel->id k))
+       :width 1200 :height 900 :minWidth 420 :minHeight 300}))
 
 (defn open? [k] (contains? @windows k))
 
@@ -31,6 +38,18 @@
   "The one you are using, for a dialog to belong to."
   []
   (or (.getFocusedWindow BrowserWindow) (:main @windows)))
+
+(defn panel-of
+  "Which of ours an X window is."
+  [xid]
+  (some (fn [[k ^js w]]
+          (when (and (not (.isDestroyed w)) (= xid (.readUInt32LE (.getNativeWindowHandle w) 0))) k))
+        @windows))
+
+(defn close!
+  "Closes a panel's window, which puts it back in the main one."
+  [k]
+  (when-let [^js w (when-not (= :main k) (@windows k))] (.close w)))
 
 (defn- closed! [k]
   (swap! windows dissoc k)
@@ -57,7 +76,7 @@
     (do (when (.isMinimized w) (.restore w))
         (.focus w))
     (let [w (BrowserWindow.
-             (clj->js (assoc (shapes k)
+             (clj->js (assoc (shape k)
                              :backgroundColor "#12161c"
                              :webPreferences {:preload          (path/join js/__dirname "preload.js")
                                               :contextIsolation true

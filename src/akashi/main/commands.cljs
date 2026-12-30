@@ -9,6 +9,7 @@
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.github :as github]
+            [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
             [akashi.main.review :as review]
             [akashi.main.store :as store]
@@ -42,7 +43,7 @@
 
 (defn- question
   "Asked by the main process, so no renderer code can skip it."
-  [{:command/keys [type] :keys [signal url]} {:resource/keys [label] :keys [attrs]}]
+  [{:command/keys [type] :keys [signal url] :resource/keys [id]} {:resource/keys [label] :keys [attrs]}]
   (case type
     :file/trash     (str "Move “" (:file/path attrs) "” to the trash?")
     ;; to git, staging a conflicted file means its conflict is resolved
@@ -56,6 +57,7 @@
     :docker/stop    (str "Stop container “" label "”?")
     :docker/restart (str "Restart container “" label "”?")
     :docker/remove  (str "Remove container “" label "”? Its writable layer is deleted.")
+    :window/close   (str "Close the window “" (i3/title id) "”?")
     :process/signal (when-not (= "SIGCONT" signal)
                       (str "Send " signal " to “" label "” (pid " (:process/pid attrs) ")?"))
     nil))
@@ -95,6 +97,9 @@
     :file/write  (do (files/write! r version text) nil)
 
     :process/signal (.then (processes/signal! r signal) (constantly nil))
+
+    ;; by what is open now: it may be too new to be on the graph
+    :window/close (i3/close! (:resource/id cmd))
 
     :git/stage-all (git-in r "add" "--all")
     :git/commit    (git-in r "commit" "-m" message)
@@ -155,6 +160,7 @@
                  (case kind
                    :file                   (files/preview r)
                    :process                (processes/inspect r)
+                   :window                 (i3/inspect r)
                    (:repo :branch :commit) (git/inspect r)
                    :container              (docker/logs r)
                    (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)

@@ -1,7 +1,8 @@
 (ns akashi.renderer.panels
   "The panels around the graph. Each needs nothing but the main process, so it works
   the same beside the graph and in a window of its own."
-  (:require [akashi.renderer.editor :refer [editor]]
+  (:require [akashi.renderer.desktop :as desktop]
+            [akashi.renderer.editor :refer [editor]]
             [akashi.renderer.facts :as facts]
             [akashi.renderer.icons :refer [icon mark]]
             [akashi.renderer.kinds :as kinds]
@@ -14,7 +15,7 @@
 
 (defn- date-time-of [ms] (.toLocaleString (js/Date. ms)))
 
-(defn- detach-button
+(defn detach-button
   "Moves a panel to its own window. Closing that window brings it back."
   [panel]
   (when (false? (some-> (<sub [:detached]) (contains? panel)))
@@ -23,35 +24,10 @@
                     :on-click   #(dispatch! [:panel/detach panel])}
      "↗"]))
 
-(defn- dot [kind]
+(defn dot [kind]
   [:span.dot {:style {:background (get-in kinds/style [kind :color])}}])
 
 ;; --- left: what is in the graph ----------------------------------------------
-
-(defn- kinds []
-  (let [counts (<sub [:kind-counts])
-        hidden (or (<sub [:hidden-kinds]) #{})]
-    [:section
-     [:h2 "Show"]
-     [:div.actions
-      (for [[label shown] kinds/presets
-            :let [others (remove shown kinds/order)
-                  only?  (= hidden (set others))]]
-        ^{:key label}
-        [:button {:aria-pressed only?
-                  :on-click     #(dispatch! [:filter/hide (when-not only? others)])}
-         (if only? "Show everything" label)])]
-     [:ul.kinds
-      (for [k kinds/order]
-        ^{:key k}
-        [:li
-         [:label
-          [:input {:type      "checkbox"
-                   :checked   (not (hidden k))
-                   :on-change #(dispatch! [:filter/toggle-kind k])}]
-          [dot k]
-          [:span.grow (get-in kinds/style [k :label])]
-          [:span.count (get counts k 0)]]])]]))
 
 (defn- basename [p] (last (remove str/blank? (str/split p #"[/\\]"))))
 
@@ -59,7 +35,7 @@
   (let [status (<sub [:status])
         live?  (<sub [:live?])]
     [:section
-     [:h2 "Workspace"]
+     [:h2 "Folders"]
      [:ul.roots
       (for [root (sort (<sub [:roots]))]
         ^{:key root}
@@ -173,8 +149,8 @@
    [search-box]
    [search-results]
    [problems]
+   [desktop/section detach-button]
    [roots]
-   [kinds]
    [adapter-problems]
    (when (<sub [:live?])
      [:section [:h2 "New note"] [new-note nil]])])
@@ -205,9 +181,9 @@
   [:button.tool (merge {:aria-label label :title label} attrs) [icon k]])
 
 (defn- actions
-  "What can be done to it, as [icon label command], or [icon label form] with the
-  keyword of one of the `forms`."
-  [{:resource/keys [id kind] :docker/keys [status] :git/keys [current?]
+  "What can be done to it, as [icon label command], [icon label event], or
+  [icon label form] with the keyword of one of the `forms`."
+  [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
     :process/keys [zombie?] :github/keys [url]}]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))]
     (case kind
@@ -245,6 +221,13 @@
       (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
       (when url [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
 
+      :desktop
+      [[:eye "Go there" [:desktop/show label]]]
+
+      :window
+      [[:eye "Go to this window" [:window/focus id]]
+       [:trash "Close this window" (cmd :window/close)]]
+
       :note
       [[:trash "Delete note" (cmd :knowledge/remove-note)]]
 
@@ -264,7 +247,7 @@
       :note   [new-note id {:done done :auto-focus true}])))
 
 (def ^:private has-detail
-  #{:file :process :repo :branch :commit :container
+  #{:file :process :repo :branch :commit :container :window
     :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert})
 
 (defn- toolbar
@@ -280,7 +263,7 @@
                         {:aria-expanded (= does @open)
                          :on-click      #(swap! open (fn [now] (when (not= now does) does)))}
                         {:class    (when (#{:trash :kill} k) "danger")
-                         :on-click #(command! does)})])
+                         :on-click #(if (vector? does) (dispatch! does) (command! does))})])
             own    (when (= :present state) (actions entity))]
         [:div.tools
          [:div.toolbar
@@ -552,4 +535,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:sidebar sidebar :inspector inspector :timeline timeline :reader reader})
+(def panels {:desktop desktop/desktop :sidebar sidebar :inspector inspector :timeline timeline :reader reader})
