@@ -12,7 +12,7 @@
   (merge {:resource/id id :resource/kind :solution :resource/label id :race/race "O02" :race/version 1
           :race/case "O02-1" :race/state state :race/cost cost :race/at at :race/by by} more))
 
-(defn- one-case [& solutions] (-> (race/board (cons the-case solutions) {}) :cases first))
+(defn- one-case [& solutions] (-> (race/board (cons the-case solutions) {} []) :cases first))
 
 (deftest records-follow-each-other
   (let [{:keys [steps record saved to-beat]}
@@ -37,15 +37,15 @@
   (let [{:keys [people totals]}
         (race/board [the-case (solution "a" "merged" 35 1 "me" :race/yours? true) (solution "b" "merged" 31 2 "you")
                      (solution "c" "open" 30 3 "me") (solution "d" "staged" 28 3 "me")
-                     (solution "opt" "merged" nil 4 "you" :race/case nil)] {})]
+                     (solution "opt" "merged" nil 4 "you" :race/case nil)] {} [])]
     (is (= [["me" 100 0 1] ["you" 100 1 0]] (sort (map (juxt :login :points :records :claims) people)))
         "claims earn nothing, nor does what has no case")
     (is (= "you" (:login (first people))) "records decide when points are equal")
     (is (= [2 1 1] ((juxt :proved :review :local) totals))))
-  (is (nil? (race/board [] {}))))
+  (is (nil? (race/board [] {} []))))
 
 (deftest review-status
-  (let [of (fn [pull] (-> (race/board [the-case (solution "c" "open" 30 3 "me" :race/pr 7)] {7 pull}) :cases first :claims first :review))]
+  (let [of (fn [pull] (-> (race/board [the-case (solution "c" "open" 30 3 "me" :race/pr 7)] {7 pull} []) :cases first :claims first :review))]
     (is (nil? (of nil)))
     (is (= "approved" (of {:github/decision "approved" :github/checks "success"})))
     (is (= "checks failed" (of {:github/decision "approved" :github/checks "failure"})))))
@@ -72,3 +72,82 @@
     (testing "only what is needed of a pull request"
       (is (= {2 "success"} (update-vals (:pulls (views/race-facts db)) :github/checks))))
     (is (= 4 (count (:entities (views/race-facts db)))))))
+
+(defn- a-case [id unit & steps]
+  (let [steps (vec (for [[sid cost at] steps] {:id sid :cost cost :at at :from 40}))]
+    {:id id :label id :unit unit :baseline 42 :reference 40 :steps steps :record (peek steps)
+     :to-beat (or (:cost (peek steps)) 40)}))
+
+(deftest what-to-try-elsewhere
+  (let [try-it (fn [cases links]
+                 (map (juxt :to :from :why :gain)
+                      (race/transfers cases links #(subs % 0 1))))
+        a      (a-case "A" "ops" ["A1" 35 1] ["A2" 30 5])]
+    (testing "one that improved after the other's record"
+      (is (= [["B" "A" "resembles" nil]] (try-it [a (a-case "B" "ops" ["B1" 33 3])] [["B1" "resembles" "A1"]])))
+      (is (empty? (try-it [a (a-case "B" "ops" ["B1" 33 6])] [["B1" "resembles" "A1"]])))
+      (is (empty? (try-it [(a-case "A" "ops" ["A2" 30 5]) (a-case "B" "ops" ["B1" 33 3])] [["B1" "resembles" "A2"]]))
+          "solved later isn't solved better"))
+    (testing "not what is there already, nor where nothing can be gained"
+      (is (empty? (try-it [a (a-case "B" "ops" ["B1" 33 3])] [["A2" "same plan as" "B1"]])))
+      (is (empty? (try-it [a (a-case "B" "ops" ["B1" 33 3])] [["B1" "resembles" "A1"] ["A2" "resembles" "B1"]])))
+      (is (empty? (try-it [a (assoc (a-case "B" "ops" ["B1" 33 3]) :optimal? true)] [["B1" "resembles" "A1"]]))))
+    (testing "costs are compared only when they count the same"
+      (is (= [["B" "A" "same problem as" 3]] (try-it [a (a-case "B" "ops" ["B1" 33 9])] [["B" "same problem as" "A"]])))
+      (is (= [["B" "A" "same problem as" 10]] (try-it [a (a-case "B" "ops")] [["B" "same problem as" "A"]])))
+      (is (empty? (try-it [a (a-case "B" "ops" ["B1" 30 3])] [["B" "same problem as" "A"]])))
+      (is (empty? (try-it [a (a-case "B" "bytes" ["B1" 33 9])] [["B" "same problem as" "A"]]))))
+    (testing "of one shape, the cheaper one is ahead whenever it was, if the terms are the same"
+      (let [old  (assoc (a-case "A" "ops" ["A1" 30 1]) :terms 1)
+            with (fn [terms cost] (map :ahead (race/transfers [old (assoc (a-case "B" "ops" ["B1" cost 9]) :terms terms)]
+                                                              [["B" "same shape as" "A"]] #(subs % 0 1))))]
+        (is (= [5] (with 1 35)))
+        (is (empty? (with 1 30)))
+        (is (empty? (with 2 35)))))
+    (testing "a circuit may do what a bilinear plan may not"
+      (let [b    (a-case "B" "ops" ["B1" 33 3])
+            with (fn [from to] (map second (try-it [(assoc a :checker from) (assoc b :checker to)] [["B" "same shape as" "A"]])))]
+        (is (= ["A"] (with "BilinearTensor" "ArithmeticCircuit")))
+        (is (empty? (with "ArithmeticCircuit" "BilinearTensor")))))
+    (testing "one that was never beaten can be behind one like it"
+      (let [try-by (fn [rel terms] (map (juxt :to :here :cost :ahead)
+                                        (race/transfers [(assoc (a-case "A" "ops" ["A1" 29 1]) :terms 1)
+                                                         (assoc (a-case "B" "ops") :terms terms :to-beat 30)]
+                                                        [["B" rel "A"]] #(subs % 0 1))))]
+        (is (= [["B" 30 29 1]] (try-by "same tensor as" 2) (try-by "same shape as" 1)))
+        (is (empty? (try-by "same shape as" 2)) "costs that can't be compared, and nothing newer")))
+    (testing "an order of rows is for rows that read the same"
+      (let [with (fn [terms] (count (try-it [(assoc a :checker "PermutationCache" :terms 1)
+                                             (assoc (a-case "B" "ops" ["B1" 33 3]) :checker "PermutationCache" :terms terms)]
+                                            [["B" "same shape as" "A"]])))]
+        (is (= [1 0] [(with 1) (with 2)]))))
+    (testing "alike through the first of their kind"
+      (is (= #{["B" "A" "same problem as" 3] ["C" "A" "variant of" nil]}
+             (set (try-it [a (a-case "B" "ops" ["B1" 33 3]) (a-case "C" "ops" ["C1" 33 3])]
+                          [["A" "variant of" "C"] ["B" "same problem as" "A"]])))))))
+
+(deftest where-to-look-next
+  (let [a-case (fn [id chance & [more]] (merge {:id id :label id :chance chance} more))
+        look   (fn [cases links] (map (juxt :id (comp (partial map :id) :others)) (race/prospects cases links)))]
+    (is (= [["a" []] ["b" []] ["c" []]] (look [(a-case "c" "slight") (a-case "b" "fair") (a-case "a" "good")] [])))
+    (testing "cases that are one problem are one line, by the most promising of them"
+      (is (= [["b" ["a" "c"]]]
+             (look [(a-case "a" "fair") (a-case "b" "good") (a-case "c" "slight")] [["b" "same shape as" "a"] ["c" "variant of" "a"]]))))
+    (testing "what was searched in vain comes after what wasn't, but a better one somewhere else says nothing"
+      (is (= ["b" "c" "a"] (map first (look [(a-case "a" "good" {:tried {:verdict "levelled off"}}) (a-case "b" "good" {:tried {:verdict "fell short"}})
+                                            (a-case "c" "fair")] [])))))
+    (testing "a search that didn't get to the record wasn't good enough to tell"
+      (is (= ["b" "a"] (map first (look [(a-case "a" "fair") (a-case "b" "slight" {:tried {:verdict "fell short" :hits 3 :runs 4}})] [])))))
+    (testing "a search that rarely ends at its best has more to find"
+      (is (= ["b" "a"] (map first (look [(a-case "a" "fair") (a-case "b" "slight" {:tried {:verdict "rarely equalled" :hits 2 :runs 10}})] [])))))
+    (testing "nor are cases of one race that promise the same"
+      (let [of-race #(a-case %1 %2 {:race "R"})
+            found   (race/prospects [(of-race "a" "good") (of-race "b" "good") (of-race "c" "slight") (a-case "d" "good")] [["d" "variant of" "b"]])]
+        (is (= [["a" ["b"] ["d"]] ["c" [] []]] (map (juxt :id (comp (partial map :id) :sisters) (comp (partial map :id) :others)) found)))))
+    (testing "what someone works on now comes after what nobody does, also under another name"
+      (is (= [["c" false] ["a" true] ["d" true]]
+             (map (juxt :id :busy?) (race/prospects [(a-case "a" "good" {:race "R"}) (a-case "b" "good" {:busy? true}) (a-case "c" "slight" {:race "R"}) (a-case "d" "fair" {:busy? true})]
+                                                    [["b" "same tensor as" "a"]])))))
+    (testing "what is on its way needs nobody else"
+      (is (= ["b" "a"] (map first (look [(a-case "a" "good" {:claims [{:id "s" :standing :leads :by "x"}]}) (a-case "b" "slight")] [])))))
+    (is (empty? (look [(a-case "a" nil {:optimal? true})] [])))))

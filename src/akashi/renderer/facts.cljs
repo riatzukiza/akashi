@@ -60,8 +60,8 @@
 (def ^:private order
   "What comes first. The rest follows by name."
   (zipmap [:docker/status :docker/oom? :docker/unhealthy? :process/zombie?
-           :race/state :race/record? :race/yours? :race/beaten? :race/overtaken? :race/superseded?
-           :race/cost :race/record :race/holder :race/reference :race/baseline :race/lower-bound
+           :race/state :race/busy? :race/record? :race/yours? :race/beaten? :race/overtaken? :race/superseded?
+           :race/cost :race/record :race/holder :race/reference :race/baseline :race/lower-bound :race/known :race/chance :race/tried
            :github/severity :github/state :github/draft? :github/outdated? :github/failing? :github/status
            :github/conclusion :github/busy? :github/verdict :github/checks :github/conflicting?
            :github/decision :github/archived? :git/current? :git/changes
@@ -79,7 +79,9 @@
       ;; in the title, in what the buttons do, or in another fact
       (:process/name :git/subject :git/branch :package/name :namespace/name :github/title
        :github/number :github/url :github/node :github/run :github/advisory :github/yours?
-       :race/race :race/case :race/url :race/clone :race/contract :race/sha :race/folder :race/dir :race/pr
+       :race/race :race/case :race/url :race/clone :race/contract :race/terms :race/sha :race/folder :race/dir :race/pr
+       ;; in what was tried
+       :race/worked-in :race/tried-best :race/tried-hits :race/tried-runs :race/tried-each :race/tried-seconds
        :docker/exit-code :docker/lost-mounts) nil
 
       (:file/path :process/exe :git/repo :project/path :namespace/path :missing/path
@@ -184,9 +186,21 @@
       :race/at          (at)
       :race/version     (detail :tag (str "v" v) "Version of the race")
       :race/unit        (detail :number v "What is counted")
+      :race/structure   (detail :project v "What the problem is, whatever the race calls it")
       :race/family      (detail :project v "Family")
       :race/checker     (detail :check v "Checker")
       :race/headroom    (detail :eye v "Room for improvement")
+      :race/chance      (detail :eye (str v " chance") "That a record falls soon, by what fell before")
+      :race/known       (detail :size (str v " is the best known") "By anyone, in the races or not")
+      :race/tried       (detail :clock (str v " in " (:race/tried-runs entity) " runs")
+                                (str "Best " (:race/tried-best entity) ", where " (:race/tried-hits entity) " got by themselves, in "
+                                     (js/Math.ceil (/ (:race/tried-seconds entity) 60)) " minutes"))
+      :race/tried-with  (listed nil v)
+      :race/worked-at   (detail :clock (str "worked on " (ago v now)) (str "In " (:race/worked-in entity) ", by the files named after it"))
+      :race/busy?       (detail :clock "being worked on" "A file named after it changed, or a search of it was noted, in the last half hour")
+      :race/tried-at    (detail :clock (str "tried " (ago v now)) (.toLocaleString (js/Date. v)))
+      :race/kept        (detail :solution (str v "% kept") "How much of its plan was in the one it improves on already")
+      :race/resembles   (listed nil v)
       :race/parent      (detail :solution v "Improves on")
 
       ;; nobody chose how to show it, which must not hide it

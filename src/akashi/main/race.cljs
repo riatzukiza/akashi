@@ -4,9 +4,12 @@
   of when they were last fetched. Nothing is asked of the site, and nothing is changed."
   (:require ["fs" :as fs]
             ["path" :as path]
+            [akashi.main.attempts :as attempts]
             [akashi.main.files :as files]
             [akashi.main.git :refer [git]]
             [akashi.main.github :as github]
+            [akashi.main.plans :as plans]
+            [akashi.main.shapes :as shapes]
             [akashi.main.store :as store]
             [akashi.race :refer [agents pr-id]]
             [clojure.string :as str]))
@@ -43,20 +46,24 @@
 (def ^:private log-format "--format=%x1e%H%x00%ct%x00%ae%x00%an%x00%s%x00")
 
 (defn parse-log
-  "`git log -p` in `log-format`, of commits that add metadata.json files. Newest first."
+  "`git log -p` in `log-format`, of commits that add solutions. Newest first."
   [text my-email]
   (for [record (rest (str/split text #"\u001e"))
         :let [[sha at email author subject patch] (str/split record #"\u0000" 6)]
-        file (rest (str/split patch #"(?m)^diff --git "))
-        :let [added (->> (str/split-lines file)
-                         (drop-while #(not (str/starts-with? % "@@")))
-                         (keep #(when (str/starts-with? % "+") (subs % 1)))
-                         (str/join "\n"))
-              found (metadata added)]
+        :let [added (into {} (for [file (rest (str/split patch #"(?m)^diff --git "))
+                                   :let [p (second (re-find #"(?m)^\+\+\+ b/(.+)$" file))] :when p]
+                               [p (->> (str/split-lines file)
+                                       (drop-while #(not (str/starts-with? % "@@")))
+                                       (keep #(when (str/starts-with? % "+") (subs % 1)))
+                                       (str/join "\n"))]))]
+        [p text] added
+        :when (= "metadata.json" (path/basename p))
+        :let [found (metadata text) folder (path/dirname p)]
         :when found]
     (assoc found
            :sha sha :at (* 1000 (js/parseInt at 10))
-           :folder (some->> (re-find #"(?m)^\+\+\+ b/(.+)$" file) second path/dirname)
+           :folder folder
+           :plan (plans/plan (added (str folder "/candidate.sbean")))
            :login (login-of email) :author author
            :yours? (= my-email email)
            :title (str/replace subject #" \(#\d+\)$" "")
@@ -66,7 +73,7 @@
 (defn- additions [clone my-email & which]
   (-> (apply git clone "log" "-p" "--no-color" "--no-ext-diff" "--no-textconv" "--no-renames"
              "--src-prefix=a/" "--dst-prefix=b/" "--no-relative"
-             "--diff-filter=A" log-format (concat which ["--" "submissions/*/metadata.json"]))
+             "--diff-filter=A" log-format (concat which ["--" "submissions/*/metadata.json" "submissions/*/candidate.sbean"]))
       (.then #(doall (parse-log % my-email)))))
 
 (defn- main-ref
@@ -104,19 +111,43 @@
 
 (defn- show-json [clone ref file] (.then (git clone "show" (str ref ":" file)) github/parse))
 
+(defn- with-shapes
+  "The shapes of the problems instead of the problems themselves, which are most of it. What
+  the file calls a shape is only some of the sizes."
+  [classify race]
+  (update race :cases (fn [cases]
+                        (mapv #(merge (dissoc % :spec_data :shape)
+                                      {:size (count (js/JSON.stringify (clj->js (:spec_data %))))}
+                                      (shapes/shape classify (:spec_data %)))
+                              cases))))
+
+(defn- all-with-shapes
+  "One race at a time, because all windows wait while this works."
+  [races]
+  (let [classify (shapes/classifier)]
+    (reduce (fn [done race]
+              (.then done (fn [found]
+                            (js/Promise. (fn [resolve reject]
+                                           (js/setImmediate #(try (resolve (conj found (with-shapes classify race)))
+                                                                  (catch :default e (reject e)))))))))
+            (js/Promise.resolve [])
+            races)))
+
 (defn- read-engine [clone]
   (cached clone
           #(.then (main-ref clone engine)
                   (fn [ref]
                     (.then (js/Promise.all
                             #js [(show-json clone ref "challenges/open_races.json")
-                                 (show-json clone ref "community/research_issues.json")])
-                           (fn [[races issues]]
-                             {:clone clone :ref ref
-                              ;; without the problems themselves, which are most of it
-                              :races  (mapv (fn [r] (update r :cases (fn [cs] (mapv (fn [c] (dissoc c :spec_data)) cs))))
-                                            (:races races))
-                              :issues (:issues issues)}))))))
+                                 (show-json clone ref "community/research_issues.json")
+                                 ;; came later than the races
+                                 (.catch (show-json clone ref "challenges/equivalence_registry.json") (constantly nil))])
+                           (fn [[races issues alike]]
+                             (.then (all-with-shapes (:races races))
+                                    (fn [races]
+                                      {:clone clone :ref ref :races races
+                                       :issues (:issues issues)
+                                       :alike  (:equivalence_groups alike)}))))))))
 
 (defn- read-agents [clone]
   (cached clone
@@ -150,24 +181,39 @@
                    (into found (comp (filter #(.isFile ^js %)) (map at)) entries)
                    (+ seen (count entries)))))))))
 
-(defonce ^:private staged-cache (atom {})) ; path to [modified metadata]
+(defonce ^:private staged-cache (atom {})) ; path to [when modified, metadata and plan]
+
+(defn- modified [p] (try (.-mtimeMs (fs/statSync p)) (catch :default _ nil)))
+(defn- text-in [p] (try (fs/readFileSync p "utf8") (catch :default _ nil)))
 
 (defn- staged
   "Solutions that are only files so far."
   [paths]
   (let [read (into {} (for [p paths
                             :when (= "metadata.json" (path/basename p))
-                            :let [at  (try (.-mtimeMs (fs/statSync p)) (catch :default _ nil))
-                                  old (@staged-cache p)]
-                            :when at]
+                            :let [bean (path/join (path/dirname p) "candidate.sbean")
+                                  at   [(modified p) (modified bean)]
+                                  old  (@staged-cache p)]
+                            :when (first at)]
                         [p (if (= at (first old))
                              old
-                             [at (try (metadata (fs/readFileSync p "utf8")) (catch :default _ nil))])]))]
+                             [at (some-> (metadata (text-in p)) (assoc :plan (plans/plan (text-in bean))))])]))]
     (reset! staged-cache read)
     ;; prepared more than once: the last time counts
-    (->> (for [[p [at found]] read :when found]
+    (->> (for [[p [[at] found]] read :when found]
            (assoc found :at (js/Math.round at) :dir (path/dirname p) :yours? true))
          (sort-by (comp - :at)))))
+
+(defonce ^:private attempts-cache (atom {})) ; path to [when modified, runs]
+
+(defn- attempted
+  "By [case version], every run of a search that somebody kept a note of."
+  [paths]
+  (let [read (into {} (for [p paths :when (attempts/file? p)
+                            :let [at (modified p) old (@attempts-cache p)] :when at]
+                        [p (if (= at (first old)) old [at (vec (attempts/runs (text-in p)))])]))]
+    (reset! attempts-cache read)
+    (group-by (juxt :case :version) (mapcat (comp second val) read))))
 
 (defn case-in
   "The case that a title names, like O02-1 or ML111-v2-1."
@@ -223,6 +269,94 @@
        (group-by (juxt :case :version))
        (into {} (map (fn [[k found]] [k (first (sort-by (juxt :cost :at) found))])))))
 
+(defn alike-cases
+  "By [case version], links to the first case that is the same problem, or the same but for
+  its limits or prices, as the engine's own audit found. To one each, not all to all."
+  [groups]
+  (reduce (fn [m [from link]] (update m from (fnil conj []) link))
+          {}
+          (for [{:keys [members identical_constraint_subgroups]} groups
+                :let [version (into {} (map (juxt :case_id :spec_version)) members)
+                      id      #(case-id % (version %))
+                      ids     (map :case_id members)
+                      firsts  (into {} (for [same identical_constraint_subgroups, c same] [c (first same)]))]
+                c     ids
+                :let [same (firsts c c) top (firsts (first ids) (first ids))
+                      link (cond (not= c same) ["same problem as" (id same)]
+                                 (not= c top)  ["variant of" (id top)])]
+                :when link]
+            [[c (version c)] link])))
+
+(defn same-shapes
+  "What alike-cases gives, and a link from each other case to the first that is the same but for
+  which side is the output, or that has its shape. One that is linked to it already, also by way
+  of others, isn't linked again."
+  [races alike]
+  (let [linked? (fn [m a b]
+                  (let [next (reduce (fn [n [a b]] (-> n (update a (fnil conj #{}) b) (update b (fnil conj #{}) a))) {}
+                                     (for [[from links] m, [_ to] links] [(apply case-id from) to]))]
+                    (loop [seen #{a} todo [a]]
+                      (cond (seen b) true
+                            (empty? todo) false
+                            :else (let [more (remove seen (next (peek todo)))] (recur (into seen more) (into (pop todo) more)))))))
+        cases   (sort-by (juxt :case_id :version) (for [r races, c (:cases r)] (assoc c :version (:spec_version r))))]
+    (reduce (fn [m [rel k]]
+              (reduce (fn [m [top & others]]
+                        (let [top (case-id (:case_id top) (:version top))]
+                          (reduce (fn [m {:keys [case_id version]}]
+                                    (if (linked? m (case-id case_id version) top)
+                                      m
+                                      (update m [case_id version] (fnil conj []) [rel top])))
+                                  m others)))
+                      m
+                      (vals (group-by k (filter k cases)))))
+            alike
+            [["same tensor as" :turned] ["same shape as" :shape]])))
+
+(defn chances
+  "By [case version], how likely a record is to fall soon. \"good\" if nobody beat the reference yet,
+  though most cases of its checker were beaten; \"fair\" if nobody did in one where that is rare,
+  or if it is large for its checker; \"slight\" for the rest. Of all that the history of the races
+  was asked, only these said what would fall next. How busy a case was, and whether one like it
+  had just improved, did not. What is known of a problem outside of the races says more than any of that."
+  [races records]
+  (let [cases   (for [r races, c (:cases r) :when (and (:size c) (not= "optimal" (:lifecycle_state c)))]
+                  (let [k [(:case_id c) (:spec_version r)]]
+                    (assoc c :k k :checker (:checker_family r) :record (records k))))
+        kinds   (update-vals (group-by :checker cases)
+                             (fn [found] {:middle (nth (sort (map :size found)) (quot (count found) 2))
+                                          :beaten (/ (count (filter :record found)) (count found))}))]
+    (into {} (for [{:keys [k checker record size known reference_cost]} cases
+                   :let [{:keys [middle beaten]} (kinds checker)]]
+               [k (cond known                (if (< known (or (:cost record) reference_cost)) "good" "slight")
+                        (and (not record) (<= 0.5 beaten)) "good"
+                        (or (not record) (> size middle))  "fair"
+                        :else                "slight")]))))
+
+(defn- before
+  "The solution that one says it improves on, if it is known."
+  [by-pr {:keys [parent]}]
+  (when-let [[_ n] (re-find #"^E-.+-PR(\d+)$" (str parent))] (by-pr (js/parseInt n))))
+
+(defn- percent [share] (js/Math.floor (* 100 share)))
+
+;; --- who is at it --------------------------------------------------------------
+
+(def ^:private ten-minutes 600000)
+
+(defn worked
+  "When a case was last worked on and where, by the files that are named after it, each with when
+  it was modified, and by when a search of it was noted last. To the ten minutes, as a search
+  writes all the time. It is busy if that was in the last half hour: several agents may be at
+  work, and none can see what the others do."
+  [now files tried-at]
+  (let [[file at] (when (seq files) (apply max-key second files))
+        last-at   (max (or at 0) (or tried-at 0))]
+    (cond-> {}
+      at (assoc :race/worked-at (* ten-minutes (js/Math.floor (/ at ten-minutes)))
+                :race/worked-in (str/join "/" (take-last 2 (str/split (path/dirname file) #"/"))))
+      (< (- now last-at) (* 3 ten-minutes)) (assoc :race/busy? true))))
+
 ;; --- snapshots ---------------------------------------------------------------
 
 (defn- describe-race [clone {:keys [race_id spec_version title family checker_family work_unit cases lifecycle_state]}]
@@ -239,14 +373,16 @@
                    ["defined in" (files/file-id (path/join clone "challenges" race_id (str "v" spec_version)))]]))
 
 (defn- describe-case
-  [clone {:keys [race_id spec_version work_unit]} issue record yours? work
-   {:keys [case_id baseline_cost reference_cost lifecycle_state lower_bound headroom_status]}]
-  (let [best (:cost record)]
+  [clone {:keys [race_id spec_version work_unit checker_family]} issue record yours? work alike chance runs
+   {:keys [structure terms known case_id baseline_cost reference_cost lifecycle_state lower_bound headroom_status]}]
+  (let [best (:cost record)
+        tried (attempts/summary (or best reference_cost baseline_cost) runs)]
     (store/snapshot (case-id case_id spec_version) :case
                     (str case_id (when (and (< 1 spec_version) (not (str/includes? case_id "-v"))) ; some say so
                                    (str " v" spec_version)))
-                    {:race/race race_id :race/version spec_version :race/case case_id
-                     :race/unit work_unit :race/clone clone
+                    (merge
+                     {:race/race race_id :race/version spec_version :race/case case_id
+                     :race/unit work_unit :race/clone clone :race/checker checker_family :race/structure structure :race/terms terms :race/known known
                      :race/contract (str "challenges/" race_id "/v" spec_version "/agent.txt")
                      :race/url (str site "races/" race_id "/?case=" case_id)
                      :race/state (if (= "optimal" lifecycle_state) "proven optimal" "open")
@@ -256,21 +392,23 @@
                      :race/lower-bound lower_bound :race/record best
                      :race/holder (when record (or (:login record) (:author record)))
                      :race/yours? (when (:yours? record) true)
+                     :race/chance chance
                      ;; you had one merged, and someone went below it
                      :race/beaten? (when (and yours? (not (:yours? record))) true)}
+                     tried
+                     (worked (js/Date.now) (for [p work :let [at (modified p)] :when at] [p at]) (:race/tried-at tried)))
                     (concat [["in" (race-id race_id spec_version)]]
                             (when issue [["discussed in" (issue-id issue)]])
                             (when record [["record" (:id record)]])
+                            alike
                             (for [p work] ["worked on in" (files/file-id p)])))))
 
 (defn- solution-dir [clone {:keys [dir race version submission]}]
   (or dir (path/join clone "submissions" race (str "v" version) submission)))
 
 (defn- describe-solution
-  [clone by-pr record {:keys [id race version submission cost parent sha at login author yours? pr state folder dir] c :case :as s}]
+  [clone previous {:keys [same resembles kept]} name-of record {:keys [id race version submission cost parent sha at login author yours? pr state folder dir] c :case :as s}]
   (let [merged?  (= "merged" state)
-        [_ n]    (re-find #"^E-.+-PR(\d+)$" (str parent))
-        before   (when n (by-pr (js/parseInt n)))
         in-files (solution-dir clone s)]
     (store/snapshot id :solution submission
                     {:race/race race :race/version version :race/case c
@@ -281,11 +419,15 @@
                      :race/url (when (and merged? pr c) (str site "entries/E-" race "-v" version "-PR" pr "/"))
                      :race/record? (when (= id (:id record)) true)
                      :race/superseded? (when (and merged? record (not= id (:id record))) true)
+                     :race/kept (when kept (percent kept))
+                     :race/resembles (not-empty (mapv (fn [[id share]] (str (percent share) "% like " (name-of id))) resembles))
                      :race/overtaken? (when (and yours? (= "open" state) cost record (>= cost (:cost record))) true)}
                     (concat [["solves" (if c (case-id c version) (race-id race version))]
                              ["written in" (files/file-id (path/join in-files "candidate.sbean"))]
                              ["explained in" (files/file-id (path/join in-files "notes.md"))]]
-                            (when before [["improves on" before]])
+                            (when previous [["improves on" previous]])
+                            (when same [["same plan as" same]])
+                            (for [[id] resembles] ["resembles" id])
                             (when pr [["submitted as" (pr-id pr)]])
                             (when (and merged? sha) [["merged as" (str "commit:" clone "#" sha)]])
                             (when login [["written by" (person-id login)]])))))
@@ -315,10 +457,14 @@
 (defn describe
   "Everything about Race to Zero itself, and `:others`: what belongs to another adapter,
   for when that doesn't know of it."
-  [{:keys [clone races issues] :as _engine} {agents-clone :clone :as found} work]
+  [{:keys [clone races issues alike] :as _engine} {agents-clone :clone tried :tried :as found} work]
   (let [all      (solutions found)
         best     (records all)
         by-pr    (into {} (keep (fn [{:keys [pr id]}] (when pr [pr id]))) all)
+        related  (plans/relate (map #(assoc % :before (before by-pr %)) all))
+        name-of  (into {} (map (juxt :id :submission)) all)
+        links    (same-shapes races (alike-cases alike))
+        chance   (chances races best)
         yours    (into #{} (comp (filter #(and (:yours? %) (= "merged" (:state %)))) (map (juxt :case :version))) all)
         issue    (into {} (map (juxt (juxt :case_id :spec_version) :issue_number)) issues)
         ;; a name says nothing about the version, so the newest
@@ -335,13 +481,13 @@
               race-snapshots
               (for [r races, c (:cases r) :let [k [(:case_id c) (:spec_version r)]]]
                 (describe-case clone r (issue k) (best k) (yours k)
-                               (work-on (case-id (:case_id c) (:spec_version r))) c))
+                               (work-on (case-id (:case_id c) (:spec_version r))) (links k) (chance k) (get tried k) c))
               ;; races to improve the search itself are not among the others
               (for [[race version] (distinct (map (juxt :race :version) all)) :when (not (described [race version]))]
                 (store/snapshot (race-id race version) :race race
                                 {:race/race race :race/version version}
                                 [["in" (github/repo-id engine)]]))
-              (map #(describe-solution agents-clone by-pr (best [(:case %) (:version %)]) %) all))
+              (map #(describe-solution agents-clone (before by-pr %) (related (:id %)) name-of (best [(:case %) (:version %)]) %) all))
      :others (concat (map describe-issue issues)
                      (map describe-pull (filter :title (filter #(and (:pr %) (= "merged" (:state %))) all)))
                      (for [login (distinct (keep :login all))]
@@ -371,7 +517,7 @@
                (let [root (files/root-of agents)
                      work (when (and root (not= root agents)) (work-files root))
                      {:keys [ours others files]}
-                     (describe races (assoc found :staged (staged work) :pulls (pulls) :me (forker agents)) work)]
+                     (describe races (assoc found :staged (staged work) :tried (attempted work) :pulls (pulls) :me (forker agents)) work)]
                  (store/reconcile! :race (once-each (concat ours
                                                             (unclaimed others)
                                                             (unclaimed (mapcat files/lineage (distinct files))))))))))))

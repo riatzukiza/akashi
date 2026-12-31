@@ -483,25 +483,44 @@ button.recording { border-color: var(--danger); }
 .race { --verified: #6fe3c1; container-type: size; }
 .race > .bar-above > * { flex: none; }
 .race > .bar-above > .grow { flex: 1; }
+.race > .bar-above > .figures { flex: 0 1 auto; }
 .race > .bar-above h1 { font-size: 15px; }
 .race [aria-selected=true], .race [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
 .race .nothing { padding: 0 12px; }
 .race .claimed { color: var(--accent); }
 .race .claimed.off { color: var(--muted); }
 .race strong { font-weight: 600; }
-.figures { display: flex; flex-wrap: wrap; gap: 2px 18px; }
+.figures { display: flex; flex-wrap: wrap; gap: 0 14px; }
 .figures div { display: flex; align-items: baseline; gap: 5px; }
 .figures dd { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .figures dt { font-size: 12px; color: var(--muted); }
-.now-in-race { flex: 1; min-height: 0; display: flex; gap: 20px; padding: 6px 12px 10px; }
-.contested { flex: 1; min-width: 0; overflow: auto; }
-.now-in-race .side { width: 400px; flex: none; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 18px; }
-.legend { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; }
-.legend svg + svg, .legend svg:nth-of-type(2) { margin-left: 12px; }
-.contest { display: grid; grid-template-columns: 150px auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding: 4px 0; border-top: 1px solid var(--line); }
+.race .head { display: flex; align-items: baseline; gap: 12px; }
+.race .head .quiet { margin-left: auto; padding-block: 0; }
+/* Claims need width and the lists height, so claims are above what to do next, and beside the rest if there is room */
+.now-in-race { flex: 1; min-height: 0; overflow: auto; display: grid; grid-template: "claims claims" auto "next rest" minmax(240px, 1fr) / minmax(0, 1fr) minmax(0, 1fr); gap: 10px 20px; padding: 4px 12px 8px; }
+.now-in-race > * { min-height: 0; overflow: auto; }
+.contested { grid-area: claims; max-height: 50cqh; }
+.next { grid-area: next; }
+.next ul { columns: 340px; column-gap: 20px; }
+.next li { break-inside: avoid; }
+.rest { grid-area: rest; display: flex; flex-direction: column; gap: 12px; }
+.race li .link, .race td .link { padding-block: 0; line-height: inherit; }
+.transfers li { padding: 2px 0; border-top: 1px solid var(--line); }
+.transfers div { display: flex; align-items: baseline; gap: 6px; font-size: 12.5px; line-height: 19px; white-space: nowrap; }
+.transfers p { margin: 0; font-size: 12px; line-height: 16px; }
+.legend { display: inline-flex; align-items: center; gap: 5px; font-weight: 400; }
+.legend svg:nth-of-type(2) { margin-left: 8px; }
+.contest { display: grid; grid-template-columns: 78px minmax(0, 1fr) auto minmax(0, 330px); align-items: center; gap: 0 10px; border-top: 1px solid var(--line); }
+.contest > .link { justify-self: start; white-space: nowrap; }
 .contest.selected { background: var(--raised); }
-.contest .names { min-width: 0; }
-.claims li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-height: 30px; padding: 6px 0; font-size: 12px; }
+.claims li { display: flex; align-items: center; gap: 8px; height: 26px; font-size: 12px; white-space: nowrap; }
+.claims .less { flex: none; width: 2.4em; text-align: right; font-variant-numeric: tabular-nums; }
+.claims .who { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.claims .why { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.claims .stage { flex: none; margin-left: auto; }
+.claims .pr { flex: none; width: 3.6em; text-align: right; }
+.claims .age { flex: none; width: 2.2em; text-align: right; }
+.one-case .claims .stage { margin-left: 0; }
 .chain { display: block; }
 .point { cursor: pointer; outline: none; }
 .point circle { fill: var(--verified); stroke: var(--verified); stroke-width: 1.8; }
@@ -523,22 +542,29 @@ button.recording { border-color: var(--danger); }
 .race tr.yours td:first-child { font-weight: 600; }
 .race tr.selected td { background: var(--raised); }
 .standings { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 6px 12px 10px; }
-.standings .toolbar { margin: 0; gap: 6px; }
-.standings input[type=search] { width: 14em; }
+.standings .toolbar { margin: 0; gap: 4px; align-items: center; font-size: 12px; }
+.standings .toolbar button { padding: 1px 7px; }
+.standings input[type=search] { flex: 1 1 6em; min-width: 6em; max-width: 18em; width: auto; padding-block: 1px; }
 .standings .scroll { flex: 1; min-height: 0; overflow: auto; }
 .standings thead th { position: sticky; top: 0; background: var(--panel); }
 .standings th:nth-child(2), .standings td:nth-child(2), .standings th:nth-child(7), .standings td:nth-child(7) { text-align: left; }
 .standings td.title { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
-.latest li { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; }
+.latest li { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; line-height: 19px; }
 .one-case { flex: none; max-height: 45%; overflow: auto; margin: 0 12px 6px; padding: 8px 10px; background: var(--ground); border: 1px solid var(--line); border-radius: 6px; }
 .one-case header { display: block; }
 .one-case .scroll { overflow-x: auto; }
-@container (max-width: 860px) {
-  .now-in-race { display: block; overflow: auto; }
-  .now-in-race .side { width: auto; margin-top: 18px; overflow: visible; }
-  .contested { overflow: visible; }
+@container (min-width: 1100px) {
+  .now-in-race { grid-template: "claims rest" auto "next rest" minmax(240px, 1fr) / minmax(0, 2fr) minmax(0, 1fr); }
 }
 @container (max-width: 640px) {
-  .contest { grid-template-columns: 110px minmax(0, 1fr); }
+  .now-in-race { display: block; }
+  .now-in-race > * { max-height: none; overflow: visible; margin-bottom: 12px; }
+  .contest { grid-template-columns: minmax(0, 1fr) auto; }
+  .contest .title, .transfers .extra { display: none; }
   .contest .claims { grid-column: 1 / 3; }
+  .contest .claims li { height: 22px; }
+  .contest .claims .less { width: auto; }
+  .legend { display: none; }
+  .standings :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(6)) { display: none; }
+  .standings td.title { max-width: 84px; }
 }

@@ -318,6 +318,21 @@ every solution to those. They are recognised by their remotes, so there is nothi
   a local branch, with no open pull request known) or *staged* (only a folder with a `metadata.json`).
 - Cases are linked to their research issue, and races and cases to the files beside the
   clones that have their name in theirs, like `ML016-1.sbean` or `solve_ml052.py`.
+- Cases that are the *same problem as* another, or a *variant of* it with other limits or
+  prices, are linked as the engine's own audit found them.
+- Cases of any race are linked to the first with the *same shape*: what depends on what is the
+  same, whatever things are called and in whatever order. That leaves out prices, sizes, limits, signs, the
+  order in which a row reads and the order that rows are to end up in, so a plan may need adapting. A case that is a product of
+  matrices says so, like "matrix product 2×2×4", as do those that are several at once. Tilings,
+  sorting networks and approximations have no shape here.
+- Bilinear cases that are the same but for which side is the output are linked as the *same tensor*:
+  a plan for one is a plan for the other, with the sides swapped, if its limits allow.
+- Solutions are compared by what they do, not how they are written: circuits by the values
+  they work out, schedules by the steps that follow each other, covers by their pieces. One is
+  linked to the first with the *same plan*, and to the one it most *resembles* for the same case and
+  for another, from half in common. Its inspector says how much, and how much it kept of
+  the one it improves on. That two are alike doesn't say that one came from the other. Plans of under five
+  parts, and pull requests whose files aren't in a clone, are not compared.
 - What isn't merged is a claim that nobody verified. On the graph those are hollow, pull
   request included, with amber links.
 - "Race to Zero" in the sidebar opens a scoreboard: the claims beside the record they are up
@@ -325,6 +340,39 @@ every solution to those. They are recognised by their remotes, so there is nothi
   every case. Select a case or solution to see all its records and claims in a row. It goes back in time with
   the timeline. Points are 100 per merged solution, as on the site; what it gives for
   assists, reproductions and bugs isn't known here.
+- "Where to look next" lists what is left to do, the most promising first. Cases that are the
+  same problem, whether by the audit, by shape or as the same tensor, are one line, and so are those of
+  one race that promise the same: who beats one mostly beats the others within two hours.
+  - A case has a *good chance* if nobody beat its reference though at least half of its checker's
+    cases were beaten, a *fair* one if nobody did where that is rarer or if it is large for its
+    checker, and a *slight* one otherwise. At seven moments in the first day and a half, 34%, 12%
+    and 3% of those fell within five hours. How busy a case was, and whether one like it had
+    just improved, said nothing about that. It is about what people tried, so not a law.
+  - For a product of matrices the best that anyone found, in the races or not, says more:
+    the case is behind that, or nobody knows better.
+  - What someone works on right now, by the files named after the case (like `perm/V02-3.txt`)
+    that changed in the last half hour, comes after all that nobody does. Several agents may be at
+    work and none sees what the others do. That someone worked on a case since its record without
+    result is only shown: such cases fell as often as others.
+  - What was searched in vain comes later, and what someone has a better solution for comes last.
+- A search that finds nothing leaves no solution, so keep a note of it: a line for each run in a file
+  whose name ends in `attempts.jsonl`, beside the clones, like
+  `{"case":"G03-2","version":1,"method":"row order annealing","start":"random order","seconds":60,"cost":162,"at":1767132000000}`.
+  A case then says whether searching *found better*, *fell short* of the record, *only equalled* it, did so *rarely* (in half
+  of the runs or fewer), or *levelled off*: at least two runs, and three in four, ended at it. Only runs of at
+  least half the longest time count, and only those that got there alone: one with `"start":"best known"` and the
+  `"record"` it began at can't end above that, so it counts only if it went below. Of several methods the one
+  that got furthest is judged. How often runs agree tells
+  whether there is more: for row orders the next, longer or better search went lower 17 of 40 times where few
+  did, 7 of 24 times where a search fell short of the record, and once in 56 where they agreed. So the first two
+  kinds move up, and the last moves down. Another method may still find more.
+- "Worth trying elsewhere" lists cases that may have fallen behind one like them. When nothing but names
+  and the order of rows differ, or only which side is the output, and the unit is the same, those are the cases
+  that cost more than the other. Otherwise it is only a hint: the other improved
+  after their record was set, and the two records don't have the same or a similar plan. A plan
+  for a circuit isn't suggested for a bilinear race, which doesn't allow a×b to be b×a, nor an order of
+  rows where they read in another order. Nothing was tried, and a plan is somebody's: the races give no
+  points for one that is only copied to the same problem.
 - Issues and pull requests too old for the GitHub part are added, so that every conversation
   can be read in the inspector. Their comments are not on the graph.
 - Select a race or case to read its contract, or a solution for its notes and Safe Bean.

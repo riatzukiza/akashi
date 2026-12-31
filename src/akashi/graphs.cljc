@@ -122,6 +122,15 @@
    ["Race to Zero: cases where your record was beaten" :color "[?node :race/beaten? true]"]
    ["Race to Zero: your solutions that aren't merged" :color
     "[?node :resource/kind :solution]\n[?node :race/yours? true]\n[?node :race/state ?state]\n[(not= ?state \"merged\")]"]
+   ["Race to Zero: solutions with the same plan" :color "(link ?edge ?node \"same plan as\" ?other)"]
+   ["Race to Zero: solutions that resemble another" :color "(link ?edge ?node \"resembles\" ?other)"]
+   ["Race to Zero: cases that are nearly the same problem" :color
+    "(or (link ?edge ?node \"same problem as\" ?other)\n    (link ?edge ?node \"same tensor as\" ?other)\n    (link ?edge ?node \"variant of\" ?other))"]
+   ["Race to Zero: cases with the same shape" :color "(link ?edge ?node \"same shape as\" ?other)"]
+   ["Race to Zero: open cases with a good chance" :color "[?node :race/chance \"good\"]"]
+   ["Race to Zero: cases where searching levelled off" :hide "[?node :race/tried \"levelled off\"]"]
+   ["Race to Zero: cases that are being worked on" :color "[?node :race/busy? true]"]
+   ["Race to Zero: matrix products in disguise" :color "(has ?node :race/structure \"matrix product\")"]
    ["Not linked to anything" :hide "[?node :resource/kind]\n(not (near ?node ?other))"]
    ["Links of one relation" :color "(link ?edge ?from \"requires\" ?to)"]
    ["Links you made" :color "[?edge :edge/origin :user]"]])

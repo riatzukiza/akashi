@@ -48,6 +48,8 @@
           add! (fn [submission cost subject]
                  (write! (path/join dir "submissions" "O02" "v1" submission "metadata.json")
                          (meta-json "O02-1" submission cost "baseline"))
+                 (write! (path/join dir "submissions" "O02" "v1" submission "candidate.sbean")
+                         "alg a {\n tiles t(rows: 2) {\n tile(0, 1);\n }\n}\n")
                  (git! "add" "-A")
                  (git! "commit" "-m" subject))]
       (git! "init" "-q")
@@ -55,12 +57,13 @@
       (add! "a-31" 31 "[O02] a-31 (#74)")
       (add! "b-30" 30 "two (#1) of them")
       (-> (git/git dir "log" "-p" "--no-color" "--no-renames" "--src-prefix=a/" "--dst-prefix=b/" "--diff-filter=A"
-                   @#'race/log-format "--" "submissions/*/metadata.json")
+                   @#'race/log-format "--" "submissions/*/metadata.json" "submissions/*/candidate.sbean")
           (.then (fn [text]
                    (let [[b a :as found] (race/parse-log text "ann@example.com")]
                      (is (= 2 (count found)) "what isn't metadata is left out")
                      (is (= [74 31 "[O02] a-31" "submissions/O02/v1/a-31" true]
                             ((juxt :pr :cost :title :folder :yours?) a)))
+                     (is (= {:form "tiles" :parts #{"tile(0, 1)"}} (:plan a)))
                      (is (nil? (:pr b)) "only at the end of the subject"))))
           (.catch #(is (nil? %)))
           (.then (fn [] (fs/rmSync dir #js {:recursive true}) (done)))))))
@@ -113,6 +116,15 @@
     (is (not (contains? by (str "pr:" standings/agents "#3"))) "GitHub told of that one itself")
     (is (some #{"/c/agents/submissions/O02/v1/a/candidate.sbean"} files))
     (is (not-any? #(str/includes? % "other.py") files))))
+
+(deftest who-is-at-it
+  (let [minute 60000 now (* 1000 minute)
+        at     (fn [& files] (for [[p ago] (partition 2 files)] [p (- now (* ago minute))]))]
+    (is (= {} (race/worked now [] nil)))
+    (is (= {:race/worked-at (* 990 minute) :race/worked-in "w/new" :race/busy? true}
+           (race/worked now (at "/w/old/A-1.txt" 300 "/w/new/A-1.txt" 5) nil)) "to the ten minutes, or it would change all the time")
+    (is (= {:race/worked-at (* 700 minute) :race/worked-in "w/old"} (race/worked now (at "/w/old/A-1.txt" 300) nil)))
+    (is (= {:race/busy? true} (race/worked now [] (- now minute))) "a search says so itself")))
 
 (deftest github-has-the-last-word
   (let [dir (tmp) id "issue:x#1"

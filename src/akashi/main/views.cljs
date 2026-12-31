@@ -146,11 +146,15 @@
     {:entities found
      :pulls    (into {} (for [{:race/keys [pr] :as s} found :when (and pr (race/claim? s))
                               :let [e (d/entid db [:resource/id (race/pr-id pr)])] :when e]
-                          [pr (facts-of db e)]))}))
+                          [pr (facts-of db e)]))
+     :links    (let [alike? (set race/kinships)]
+                 (vec (for [{:keys [e v]} (d/datoms db :aevt :edge/rel) :when (alike? v)
+                            :let [{:edge/keys [from to]} (d/entity db e)] :when (and from to)]
+                        [(:resource/id from) v (:resource/id to)])))}))
 
 ;; apart, so that the board is only worked out again when any of this changed
 (rf/reg-sub-raw :race/facts (fn [_ _] (reaction (race-facts @session/graph))))
-(rf/reg-sub :race/board :<- [:race/facts] (fn [{:keys [entities pulls]} _] (race/board entities pulls)))
+(rf/reg-sub :race/board :<- [:race/facts] (fn [{:keys [entities pulls links]} _] (race/board entities pulls links)))
 (rf/reg-sub :race/totals :<- [:race/board] (fn [board _] (:totals board)))
 
 ;; --- app-db ------------------------------------------------------------------
