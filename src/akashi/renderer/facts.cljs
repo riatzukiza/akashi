@@ -1,7 +1,8 @@
 (ns akashi.renderer.facts
   "What the inspector says about a resource, as data: a tone, which has a color and a
   shape of its own, or an icon, each with few words and the full story in a tooltip."
-  (:require [clojure.string :as str]))
+  (:require [akashi.classes :as classes]
+            [clojure.string :as str]))
 
 (defn ago
   "How long before `now`, in the largest unit that fits."
@@ -187,7 +188,17 @@
       :race/version     (detail :tag (str "v" v) "Version of the race")
       :race/unit        (detail :number v "What is counted")
       :race/structure   (detail :project v "What the problem is, whatever the race calls it")
-      :race/family      (detail :project v "Family")
+      :race/kind        (detail :category v "Kind of problem")
+      :race/topic       (detail :category v "What it is about")
+      :race/scope       (detail :eye v "What a solution is good for")
+      :race/origin      (detail :tag v "Where the race comes from")
+      :race/methods     (listed nil (for [m v] {:text m :title "How it was found, as its notes say"}))
+      :race/agent       (detail :person v "The agent that wrote it, by the name it goes by")
+      :race/authorship  (detail :person v "How it was written, as its metadata says")
+      :race/step        (detail :project v (classes/steps v))
+      :race/lowered     (detail :size (str "−" v "%") "Below the record before, or below the reference if there was none")
+      :category/sort    (detail :category v "What this is a class of")
+      :race/family      (detail :project v "Family, as the race calls it")
       :race/checker     (detail :check v "Checker")
       :race/headroom    (detail :eye v "Room for improvement")
       :race/chance      (detail :eye (str v " chance") "That a record falls soon, by what fell before")

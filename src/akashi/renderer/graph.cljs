@@ -50,8 +50,8 @@
 
 (def ^:private on-demand
   "Relations only drawn while one of their ends is selected or found: a few people
-  wrote thousands of comments, all over the map."
-  #{"written by"})
+  wrote thousands of comments, all over the map, and a category has hundreds of members."
+  #{"written by" "is a" "is about" "found by"})
 
 (def ^:private directed
   "Relations drawn with an arrow, because which way they point is the point."

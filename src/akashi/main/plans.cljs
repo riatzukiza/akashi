@@ -111,6 +111,14 @@
                      [found depth]))
                  [#{} {}] statements)))
 
+(defn fingerprint
+  "The same for two texts of one plan, also when one of them has another header or name, as a
+  draft has. nil if it isn't one."
+  [text]
+  (let [body (str/join "\n" (remove #(re-find #"^\s*#" %) (str/split-lines (str text))))]
+    (when-let [[_ steps] (re-find #"(?s)^\s*alg \w+ \{(.*)$" body)]
+      (digest (str/replace steps #"\s+" "")))))
+
 (defn plan
   "{:form :parts}, or nil when there is no telling: settings of a search are not a plan."
   [text]

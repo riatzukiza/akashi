@@ -56,7 +56,7 @@
                       :state "OPEN" :author nil :labels {:nodes [{:name "bug"}]}
                       :comments {:totalCount 1 :nodes [{:id "C1" :author someone :body "private words"}]}}]}}
    {:open {:nodes [{:id "P1" :number 8 :title "Fix" :state "OPEN" :author someone :viewerDidAuthor true
-                    :mergeable "CONFLICTING" :headRefOid "abc" :files {:nodes [{:path "src/a.clj"}]}
+                    :mergeable "CONFLICTING" :headRefOid "abc" :headRefName "fix" :files {:nodes [{:path "src/a.clj"}]}
                     :closingIssuesReferences {:nodes [{:number 7 :repository {:nameWithOwner "O/n"}}]}
                     :comments {:totalCount 1 :nodes [{:id "C4" :author someone :createdAt "2026-01-02T00:00:00Z"}]}
                     :reviews {:nodes [{:id "R1" :state "APPROVED" :author someone :createdAt "2026-01-01T00:00:00Z"}
@@ -97,7 +97,7 @@
     (doseq [s all]
       (is (event/check {:event/seq 1 :event/at 1 :event/source :github
                         :event/type :resource/observed :event/data s})))
-    (is (= #{["in" "github:o/n"] ["closes" "issue:o/n#7"] ["ends at" "commit:/w/n#abc"]
+    (is (= #{["in" "github:o/n"] ["closes" "issue:o/n#7"] ["ends at" "commit:/w/n#abc"] ["comes from" "branch:/w/n#fix"]
              ["changes" (files/file-id "/w/n/src/a.clj")]}
            (edges "pr:o/n#8")))
     (testing "a conversation keeps its threads and its order, without drafts"

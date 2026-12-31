@@ -548,6 +548,15 @@ button.recording { border-color: var(--danger); }
 .standings .scroll { flex: 1; min-height: 0; overflow: auto; }
 .standings thead th { position: sticky; top: 0; background: var(--panel); }
 .standings th:nth-child(2), .standings td:nth-child(2), .standings th:nth-child(7), .standings td:nth-child(7) { text-align: left; }
+.standings select { padding-block: 1px; max-width: 13em; font-size: 12px; }
+.classes :is(th, td):is(:nth-child(2), :nth-child(7)) { text-align: right; }
+.classes :is(th, td):last-child { padding-left: 14px; text-align: left; }
+.classes tr.over { opacity: 0.55; }
+/* one line: those that don't fit wrap out of sight */
+.classes td.ways > div { display: flex; flex-wrap: wrap; column-gap: 14px; height: 20px; overflow: hidden; }
+.classes td.ways { width: 45%; }
+.classes .way i { display: block; height: 2px; margin-top: -1px; background: var(--line); }
+.classes .way b { display: block; height: 100%; background: var(--verified); }
 .standings td.title { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .latest li { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; line-height: 19px; }
 .one-case { flex: none; max-height: 45%; overflow: auto; margin: 0 12px 6px; padding: 8px 10px; background: var(--ground); border: 1px solid var(--line); border-radius: 6px; }
@@ -567,4 +576,9 @@ button.recording { border-color: var(--danger); }
   .legend { display: none; }
   .standings :is(th, td):is(:nth-child(3), :nth-child(4), :nth-child(6)) { display: none; }
   .standings td.title { max-width: 84px; }
+  .classes :is(th, td):nth-child(3) { display: table-cell; }
+  .classes td.ways { max-width: 0; }
+  .classes td:first-child { max-width: 118px; overflow: hidden; text-overflow: ellipsis; }
+  .classes th .count { display: none; }
+  .classes :is(th, td):is(:nth-child(5), :nth-child(7)) { display: none; }
 }

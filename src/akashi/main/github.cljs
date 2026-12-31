@@ -224,6 +224,8 @@
                       (concat [(in-repo slug)]
                               (to-commit clones "ends at" headRefOid)
                               (to-commit clones "merged as" (:oid mergeCommit))
+                              ;; someone else's may have the name of one of yours
+                              (when (and viewerDidAuthor headRefName) (in-clones clones "comes from" #(str "branch:" % "#" headRefName)))
                               (mapcat #(to-file clones "changes" (:path %)) (:nodes files))
                               (for [{:keys [number repository]} (:nodes closingIssuesReferences)]
                                 ["closes" (issue-id (:nameWithOwner repository) number)])))]

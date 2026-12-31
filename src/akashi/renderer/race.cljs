@@ -5,6 +5,7 @@
             [akashi.renderer.facts :as facts]
             [akashi.renderer.parts :refer [detach-button]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
+            [cljs.reader :as reader]
             [clojure.string :as str]
             [reagent.core :as r]))
 
@@ -201,7 +202,8 @@
   "How often such a case fell within five hours, at seven moments in the first day and a half."
   {"good"   ["ok" "good chance" "Nobody beat its reference, though most cases of its kind were beaten. One in three of those fell within 5 hours."]
    "fair"   ["busy" "fair chance" "Large for its kind, or never beaten where that is rare. One in eight of those fell within 5 hours."]
-   "slight" ["off" "slight chance" "Small, and beaten before. One in 35 of those fell within 5 hours."]})
+   "slight" ["off" "slight chance" "Small, and beaten before. One in 35 of those fell within 5 hours."]
+   "hardly" ["off" "hardly a chance" "Its record was found by going through all there is, or has the plan of a record elsewhere. One in 100 of those fell within 5 hours."]})
 
 (defn- chance-of [{:keys [chance known to-beat]}]
   (cond (nil? known)      (chances chance)
@@ -307,32 +309,48 @@
 
 (defn- close-up
   "The whole history of the case that is selected, or that a selected solution is about."
-  [{:keys [id label title unit structure steps claims to-beat baseline reference optimal? saved record tried] :as c} selected]
+  [{:keys [id label title unit kind topic structure steps claims to-beat baseline reference optimal? saved record tried] :as c} selected {:keys [ways]}]
   [:section.one-case
    [:header
     [:h2 [:button.link {:on-click #(select! id)} [:strong label]] " " (plain title)]
     [:p.muted {:title unit}
-     (str/join " · " (remove nil? [structure (some-> unit (str/split #" \(") first) (str "baseline " (number baseline)) (str "reference " (number reference))
+     (str/join " · " (remove nil? [kind topic structure (some-> unit (str/split #" \(") first) (str "baseline " (number baseline)) (str "reference " (number reference))
                                    (when record (str "record " (number (:cost record)) " by " (:by record)))
                                    (when saved (percent saved))
                                    (when optimal? "proven optimal")
                                    (str (count steps) (if (= 1 (count steps)) " record" " records"))
                                    (when tried (tried-text tried))]))]]
-   [:div.scroll [chain c selected]]
+   (when (seq ways)
+     [:p.muted {:title "Of all records of this kind whose notes say how. Those that fell since may have been first tries."}
+      "Records of this kind came from " (str/join ", " (for [{:keys [method n fell]} (take 4 ways)] (str method " (" n (when (pos? fell) (str ", " fell " fell")) ")")))])
+   (when (or (seq steps) (seq claims)) [:div.scroll [chain c selected]])
    (when (seq claims)
      [:ul.claims (for [claim claims] ^{:key (:id claim)} [claim-line claim to-beat true])])])
 
 (def ^:private page 100)
 
+(defn- class-picker
+  "`only` is an atom with the class to show alone, as [:kind or :topic, which]."
+  [classes only]
+  [:select {:aria-label "Kind of problem, or what it is about" :value (pr-str @only)
+            :on-change #(reset! only (reader/read-string (.. % -target -value)))}
+   [:option {:value "nil"} "All problems"]
+   (for [[sort title] [[:kind "Kind"] [:topic "About"]]]
+     ^{:key sort}
+     [:optgroup {:label title}
+      (for [{:keys [class cases]} (sort-by :class (classes sort))]
+        ^{:key class} [:option {:value (pr-str [sort class])} (str class " (" cases ")")])])])
+
 (defn- standings-view [_]
   (r/with-let [k (r/atom :all) text (r/atom "") most (r/atom page)]
-    (fn [{:keys [cases selected]}]
-      (let [found (race/pick cases @k @text)]
+    (fn [{:keys [cases selected classes only]}]
+      (let [found (race/pick cases @k @text @only)]
         [:div.standings
          [:div.toolbar
           (for [[id label] race/filters]
             ^{:key id} [:button {:aria-pressed (= id @k) :on-click #(do (reset! k id) (reset! most page))} label])
-          [:input {:type "search" :placeholder "Find" :title "Case, race or holder" :aria-label "Case, race or holder"
+          [class-picker classes only]
+          [:input {:type "search" :placeholder "Find" :title "Case, race, holder or kind" :aria-label "Case, race, holder or kind"
                    :value @text :on-change #(do (reset! text (.. % -target -value)) (reset! most page))}]
           [:span.count (str (count found) (if (= 1 (count found)) " case" " cases"))]]
          [:div.scroll
@@ -357,6 +375,47 @@
           (when (< @most (count found))
             [:button {:on-click #(swap! most + page)} (str "Show " (min page (- (count found) @most)) " more")])]]))))
 
+(defn- move [{:keys [n by]}]
+  (when n [:span {:class (when (< n 5) "count") :title (str "In the middle of " n (if (= 1 n) " record" " records"))} (str "−" by "%")]))
+
+(defn- classes-view
+  "How each class is doing, and what has worked there. `show!` is told which one to list."
+  [_]
+  (r/with-let [sort (r/atom :kind)]
+    (fn [{:keys [classes show!]}]
+      [:div.standings.classes
+       [:div.toolbar
+        (for [[k label] [[:kind "Kind of problem"] [:topic "What it is about"]]]
+          ^{:key k} [:button {:aria-pressed (= k @sort) :on-click #(reset! sort k)} label])
+        [:span.count (let [all (classes @sort)] (str (reduce + (map :told all)) " of " (reduce + (map :steps all)) " records say how they were found"))]]
+       [:div.scroll
+        [:table
+         [:thead [:tr [:th (if (= :kind @sort) "Kind" "About")]
+                  [:th {:title "Cases that can still be improved"} "Open"]
+                  [:th {:title "Open cases whose reference nobody has beaten"} "No record"]
+                  [:th {:title "Records that you hold"} "Yours"]
+                  [:th {:title "When a record fell last"} "Last"]
+                  [:th {:title "How much a new plan took off the record before, in the middle"} "New plan"]
+                  [:th {:title "How much a plan took off that kept at least half of the one before, in the middle"} "Reworked"]
+                  [:th {:title "What the notes of its records say, and how many. The bar is the part of these that still stands."} "Found by " [:span.count "and what still stands"]]]]
+         [:tbody
+          (for [{:keys [class open fresh yours moves ways] at :last} (classes @sort)]
+            ^{:key class}
+            [:tr {:class (when (zero? open) "over")}
+             [:td [:button.link {:title "Show its cases" :on-click #(show! [@sort class])} class]]
+             [:td (number open)]
+             [:td (when (pos? fresh) [:strong {:class (when (= fresh open) "ok")} (number fresh)])]
+             [:td (when (pos? yours) (number yours))]
+             [:td.count (ago at)]
+             [:td [move (moves "new plan")]] [:td [move (moves "reworked")]]
+             [:td.ways {:title (str/join "\n" (for [{:keys [method n fell]} ways]
+                                                 (str n (if (= 1 n) " record" " records") " by " method ", " (- n fell) " still " (if (= 1 (- n fell)) "stands" "stand"))))}
+              [:div
+               (for [{:keys [method n fell]} ways]
+                 ^{:key method}
+                 [:span.way method " " [:span.count n]
+                  [:i [:b {:style {:width (str (js/Math.round (* 100 (/ (- n fell) n))) "%")}}]]])]]])]]]])))
+
 (defn- figures [{:keys [races cases proved review local optimal]}]
   [:dl.figures
    (for [[label n why claim?] [["races" races "Races that are open"] ["open" cases "Cases that can still be improved"]
@@ -365,8 +424,8 @@
      ^{:key label} [:div {:class (when claim? "claimed") :title why} [:dd (number n)] [:dt label]])])
 
 (defn panel []
-  (r/with-let [tab (r/atom :now)]
-    (let [{:keys [totals cases] :as board} (<sub [:race/board])
+  (r/with-let [tab (r/atom :now) only (r/atom nil)]
+    (let [{:keys [totals cases classes] :as board} (<sub [:race/board])
           selected (<sub [:selected])
           case-of  (when selected
                      (some (fn [{:keys [id steps claims] :as c}]
@@ -376,17 +435,21 @@
        [:header.bar-above
         [:h1 "Race to Zero"]
         [:div.toolbar {:role "tablist"}
-         (for [[k label] [[:now "Now"] [:standings "Standings"]]]
+         (for [[k label] [[:now "Now"] [:standings "Standings"] [:classes "Kinds"]]]
            ^{:key k} [:button {:role "tab" :aria-selected (= k @tab) :on-click #(reset! tab k)} label])]
         [:span.grow]
         (when totals [figures totals])]
        (if-not totals
          [:p.muted.nothing "Nothing yet. Add a folder with clones of race-to-zero-engine and open-algorithm-agents."]
          [:<>
-          (when case-of [close-up case-of selected])
-          (if (= :now @tab)
+          (when case-of [close-up case-of selected (some #(when (= (:kind case-of) (:class %)) %) (:kind classes))])
+          (case @tab
+            :now
             [:div.now-in-race
              [contested {:cases cases :selected selected}]
              [:div.next [prospects (:prospects board) (:cases totals)]]
              [:div.rest [transfers (:transfers board)] [people (:people board)] [recent (:recent board)]]]
-            [standings-view {:cases cases :selected (:id case-of)}])])])))
+            :standings
+            [standings-view {:cases cases :selected (:id case-of) :classes classes :only only}]
+            :classes
+            [classes-view {:classes classes :show! #(do (reset! only %) (reset! tab :standings))}])])])))

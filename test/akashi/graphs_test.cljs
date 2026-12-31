@@ -5,7 +5,8 @@
             [akashi.graphs :as graphs]
             [akashi.main.graphs :as store]
             [akashi.projection :as projection]
-            [cljs.test :refer [deftest is testing]]))
+            [cljs.test :refer [deftest is testing]]
+            [datascript.core :as d]))
 
 (def ^:private now 100000000)
 
@@ -59,6 +60,15 @@
                            "[?node :file/size] [(> ?q 1)]" #"\?q"
                            "(nonsense ?node)"              #"nonsense"}]
     (is (thrown-with-msg? js/Error message (graphs/ask db query {})) query)))
+
+(deftest of-one-class
+  (let [db    (d/db-with (d/empty-db {:resource/id {:db/unique :db.unique/identity}})
+                         [{:resource/id "case:a" :race/kind "Row orders" :race/topic "Graphs"} {:resource/id "case:b" :race/kind "Tilings"}
+                          {:resource/id "solution:a" :race/kind "Row orders" :race/methods ["annealing" "beam search"]}])
+        found #(:nodes (graphs/ask db (str "(of-class ?node \"" % "\")") {}))]
+    (is (= #{"case:a" "solution:a"} (found "Row orders")))
+    (is (= #{"case:a"} (found "Graphs")))
+    (is (= #{"solution:a"} (found "beam search")))))
 
 (deftest every-example-works
   (doseq [[label _ query] graphs/examples]

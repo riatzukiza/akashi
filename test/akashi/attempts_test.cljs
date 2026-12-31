@@ -51,6 +51,8 @@
         races  [{:spec_version 1 :checker_family "X" :cases [(a-case "small" 1) (a-case "middle" 2) (a-case "big" 3)
                                                              (a-case "new" 1) (a-case "done" 9 :lifecycle_state "optimal")]}
                 {:spec_version 1 :checker_family "Y" :cases [(a-case "hard" 1) (a-case "harder" 2) (a-case "best" 1 :known 30) (a-case "behind" 1 :known 29)]}]
-        found  (race/chances races {["small" 1] {:cost 9} ["middle" 1] {:cost 9} ["big" 1] {:cost 9}})]
+        best   {["small" 1] {:cost 9} ["middle" 1] {:cost 9} ["big" 1] {:cost 9 :exact? true}}
+        found  (race/chances races best (constantly false))]
+    (is (= "hardly" ((race/chances races best :exact?) ["big" 1])) "one that holds")
     (is (= {"small" "slight" "middle" "slight" "big" "fair" "new" "good" "hard" "fair" "harder" "fair" "best" "slight" "behind" "good"}
            (update-keys found first)))))

@@ -28,6 +28,7 @@
    :race         {:color "#ff5fa2" :size 11 :label "Races"}
    :case         {:color "#ff9ac4" :size 7  :label "Cases"}
    :solution     {:color "#6fe3c1" :size 5  :label "Solutions"}
+   :category     {:color "#ffd9a0" :size 11 :label "Categories"}
    :desktop      {:color "#c9d36a" :size 10 :label "Workspaces"}
    :window       {:color "#9aa653" :size 6  :label "Windows"}
    :frame        {:color "#b58ae8" :size 9  :label "Emacs frames"}
@@ -44,11 +45,11 @@
   [:directory :file :process :repo :branch :commit :container :image :missing
    :project :package :namespace
    :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert
-   :race :case :solution :desktop :window :frame :buffer :layer :elisp :command :shortcut :note])
+   :race :case :solution :category :desktop :window :frame :buffer :layer :elisp :command :shortcut :note])
 
 (def presets
   [["Only dependencies" #{:project :package :namespace}]
    ["Only GitHub" #{:repo :github-repo :issue :pull-request :comment :review :thread :person
                     :workflow :run :runner :alert}]
-   ["Only Race to Zero" #{:race :case :solution :issue :pull-request :person}]
+   ["Only Race to Zero" #{:race :case :solution :category :issue :pull-request :person}]
    ["Only what you use" #{:layer :command :shortcut :desktop}]])

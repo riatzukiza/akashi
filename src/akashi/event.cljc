@@ -15,7 +15,7 @@
    :person ; who wrote something on GitHub, bots included
    :workflow :run :runner
    :alert ; a security alert or advisory
-   :race :case :solution ; of Race to Zero
+   :race :case :solution :category ; of Race to Zero
    :window :desktop ; on screen, and the i3 workspace they are on
    :frame :buffer ; of Emacs
    :layer :elisp ; of Spacemacs, and the packages in them

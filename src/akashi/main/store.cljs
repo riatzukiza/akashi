@@ -80,6 +80,11 @@
   [source ids]
   (for [id ids :when (= source (:source (resource id)))] [:resource/removed {:resource/id id}]))
 
+(defn unclaimed
+  "Without what another source reports, or both would keep taking it from each other."
+  [source snapshots]
+  (filter #(contains? #{nil source} (:source (resource (:resource/id %)))) snapshots))
+
 (defn update!
   "Records partial news: snapshots to upsert, ids that went away."
   [source snapshots removed-ids]

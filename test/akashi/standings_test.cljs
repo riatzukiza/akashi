@@ -56,7 +56,23 @@
     (is (= ["O02-1"] (map :label (race/pick cases :yours ""))))
     (is (= ["X1"] (map :label (race/pick cases :lost ""))))
     (is (= ["X1"] (map :label (race/pick cases :all " ann x1 "))))
-    (is (empty? (race/pick cases :claims "")))))
+    (is (empty? (race/pick cases :claims "")))
+    (let [cases (map #(assoc %1 :kind %2) cases ["Row orders" "Tilings"])]
+      (is (= ["X1"] (map :label (race/pick cases :all "" [:kind "Tilings"]))))
+      (is (= ["O02-1"] (map :label (race/pick cases :all "row ord")))))))
+
+(deftest how-classes-are-doing
+  (let [a-case (fn [id kind & {:as more}] (merge the-case {:resource/id id :resource/label id :race/case id :race/kind kind} more))
+        by     (fn [c id cost at step lowered methods] (solution id "merged" cost at "me" :race/case c :race/step step :race/lowered lowered :race/methods methods))
+        cases  (:cases (race/board [(a-case "A-1" "Row orders") (a-case "A-2" "Row orders") (a-case "B-1" "Tilings" :race/state "proven optimal")
+                                    (by "A-1" "a" 35 1 "first" 12.5 ["annealing"]) (by "A-1" "b" 31 2 "new plan" 11.4 ["annealing" "beam search"])
+                                    (by "A-1" "c" 30 3 "reworked" 3.2 nil)] {} []))
+        [rows tilings] (race/classes cases :kind)]
+    (is (= ["Row orders" 2 1 3 2 3] ((juxt :class :open :fresh :steps :told :last) rows)))
+    (is (= {"new plan" {:n 1 :by 11.4} "reworked" {:n 1 :by 3.2}} (:moves rows)) "the first says how good the reference was, no more")
+    (is (= [{:method "annealing" :n 2 :fell 2} {:method "beam search" :n 1 :fell 1}] (:ways rows)))
+    (is (= ["Tilings" 0 1] ((juxt :class :open :cases) tilings)))
+    (is (empty? (race/classes cases :topic)))))
 
 (deftest claims-on-the-graph
   (let [seen (fn [n id attrs] {:event/seq n :event/at n :event/type :resource/observed

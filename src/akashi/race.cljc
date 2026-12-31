@@ -19,9 +19,10 @@
 
 (defn- oldest-first [solutions] (sort-by (juxt :race/at :resource/id) solutions))
 
-(defn- brief [{:race/keys [cost by at state pr yours?] :resource/keys [id label]}]
+(defn- brief [{:race/keys [cost by at state pr yours? step lowered methods] :resource/keys [id label]}]
   (cond-> {:id id :label label :cost cost :by by :at at :state state}
-    pr (assoc :pr pr) yours? (assoc :yours? true)))
+    pr (assoc :pr pr) yours? (assoc :yours? true)
+    step (assoc :step step) lowered (assoc :lowered lowered) methods (assoc :methods methods)))
 
 (defn steps
   "The merged solutions that each took the record of a case, with what it was :from. One that
@@ -67,7 +68,7 @@
     {:verdict tried :best tried-best :hits tried-hits :runs tried-runs :each tried-each
      :seconds tried-seconds :with tried-with :at tried-at}))
 
-(defn- describe-case [{:race/keys [case version unit checker structure terms reference baseline state race chance known busy? worked-at worked-in] :resource/keys [id label] :as c} titles solutions pulls]
+(defn- describe-case [{:race/keys [case version unit checker kind topic structure terms reference baseline state race chance known busy? worked-at worked-in] :resource/keys [id label] :as c} titles solutions pulls]
   (let [steps   (steps c solutions)
         record  (peek steps)
         to-beat (or (:cost record) reference baseline)
@@ -76,7 +77,7 @@
                      (mapv #(cond-> (assoc (brief %) :standing (:standing %))
                               (:race/pr %) (assoc :review (review-of (pulls (:race/pr %)))))))]
     {:id id :label label :case case :race race :title (titles [race version]) :unit unit
-     :checker checker :structure structure :terms terms
+     :checker checker :kind kind :topic topic :structure structure :terms terms
      :baseline baseline :reference reference :to-beat to-beat :steps steps :record record
      :optimal? (= "proven optimal" state)
      :chance   chance :known known :tried (tried c) :busy? (boolean busy?)
@@ -195,6 +196,37 @@
          (sort-by (juxt order :to))
          vec)))
 
+(defn- middle [xs] (when (seq xs) (nth (sort xs) (quot (count xs) 2))))
+
+(defn classes
+  "How the cases of each class are doing, by `k`, which is :kind or :topic, the largest first.
+  :fresh are those whose reference nobody has beaten. :moves say by how many percent records fell
+  that weren't the first, in the middle, for a new plan and for one that was reworked. :ways say
+  how records were found, how many that way and how many of these fell since. Only :told of all
+  :steps say how."
+  [cases k]
+  (->> (group-by k cases)
+       (keep (fn [[class cases]]
+               (when class
+                 (let [open  (remove :optimal? cases)
+                       steps (mapcat :steps cases)
+                       by    (group-by :step steps)
+                       falls (for [{:keys [steps]} cases
+                                   [s after] (map vector steps (concat (rest steps) [nil]))
+                                   m         (:methods s)]
+                               [m (if after 1 0)])]
+                   {:class class :cases (count cases) :open (count open) :fresh (count (remove :record open))
+                    :yours (count (filter (comp :yours? :record) cases))
+                    :steps (count steps) :told (count (filter :methods steps)) :last (reduce max 0 (keep :at steps))
+                    :moves (into {} (for [step ["new plan" "reworked"] :let [found (keep :lowered (by step))] :when (seq found)]
+                                      [step {:n (count found) :by (middle found)}]))
+                    :ways  (->> (group-by first falls)
+                                (map (fn [[m found]] {:method m :n (count found) :fell (reduce + (map second found))}))
+                                (sort-by (juxt (comp - :n) :method))
+                                vec)}))))
+       (sort-by (juxt (comp - :open) :class))
+       vec))
+
 (defn- effort
   "How much there is against working on a case: 0 for a good chance that nobody took, or where
   a search has shown that it isn't through: it ended lower only now and then, or not even at
@@ -204,7 +236,7 @@
     (if (or (= "fell short" verdict)
             (and (#{"found better" "rarely equalled"} verdict) hits (<= (* 2 hits) runs)))
       0
-      (+ (get {"good" 0 "fair" 1} chance 2)
+      (+ (get {"good" 0 "fair" 1 "hardly" 3} chance 2)
          (get {"levelled off" 2 "only equalled" 1} verdict 0)))))
 
 (defn prospects
@@ -263,6 +295,7 @@
                         case-of (into {} (map (juxt :resource/id (comp id-of of-case))) solutions)]
                     (transfers cases links case-of))
        :prospects (prospects cases links)
+       :classes {:kind (classes cases :kind) :topic (classes cases :topic)}
        :cases  cases})))
 
 (def filters
@@ -277,12 +310,14 @@
    [:optimal "Proven optimal" :optimal?]])
 
 (defn pick
-  "The cases that pass filter `k` and have all words of `text` somewhere."
-  [cases k text]
+  "The cases that pass filter `k`, are of one class if that is given, as [:kind or :topic, which],
+  and have all words of `text` somewhere."
+  [cases k text & [[sort class]]]
   (let [passes? (some (fn [[id _ f]] (when (= k id) f)) filters)
         words   (remove str/blank? (str/split (str/lower-case text) #"\s+"))]
-    (filterv (fn [{:keys [label title record] :as c}]
+    (filterv (fn [{:keys [label title record kind topic structure] :as c}]
                (and (passes? c)
-                    (let [all (str/lower-case (str label " " title " " (:by record)))]
+                    (or (nil? class) (= class (get c sort)))
+                    (let [all (str/lower-case (str/join " " [label title (:by record) kind topic structure]))]
                       (every? #(str/includes? all %) words))))
              cases)))

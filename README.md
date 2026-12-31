@@ -313,9 +313,22 @@ every solution to those. They are recognised by their remotes, so there is nothi
 
 - A case shows its record and who holds it, the reference and baseline, and whether it is
   proven optimal. It says so when the record is yours, or was and has been beaten.
-- A solution is linked to its case, the one it improves on, its author, pull request, commit
-  and files. Those that lost the record are dimmed. It is *merged*, *open*, *not merged* (on
+- A solution is linked to its case, the one it improves on or *took the record from*, its author,
+  pull request, commit, the local branch it is on, and its files. So a file leads to the commits, pull
+  request and solution that it is in, however long ago that was. A `.sbean` file beside
+  the clones that has the plan of a solution, whatever its header says, is what that was *drafted in*.
+  Those that lost the record are dimmed. It is *merged*, *open*, *not merged* (on
   a local branch, with no open pull request known) or *staged* (only a folder with a `metadata.json`).
+- Races and solutions are sorted into categories, which are on the graph too. Their links only show
+  when you select one. `(of-class ?node "Row orders")` finds all of one in a rule.
+  - A race *is a* kind of problem, by its checker, like "Row orders" or "Boolean circuits", and *is
+    about* a topic. The engine names 33 families, some of them twice; here they are 17 topics.
+  - A solution was *found by* one or more methods, like "annealing" or "beam search", if its notes or
+    its name say so. Three in ten do. Its inspector also says which agent wrote it, and by how
+    many percent it lowered the record.
+  - It is the *first* below the reference, a *new plan* that kept less than half of the record before,
+    a *reworked* one that kept more, or a *reused plan* that an earlier solution has. How much is
+    kept runs evenly from none to all, so where the line goes is a choice.
 - Cases are linked to their research issue, and races and cases to the files beside the
   clones that have their name in theirs, like `ML016-1.sbean` or `solve_ml052.py`.
 - Cases that are the *same problem as* another, or a *variant of* it with other limits or
@@ -337,7 +350,9 @@ every solution to those. They are recognised by their remotes, so there is nothi
   request included, with amber links.
 - "Race to Zero" in the sidebar opens a scoreboard: the claims beside the record they are up
   against, who has how many points and records, the latest records, and under "Standings"
-  every case. Select a case or solution to see all its records and claims in a row. It goes back in time with
+  every case. "Kinds" shows for each kind or topic how many cases are open, how many of these nobody has
+  beaten the reference of, how much new and reworked plans took off, and what records were found by and how many
+  of those still stand. Click one to list its cases. Select a case or solution to see all its records and claims in a row. It goes back in time with
   the timeline. Points are 100 per merged solution, as on the site; what it gives for
   assists, reproductions and bugs isn't known here.
 - "Where to look next" lists what is left to do, the most promising first. Cases that are the
@@ -345,7 +360,9 @@ every solution to those. They are recognised by their remotes, so there is nothi
   one race that promise the same: who beats one mostly beats the others within two hours.
   - A case has a *good chance* if nobody beat its reference though at least half of its checker's
     cases were beaten, a *fair* one if nobody did where that is rarer or if it is large for its
-    checker, and a *slight* one otherwise. At seven moments in the first day and a half, 34%, 12%
+    checker, and a *slight* one otherwise. It has *hardly* one if its record was found by a search
+    that goes through everything, or has the same plan as a record elsewhere: in the same day and a
+    half, looking every three hours, 1% of those fell within five hours. At seven moments in the first day and a half, 34%, 12%
     and 3% of those fell within five hours. How busy a case was, and whether one like it had
     just improved, said nothing about that. It is about what people tried, so not a law.
   - For a product of matrices the best that anyone found, in the races or not, says more:
@@ -414,7 +431,9 @@ GitHub only enforces rulesets on public repositories and on paid plans.
   once there are 1,000 of them. Your notes, tags, connections and action history, and
   the last known state of every resource, are always kept.
 - Files ignored by git are left out, unless the folder you add is itself ignored, or they are open in Emacs.
-- 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each.
+- 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each. Older commits are
+  there if a branch, pull request or solution leads to them. Files beyond the 5,000 are if a recent commit
+  that changed at most 30 files did, or if they are part of a solution.
 - Commits are linked to files that still exist. After a rename, older commits stay with
   the old name. Merge commits are not linked to files.
 - Per GitHub repository: the 50 open issues and 50 open pull requests updated last, 20

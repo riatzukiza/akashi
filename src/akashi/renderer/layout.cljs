@@ -31,6 +31,7 @@
    :race         [[:out "in"]]
    :case         [[:out "in"]]
    :solution     [[:out "solves"]]
+   :category     [[:out "one of"]]
    :window       [[:out "in"]]
    :frame        [[:out "shown in"] [:out "frame of"]]
    :elisp        [[:out "part of"]]

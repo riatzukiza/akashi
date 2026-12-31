@@ -92,6 +92,9 @@
     [(inside ?x ?whole) [?l :edge/to ?whole] [?l :edge/rel "in"] [?l :edge/from ?x]]
     [(inside ?x ?whole)
      [?l :edge/to ?whole] [?l :edge/rel "in"] [?l :edge/from ?part] (inside ?x ?part)]
+    ;; the races, cases or solutions of a class like "Row orders", "Attention" or "annealing"
+    [(of-class ?x ?class) [(ground [:race/kind :race/topic]) [?attr ...]] [?x ?attr ?class]]
+    [(of-class ?x ?class) [?x :race/methods ?all] [(str ?all) ?text] [(clojure.string/includes? ?text ?class)]]
     ;; all the way down, and all the way up. Each is quick when its first is known
     [(needs ?a ?b) [?l :edge/from ?a] [?l :edge/rel ?rel]
      [(contains? #{"requires" "uses macros from" "depends on" "develops with"} ?rel)] [?l :edge/to ?b]]
@@ -130,6 +133,12 @@
    ["Race to Zero: open cases with a good chance" :color "[?node :race/chance \"good\"]"]
    ["Race to Zero: cases where searching levelled off" :hide "[?node :race/tried \"levelled off\"]"]
    ["Race to Zero: cases that are being worked on" :color "[?node :race/busy? true]"]
+   ["Race to Zero: all of one kind, topic or method" :color "(of-class ?node \"Row orders\")"]
+   ["Race to Zero: records that will hardly fall" :hide "[?node :race/chance \"hardly\"]"]
+   ["Race to Zero: solutions with a new plan" :color "[?node :race/step \"new plan\"]"]
+   ["Race to Zero: files that became a solution" :color "(link ?edge ?solution \"drafted in\" ?node)"]
+   ["Race to Zero: plans that were never sent in" :color
+    "(link ?edge ?case \"worked on in\" ?node)\n(has ?node :file/path \"sbean$\")\n(not [?l :edge/to ?node] [?l :edge/rel \"drafted in\"])\n(not [?l :edge/to ?node] [?l :edge/rel \"written in\"])"]
    ["Race to Zero: matrix products in disguise" :color "(has ?node :race/structure \"matrix product\")"]
    ["Not linked to anything" :hide "[?node :resource/kind]\n(not (near ?node ?other))"]
    ["Links of one relation" :color "(link ?edge ?from \"requires\" ?to)"]
