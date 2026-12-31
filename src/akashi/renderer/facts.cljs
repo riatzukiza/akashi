@@ -25,8 +25,8 @@
                                :warn ["changes requested" "action_required" "action required" "triage" "medium" "moderate"
                                       "warning"]
                                :busy ["pending" "expected" "in_progress" "in progress" "queued" "waiting" "requested"
-                                      "paused" "removing" "unresolved"]
-                               :done ["merged" "published" "resolved"]}
+                                      "paused" "removing" "unresolved" "staged"]
+                               :done ["merged" "published" "resolved" "proven optimal"]}
                  word words]
              [word tone])))
 
@@ -60,6 +60,8 @@
 (def ^:private order
   "What comes first. The rest follows by name."
   (zipmap [:docker/status :docker/oom? :docker/unhealthy? :process/zombie?
+           :race/state :race/record? :race/yours? :race/beaten? :race/overtaken? :race/superseded?
+           :race/cost :race/record :race/holder :race/reference :race/baseline :race/lower-bound
            :github/severity :github/state :github/draft? :github/outdated? :github/failing? :github/status
            :github/conclusion :github/busy? :github/verdict :github/checks :github/conflicting?
            :github/decision :github/archived? :git/current? :git/changes
@@ -77,6 +79,7 @@
       ;; in the title, in what the buttons do, or in another fact
       (:process/name :git/subject :git/branch :package/name :namespace/name :github/title
        :github/number :github/url :github/node :github/run :github/advisory :github/yours?
+       :race/race :race/case :race/url :race/clone :race/contract :race/sha :race/folder :race/dir :race/pr
        :docker/exit-code :docker/lost-mounts) nil
 
       (:file/path :process/exe :git/repo :project/path :namespace/path :missing/path
@@ -161,6 +164,30 @@
       :github/alert              (detail :alert (words v) "Found by")
       :github/labels             (listed nil v)
       :github/not-shown          (listed :off (not-shown v))
+
+      :race/state       (state v)
+      :race/record?     (on :ok "holds the record")
+      :race/superseded? (on :off "superseded")
+      :race/overtaken?  (on :warn "no longer beats the record")
+      :race/beaten?     (on :warn "your record was beaten")
+      :race/yours?      (on :ok (if (= :case (:resource/kind entity)) "your record" "yours"))
+      :race/cost        (detail :size (str "cost " v) "Claimed cost: lower is better")
+      :race/record      (let [from (:race/reference entity)]
+                          (detail :size (str "record " v (when (and from (pos? from) (< v from))
+                                                           (str " (−" (.toFixed (* 100 (/ (- from v) from)) 1) "%)")))
+                                  "Lowest merged cost, and how far that is below the reference"))
+      :race/reference   (detail :size (str "reference " v) "Cost of the solution the race came with")
+      :race/baseline    (detail :size (str "baseline " v) "Cost of the plain solution")
+      :race/lower-bound (detail :lock (str "at least " v) "Proven lower bound")
+      :race/holder      (detail :person v "Holds the record")
+      :race/by          (detail :person v "Author")
+      :race/at          (at)
+      :race/version     (detail :tag (str "v" v) "Version of the race")
+      :race/unit        (detail :number v "What is counted")
+      :race/family      (detail :project v "Family")
+      :race/checker     (detail :check v "Checker")
+      :race/headroom    (detail :eye v "Room for improvement")
+      :race/parent      (detail :solution v "Improves on")
 
       ;; nobody chose how to show it, which must not hide it
       (let [k (-> (name k) (str/replace #"\?$" "") (str/replace "-" " "))]

@@ -24,6 +24,7 @@
     :git/keys     [conflicts]
     :process/keys [zombie?]
     :project/keys [duplicates]
+    :race/keys    [overtaken?]
     :github/keys  [alert severity state failing? yours? conflicting? checks decision]}]
   (cond
     (seq conflicts)
@@ -55,6 +56,9 @@
 
     (and yours? (= "open" state) (= "changes requested" decision))
     {:severity :stopped :cause "Changes requested on your pull request"}
+
+    overtaken?
+    {:severity :stopped :cause "Your open solution no longer beats the record"}
 
     zombie?
     {:severity :stopped :cause "Process ended, but its parent never cleaned it up"}

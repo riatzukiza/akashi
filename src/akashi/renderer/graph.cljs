@@ -4,6 +4,7 @@
   (:require ["graphology" :refer [MultiDirectedGraph]]
             ["sigma" :default Sigma]
             ["sigma/rendering" :refer [extremityArrow]]
+            [akashi.graphs :as graphs]
             [akashi.renderer.controls :as controls]
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.layout :as layout]
@@ -18,6 +19,8 @@
   until you select one of their ends."
   "#1c222b")
 (def ^:private user-edge-color "#cfc6ae")
+(def ^:private claim-color "Of links to what nobody verified yet." "#a37c35")
+(def ^:private hollow "The background, for what is only a claim: just its ring shows." "#12161c")
 
 (def ^:private styles
   #js {:nodes #js {:x               #js {:attribute "x"}
@@ -94,7 +97,7 @@
 
 (def ^:private few "Up to this many colored nodes are enlarged to be seen from afar." 200)
 
-(defn- node-attrs [{:keys [id kind label state settled?]} size span selected lit severity colors]
+(defn- node-attrs [{:keys [id kind label state settled? claim?]} size span selected lit severity colors]
   (let [{:keys [color]} (kinds/style kind)
         painted  (get colors id)
         failing? (= :failing severity)
@@ -103,9 +106,9 @@
          :size   (node-size size span (= id selected)
                              (or (and lit (contains? lit id)) (and painted (< (count colors) few)))
                              failing?)
-         :ring      (if (and on? severity) "visible" "hidden")
-         :ringColor (kinds/problem-color severity "#000")
-         :color  (cond (not on?) faded painted painted (= :gone state) "#6b7280"
+         :ring      (if (and on? (or severity claim?)) "visible" "hidden")
+         :ringColor (kinds/problem-color severity (if claim? (or painted color) "#000"))
+         :color  (cond (not on?) faded claim? hollow painted painted (= :gone state) "#6b7280"
                        ;; full color again once you ask for it
                        (and settled? (nil? lit)) (muted color) :else color)
          :z      (cond (and on? painted) 2 on? 1 :else 0)
@@ -114,7 +117,7 @@
 
 (defn- edge-attrs
   "`light` is what the rules spotlight, unless a search is on."
-  [k {:keys [from to rel origin]} parents selected lit light colors]
+  [k {:keys [from to rel origin]} parents claim? selected lit light colors]
   (let [user? (= :user origin)
         painted (get colors k)
         ends  (if light (:nodes light) lit)
@@ -128,10 +131,10 @@
                     (if (on-demand rel)
                       (or (contains? ends from) (contains? ends to))
                       (and (contains? ends from) (contains? ends to)))))]
-    #js {:size  (if (or user? painted) 0.5 0.15)
+    #js {:size  (cond (or user? painted) 0.5 claim? 0.3 :else 0.15)
          :visibility (if (and (on-demand rel) (not (and on? (or lit painted)))) "hidden" "visible")
          :head  (if (directed rel) "arrow" "none")
-         :color (cond (not on?) "#1d232b" painted painted user? user-edge-color
+         :color (cond (not on?) "#1d232b" painted painted user? user-edge-color claim? claim-color
                       (and lit on?) "#7b8796"
                       home? edge-color :else crossing-color)}))
 
@@ -155,7 +158,7 @@
                 (vswap! moves conj [id x y])))
           (.addNode graph id (js/Object.assign attrs #js {:x x :y y})))))
     (doseq [[k {:keys [from to] :as edge}] edges]
-      (let [attrs (edge-attrs k edge parents (when-not matches selected) lit light colors)]
+      (let [attrs (edge-attrs k edge parents (:claim? (nodes from)) (when-not matches selected) lit light colors)]
         (if (.hasEdge graph k)
           (.mergeEdgeAttributes graph k attrs)
           (.addDirectedEdgeWithKey graph k from to attrs))))
@@ -303,8 +306,9 @@
         (swap! state assoc :timer
                (js/setTimeout #(when-not (:moved? @state) (frame! state 200)) (+ 50 move-ms)))))))
 
-(defn- canvas [state _scene _looks]
+(defn- canvas [state _scene looks]
   (let [el     (atom nil)
+        source (:source looks) ; a canvas stays in the same view
         ;; sigma itself only notices when the window changes size, not one graph in it
         sizes  (js/ResizeObserver.
                 (fn []
@@ -340,8 +344,8 @@
             (swap! state assoc :sigma sigma)
             (.observe sizes @el)
             (some->> (:camera @state) (.setState (.getCamera sigma)))
-            (.on sigma "clickNode" (fn [^js e] (dispatch! [:resource/select (.-node e)])))
-            (.on sigma "clickStage" (fn [] (dispatch! [:resource/select nil])))
+            (.on sigma "clickNode" (fn [^js e] (dispatch! [:resource/select (.-node e) source])))
+            (.on sigma "clickStage" (fn [] (dispatch! [:resource/select nil source])))
             (apply! (r/argv this)))
           (catch :default e
             (js/console.error e)
@@ -367,8 +371,8 @@
 (defn about
   "A graph view about the windows in what has this `id` on the map of workspaces, with
   those and what they have to do with lit up. The same controls, of its own. `title` goes
-  before those, and `over` in a corner of the graph."
-  [id {:keys [title over many?]}]
+  before those, and `over` in a corner of the graph. `source` is the panel it is in."
+  [id {:keys [title over many? source]}]
   (r/with-let [state (fresh-state) ; its own: while a window moves there are two for it
                shown (atom nil)]
     (let [{:keys [rules hidden-kinds reach] :as controls} (<sub [:graph/controls id])
@@ -387,6 +391,7 @@
                                 :matches  (<sub [:lit])
                                 :problems (<sub [:problems/shown])
                                 :marks    (<sub [:marks id])
+                                :source   source
                                 :follow?  true}])
          [pulses state]
          [:div.fit
@@ -402,7 +407,7 @@
   [id place]
   (let [state (state-of id)]
     [:section.graph {:aria-label (str "Graph " id)}
-     [controls/bar id (assoc place :on-close #(swap! states dissoc id))]
+     [controls/bar id (assoc place :source (graphs/panel id) :on-close #(swap! states dissoc id))]
      [:div.stage
       [controls/drawer id]
       [:div.view
@@ -411,6 +416,7 @@
          [canvas state scene {:selected (<sub [:selected])
                               :matches  (<sub [:lit])
                               :problems (<sub [:problems/shown])
-                              :marks    (<sub [:marks id])}])
+                              :marks    (<sub [:marks id])
+                              :source   (graphs/panel id)}])
        [pulses state]
        [:button.fit {:on-click #(fit! state)} "Fit to window"]]]]))

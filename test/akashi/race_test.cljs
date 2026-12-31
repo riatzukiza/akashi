@@ -1,0 +1,131 @@
+(ns akashi.race-test
+  (:require ["child_process" :as cp]
+            ["fs" :as fs]
+            ["os" :as os]
+            ["path" :as path]
+            [akashi.health :as health]
+            [akashi.main.git :as git]
+            [akashi.main.race :as race]
+            [akashi.main.store :as store]
+            [akashi.race :as standings]
+            [cljs.test :refer [async deftest is testing]]
+            [clojure.string :as str]))
+
+(defn- meta-json [c submission cost parent]
+  (js/JSON.stringify
+   (clj->js {:schema_version "rtz-submission-metadata-v1" :race_id (first (str/split c #"-"))
+             :spec_version 1 :submission_id submission :case_id c :claimed_cost cost :parent_id parent})
+   nil 2))
+
+(defn- tmp [] (fs/realpathSync (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))))
+
+(defn- write! [file text]
+  (fs/mkdirSync (path/dirname file) #js {:recursive true})
+  (fs/writeFileSync file text))
+
+(def ^:private engine
+  {:clone "/c/engine"
+   :races [{:race_id "O02" :spec_version 1 :title "Sorting" :work_unit "Swaps"
+            :cases [{:case_id "O02-1" :baseline_cost 42 :reference_cost 40 :lifecycle_state "open"}
+                    {:case_id "O02-2" :baseline_cost 9 :reference_cost 9 :lifecycle_state "optimal"}]}]
+   :issues [{:issue_number 4 :case_id "O02-1" :spec_version 1 :title "[O02-1 v1]" :status "open"}]})
+
+(defn- solution [submission cost & {:as more}]
+  (merge {:id (str "solution:O02/v1/" submission) :race "O02" :version 1 :case "O02-1"
+          :submission submission :cost cost :parent "baseline"} more))
+
+(deftest logins
+  (is (= "Ann-b" (race/login-of "123+Ann-b@users.noreply.github.com")))
+  (is (= "ann" (race/login-of "ann@users.noreply.github.com")))
+  (is (nil? (race/login-of "ann@example.com"))))
+
+(deftest solutions-in-the-history
+  (async done
+    (let [dir (tmp)
+          git! (fn [& args] (cp/execFileSync "git" (clj->js (into ["-C" dir "-c" "user.name=Ann" "-c" "user.email=ann@example.com"
+                                                                  "-c" "commit.gpgsign=false"] args))
+                                             #js {:stdio "ignore"}))
+          add! (fn [submission cost subject]
+                 (write! (path/join dir "submissions" "O02" "v1" submission "metadata.json")
+                         (meta-json "O02-1" submission cost "baseline"))
+                 (git! "add" "-A")
+                 (git! "commit" "-m" subject))]
+      (git! "init" "-q")
+      (write! (path/join dir "submissions" "O02" "v1" "junk" "metadata.json") "{not json")
+      (add! "a-31" 31 "[O02] a-31 (#74)")
+      (add! "b-30" 30 "two (#1) of them")
+      (-> (git/git dir "log" "-p" "--no-color" "--no-renames" "--src-prefix=a/" "--dst-prefix=b/" "--diff-filter=A"
+                   @#'race/log-format "--" "submissions/*/metadata.json")
+          (.then (fn [text]
+                   (let [[b a :as found] (race/parse-log text "ann@example.com")]
+                     (is (= 2 (count found)) "what isn't metadata is left out")
+                     (is (= [74 31 "[O02] a-31" "submissions/O02/v1/a-31" true]
+                            ((juxt :pr :cost :title :folder :yours?) a)))
+                     (is (nil? (:pr b)) "only at the end of the subject"))))
+          (.catch #(is (nil? %)))
+          (.then (fn [] (fs/rmSync dir #js {:recursive true}) (done)))))))
+
+(deftest cases-in-titles
+  (is (= "ML018-2" (race/case-in "ML018-2 (v1): improve cost 140 -> 138 [WREN]")))
+  (is (= "ML072-1" (race/case-in "[ML072 v1 (ML072-1)] ml072-v1-case1-opt-8")))
+  (is (= "ML111-v2-1" (race/case-in "[ML111 v2 (ML111-v2-1)] ml111-v2-case1-93")))
+  (is (nil? (race/case-in "[OPT-04 v1] opt04-mapelites-greedy-r12-v1"))))
+
+(deftest how-far-a-solution-got
+  (let [by (into {} (map (juxt :submission identity))
+                 (race/solutions {:me "me"
+                                  :merged   [(solution "a" 31 :pr 1 :yours? true)]
+                                  :branches [(solution "a" 31 :yours? true) (solution "b" 30 :yours? true)
+                                             (solution "c" 29 :yours? true)]
+                                  :staged   [(solution "c" 28 :yours? true) (solution "d" 27 :yours? true)]
+                                  :pulls    {"solution:O02/v1/b" (solution "b" 99 :pr 2 :state "open" :login "me")
+                                             "solution:O02/v1/e" (solution "e" 26 :pr 3 :state "open" :login "you")}}))]
+    (is (= {"a" "merged" "b" "open" "c" "not merged" "d" "staged" "e" "open"} (update-vals by :state)))
+    (is (= [30 2] ((juxt :cost :pr) (by "b"))) "the metadata counts, not the name")
+    (is (= "me" (:login (by "d"))))
+    (is (= "you" (:login (by "e"))))))
+
+(deftest standings
+  (let [{:keys [ours others files]}
+        (race/describe engine
+                       {:clone "/c/agents" :me "me"
+                        :merged   [(solution "a" 35 :pr 1 :sha "s1" :title "t" :login "me" :yours? true)
+                                   (solution "b" 31 :pr 2 :sha "s2" :title "t" :login "you" :parent "E-O02-v1-PR1")]
+                        :branches [(solution "c" 31 :yours? true)]
+                        :pulls    {"solution:O02/v1/c" (solution "c" 31 :pr 3 :state "open" :login "me" :yours? true)}}
+                       ["/c/work/O02-1.sbean" "/c/work/solve_o02_fast.py" "/c/work/other.py"])
+        by    (into {} (map (juxt :resource/id identity)) (concat ours others))
+        attrs #(:attrs (by %))
+        c     "case:O02-1/v1"]
+    (is (= [31 "you" true nil] ((juxt :race/record :race/holder :race/beaten? :race/yours?) (attrs c))))
+    (is (every? (:edges (by c)) [["record" "solution:O02/v1/b"] ["in" "race:O02/v1"]
+                                 ["discussed in" (str "issue:" standings/agents "#4")]
+                                 ["worked on in" "file:/c/work/O02-1.sbean"]]))
+    (is (contains? (:edges (by "race:O02/v1")) ["worked on in" "file:/c/work/solve_o02_fast.py"]))
+    (is (= "proven optimal" (:race/state (attrs "case:O02-2/v1"))))
+    (is (contains? (:edges (by "solution:O02/v1/b")) ["improves on" "solution:O02/v1/a"]))
+    (is (true? (:race/superseded? (attrs "solution:O02/v1/a"))))
+    (is (= "https://racetozero.dev/entries/E-O02-v1-PR2/" (:race/url (attrs "solution:O02/v1/b"))))
+    (testing "an open one that only equals the record needs a look"
+      (is (= :stopped (:severity (health/problem (attrs "solution:O02/v1/c")))))
+      (is (nil? (health/problem (attrs "solution:O02/v1/a")))))
+    (is (contains? by (str "pr:" standings/agents "#2")))
+    (is (not (contains? by (str "pr:" standings/agents "#3"))) "GitHub told of that one itself")
+    (is (some #{"/c/agents/submissions/O02/v1/a/candidate.sbean"} files))
+    (is (not-any? #(str/includes? % "other.py") files))))
+
+(deftest github-has-the-last-word
+  (let [dir (tmp) id "issue:x#1"
+        s   #(store/snapshot id :issue % {} [])]
+    (store/open! (path/join dir "events.edn"))
+    (store/reconcile! :race (@#'race/unclaimed [(s "old")]))
+    (store/reconcile! :github [(s "new")])
+    (is (empty? (@#'race/unclaimed [(s "old")])))
+    (store/reconcile! :race [])
+    (is (= "new" (:resource/label (store/resource id))))
+    (fs/rmSync dir #js {:recursive true})))
+
+(deftest only-its-own-site-is-opened
+  (is (race/url {:attrs {:race/url "https://racetozero.dev/races/O02/"}}))
+  (doseq [u [nil "https://racetozero.dev.evil.com/" "file:///etc/passwd"]]
+    (is (thrown? js/Error (race/url {:attrs {:race/url u}})))))

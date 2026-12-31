@@ -4,6 +4,7 @@
             ["process" :as process]
             [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
+            [akashi.inspectors :as inspectors]
             [akashi.main.activity :as activity]
             [akashi.main.commands :as commands]
             [akashi.main.deps :as deps]
@@ -16,6 +17,7 @@
             [akashi.main.graphs :as saved]
             [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
+            [akashi.main.race :as race]
             [akashi.main.session :as session]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
@@ -160,6 +162,11 @@
                                      (fn [state detail]
                                        (set-status! :github (cond-> {:state state}
                                                               detail (assoc :detail detail))))))
+           :race      (util/poller 30000
+                                   #(-> (race/poll!)
+                                        (.then (fn [] (set-status! :race {:state :ok})))
+                                        (.catch (fn [e] (set-status! :race {:state  :unavailable
+                                                                            :detail (ex-message e)})))))
            :docker    (util/poller 5000
                                    #(docker/poll!
                                      (fn [state detail]
@@ -212,6 +219,7 @@
     (windows/open! :main)
     (-> (let [loaded (session/load! store/events)] ; which first resets the session
           (keep! :graphs graphs/valid? "graph views")
+          (keep! :inspectors inspectors/valid? "inspectors")
           (keep! :workspaces desktop/valid? "workspaces")
           (keep! :recording #(boolean? (:on? %)) "choice to record what you do")
           loaded)

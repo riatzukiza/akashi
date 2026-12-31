@@ -39,6 +39,7 @@
    :github/open           on-resource
    :github/open-link      (conj on-resource [:url [:re {:error/message "should be a web address"}
                                                    #"^https?://[^\s]{1,2000}$"]])
+   :race/open             on-resource
    :docker/start          on-resource
    :docker/stop           on-resource
    :docker/restart        on-resource

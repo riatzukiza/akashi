@@ -118,6 +118,10 @@
    ["Files by path" :hide "(has ?node :file/path \"/test/\")"]
    ["Files changed by open pull requests" :color
     "[?pr :resource/kind :pull-request]\n[?pr :github/state \"open\"]\n(link ?edge ?pr \"changes\" ?node)"]
+   ["Race to Zero: cases where you hold the record" :color "[?node :resource/kind :case]\n[?node :race/yours? true]"]
+   ["Race to Zero: cases where your record was beaten" :color "[?node :race/beaten? true]"]
+   ["Race to Zero: your solutions that aren't merged" :color
+    "[?node :resource/kind :solution]\n[?node :race/yours? true]\n[?node :race/state ?state]\n[(not= ?state \"merged\")]"]
    ["Not linked to anything" :hide "[?node :resource/kind]\n(not (near ?node ?other))"]
    ["Links of one relation" :color "(link ?edge ?from \"requires\" ?to)"]
    ["Links you made" :color "[?edge :edge/origin :user]"]])

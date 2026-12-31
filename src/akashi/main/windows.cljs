@@ -5,6 +5,7 @@
             ["path" :as path]
             ["url" :as url]
             [akashi.graphs :as graphs]
+            [akashi.inspectors :as inspectors]
             [akashi.main.feeds :as feeds]
             [akashi.main.session :as session]
             [cljs.reader :as reader]
@@ -22,15 +23,17 @@
 (def ^:private shapes
   {:main      {:title "Akashi" :width 1440 :height 900 :minWidth 960 :minHeight 600}
    :sidebar   {:title "Akashi: Overview" :width 320 :height 900 :minWidth 220 :minHeight 300}
-   :inspector {:title "Akashi: Inspector" :width 440 :height 900 :minWidth 280 :minHeight 300}
    :reader    {:title "Akashi: Closer look" :width 1100 :height 950 :minWidth 420 :minHeight 300}
    :desktop   {:title "Akashi: Workspaces" :width 1000 :height 700 :minWidth 320 :minHeight 240}
    :emacs     {:title "Akashi: Emacs" :width 1100 :height 750 :minWidth 320 :minHeight 240}
    :activity  {:title "Akashi: Activity" :width 1200 :height 800 :minWidth 320 :minHeight 240}
+   :race      {:title "Akashi: Race to Zero" :width 1200 :height 850 :minWidth 320 :minHeight 300}
    :timeline  {:title "Akashi: Timeline" :width 1000 :height 130 :minWidth 400 :minHeight 110}})
 
 (defn- shape [k]
   (or (shapes k)
+      (when-let [id (inspectors/panel->id k)]
+        {:title (str "Akashi: " (inspectors/title id)) :width 440 :height 900 :minWidth 280 :minHeight 300})
       {:title (str "Akashi: Graph " (graphs/panel->id k))
        :width 1200 :height 900 :minWidth 420 :minHeight 300}))
 

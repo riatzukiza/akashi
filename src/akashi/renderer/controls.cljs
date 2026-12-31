@@ -5,6 +5,7 @@
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.parts :refer [detach-button dot]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
+            [akashi.renderer.ties :as ties]
             [clojure.string :as str]
             [reagent.core :as r]))
 
@@ -164,7 +165,7 @@
        [rules id (:rules graph)]
        [kinds-shown id (:hidden-kinds graph)]])))
 
-(defn bar [id {:keys [docked? only? on-close title]}]
+(defn bar [id {:keys [docked? only? on-close title source]}]
   (when-let [{:keys [hidden-kinds] :as graph} (<sub [:graph/controls id])]
     (let [active (+ (count (filter :on? (:rules graph))) (if (seq hidden-kinds) 1 0))]
       [:div.bar
@@ -182,6 +183,7 @@
           (for [n graphs/reaches]
             ^{:key n} [:option {:value n} (str n (if (= 1 n) " link" " links") " away")])
           [:option {:value ""} "Everything"]])
+       (when source [ties/of-view source]) ; on a map that is above all of them
        [:span.grow]
        (when docked?
          [:<>

@@ -2,7 +2,8 @@
   "A map to zoom in on, of things that are split up like i3's workspaces: those, and the
   frames of Emacs. It always fits, see zoom.cljs. What differs is in `looks`: :contents of
   what the graph knows, :selected, :commands, :facts of a window in a line, :nothing to say
-  when there are none, or a function of the window that gives that, :noun, :status of a workspace, and if things can be moved :drag,
+  when there are none, or a function of the window that gives that, :noun, :source, the panel
+  the map is in, :status of a workspace, and if things can be moved :drag,
   what a window is dragged as, and :drop! for what was dropped where."
   (:require [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
@@ -42,7 +43,7 @@
 
 (defn- branch
   "A line of the tree. Click it to select that on the graph."
-  [{:keys [depth link? inside folded?] {:keys [id rel label note] :as item} :item} selected shared]
+  [{:keys [depth link? inside folded?] {:keys [id rel label note] :as item} :item} selected shared source]
   [:div.branch {:style {:padding-left (* 14 (min 10 depth))}}
    (if (and inside (pos? inside))
      [:button.quiet.fold {:aria-expanded (not folded?) :aria-label (str "What is in " label)
@@ -52,14 +53,14 @@
    [:button.row {:class    [(when link? "link") (when (= id selected) "selected")]
                  :title    (str (when link? (str rel ": ")) label (when (seq note) (str "\n" note))
                                 (when (and (not link?) (pos? shared)) (str "\nShared with " shared " more windows")))
-                 :on-click #(dispatch! [:resource/select id])}
+                 :on-click #(dispatch! [:resource/select id source])}
     [said (if link? item (assoc item :kind :process))]
     (when folded? [:span.count (str "+" inside)])]])
 
 (defn- close-up
   "What is in a window as a tree: what runs in it, and under each process what on the
   graph that has to do with."
-  [{:keys [h]} {:keys [processes links shared] :as contents} selected commands foldable? nothing]
+  [{:keys [h]} {:keys [processes links shared] :as contents} selected commands foldable? nothing source]
   (let [away? (and foldable? @tree-away?)
         lines (when-not away?
                 (zoom/tree (update contents :processes
@@ -77,7 +78,7 @@
               (when (seq processes) (str (count processes) (if (= 1 (count processes)) " process, " " processes, ")))
               (count links) (if (= 1 (count links)) " connection" " connections"))]
         (for [{:keys [item] :as line} (take kept lines)]
-          ^{:key (:id item)} [branch line selected shared])
+          ^{:key (:id item)} [branch line selected shared source])
         (when (< kept (count lines))
           [:p.count.tree-head (str "+" (- (count lines) kept) " more")])])]))
 
@@ -143,7 +144,7 @@
 (defn- frame
   "Part of a workspace: a window, or a container with too little room for each of its
   windows, which then share one graph."
-  [{:keys [node rect graph?]} parent {:keys [contents selected commands focus small? facts nothing] :as looks}]
+  [{:keys [node rect graph?]} parent {:keys [contents selected commands focus small? facts nothing source] :as looks}]
   (let [{:keys [id parts]} node
         {:keys [x y w h]} rect
         known  (fn [{:keys [id buffer]}] (get contents (or buffer id)))
@@ -173,10 +174,11 @@
                  (when-not graph [:div.bar title])
                  (when facts [:p.count.tree-head.facts {:title facts} facts])
                  [close-up (update text :h - top (if graph 0 34)) about selected
-                  (when close? commands) (boolean (and close? graph)) (if (fn? nothing) (nothing node) nothing)]])])
+                  (when close? commands) (boolean (and close? graph)) (if (fn? nothing) (nothing node) nothing) source]])])
      (when graph
        [:div.tile-part.tile-graph {:key "graph" :style (at graph)}
         [graph/about id {:title title
+                         :source source
                          :many? (some? parts)
                          :over  (when (next (:parts of))
                                   [mini of (corner graph) (assoc looks :here here)])}]])]))

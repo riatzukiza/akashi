@@ -60,7 +60,7 @@ user data directory, for example to try things out without touching your real lo
   looking at (`session.cljs`), and works out every view (`views.cljs`). A window names
   the views it shows, gets what changes in them (`feeds.cljs`, `patch.cljc`), and sends
   back events. So all windows agree, and a click in one shows in the others.
-- **Panels don't know about the graph views.** ↗ moves the overview, the inspector, the
+- **Panels don't know about the graph views.** ↗ moves the overview, an inspector, the
   timeline or one of several graphs to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
@@ -111,6 +111,22 @@ clauses of a `:where`, with `?node` for the nodes to find and `?edge` for the li
   selection does nothing while there is none.
 - Rules are asked again whenever the graph changes. One that takes over a second is
   stopped, because all windows wait for it; turn it off and on to try again.
+
+## Several inspectors
+
+An inspector shows what you click in the views it takes from. "Inspectors" above a graph,
+or above a map, says which ones that graph sends to, and opens another in a window of its own. The line at
+the top of an inspector says the same from the other side: any number of graphs, and also
+the overview, the maps, the activity and the race, can send to one inspector.
+
+- The first inspector takes from everywhere until you change that. A new one takes from the
+  graph you opened it from, and a copy of a graph sends to the same ones as the original.
+- "Hold" keeps an inspector on what it shows, whatever you click elsewhere. Links you follow
+  in an inspector open in that one only.
+- What you clicked last, in whatever view, is still the one selection that all graphs light up,
+  that `?selected` means and that the closer look (⤢) shows.
+- A file can be edited in one place at a time; other inspectors with it say where.
+- Which inspectors there are and what they take from is kept in `inspectors.edn` beside the log.
 
 ## Workspaces
 
@@ -230,6 +246,7 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 | Alert      | it is open: red for leaked secrets and for high or critical severity |
 | Alert      | it is a security report nobody has answered yet |
 | Pull request | it is yours, open, and has conflicts, failing checks or requested changes |
+| Solution   | it is yours and open, but a merged one is at least as cheap (Race to Zero) |
 | Process    | it ended but its parent never cleaned it up (a zombie) |
 
 - When Docker starts a container whose folder is gone, it creates an empty one owned by
@@ -287,10 +304,40 @@ their commit.
 - Alerts and runners are only visible to some accounts. What yours may not see is listed
   under "not shown" on the GitHub repository, so that no alerts is not taken for all clear.
 
+## Race to Zero
+
+With clones of [Race to Zero](https://racetozero.dev)'s `race-to-zero-engine` and
+`open-algorithm-agents` in a folder you added, the graph also has its races, their cases and
+every solution to those. They are recognised by their remotes, so there is nothing to set up.
+"Only Race to Zero" hides the rest.
+
+- A case shows its record and who holds it, the reference and baseline, and whether it is
+  proven optimal. It says so when the record is yours, or was and has been beaten.
+- A solution is linked to its case, the one it improves on, its author, pull request, commit
+  and files. Those that lost the record are dimmed. It is *merged*, *open*, *not merged* (on
+  a local branch, with no open pull request known) or *staged* (only a folder with a `metadata.json`).
+- Cases are linked to their research issue, and races and cases to the files beside the
+  clones that have their name in theirs, like `ML016-1.sbean` or `solve_ml052.py`.
+- What isn't merged is a claim that nobody verified. On the graph those are hollow, pull
+  request included, with amber links.
+- "Race to Zero" in the sidebar opens a scoreboard: the claims beside the record they are up
+  against, who has how many points and records, the latest records, and under "Standings"
+  every case. Select a case or solution to see all its records and claims in a row. It goes back in time with
+  the timeline. Points are 100 per merged solution, as on the site; what it gives for
+  assists, reproductions and bugs isn't known here.
+- Issues and pull requests too old for the GitHub part are added, so that every conversation
+  can be read in the inspector. Their comments are not on the graph.
+- Select a race or case to read its contract, or a solution for its notes and Safe Bean.
+- All this is as of when you last fetched the clones: Akashi doesn't fetch, asks nothing of
+  the site and submits nothing. Costs are what the metadata claims; for an open pull request
+  that isn't on a local branch, what its name ends in.
+- It looks every 30 seconds, at up to 5,000 files beside the clones.
+- "Add a rule…" has examples for the cases you hold, those you lost and what isn't merged yet.
+
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
+names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, names and costs from Race to Zero, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 

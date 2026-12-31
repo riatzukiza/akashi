@@ -11,6 +11,7 @@
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.github :as github]
+            [akashi.main.race :as race]
             [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
             [akashi.main.review :as review]
@@ -31,6 +32,7 @@
    :git/switch #{:branch}
    :github/open #{:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
    :github/open-link #{:github-repo :issue :pull-request :comment :review :thread :run :alert}
+   :race/open #{:race :case :solution}
    :docker/start #{:container}
    :docker/stop #{:container}
    :docker/restart #{:container}
@@ -128,6 +130,8 @@
     :github/open ((:open-url ui) (github/url r))
     :github/open-link ((:open-url ui) url)
 
+    :race/open ((:open-url ui) (race/url r))
+
     :docker/start   (docker/act! r "start")
     :docker/stop    (docker/act! r "stop")
     :docker/restart (docker/act! r "restart")
@@ -183,6 +187,7 @@
                    (:repo :branch :commit) (git/inspect r)
                    :container              (docker/logs r)
                    (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)
+                   (:race :case :solution) (race/inspect r)
                    nil))))
       (.then (fn [found] (if (map? found) found {:text found})))
       (.catch (fn [e] {:error (ex-message e)}))))

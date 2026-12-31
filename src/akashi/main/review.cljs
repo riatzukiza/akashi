@@ -119,7 +119,9 @@
         at    #(str "repos/" repo "/" %)
         field (fn [endpoint jq] (gh "api" (at endpoint) "--jq" jq))]
     (case kind
-      :pull-request (pull repo number node)
+      :pull-request (if node
+                      (pull repo number node)
+                      (.then (field (str "pulls/" number) ".node_id") #(pull repo number (str/trim %))))
       (:issue :comment :review :thread) (written kind node)
       :run          (.then (gh "api" (at (str "actions/runs/" run "/jobs?per_page=100")))
                            (fn [json] {:look {:jobs (jobs-of (parse json))}}))

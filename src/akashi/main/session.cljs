@@ -8,6 +8,7 @@
   (:require [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
+            [akashi.inspectors :as inspectors]
             [akashi.projection :as projection]
             [clojure.string :as str]
             [datascript.core :as d]
@@ -31,6 +32,7 @@
     :filter/search :problems/focus
     :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide :graph/reach
     :rule/add :rule/change :rule/remove
+    :inspector/add :inspector/tie :inspector/hold :inspector/remove
     :panel/detach
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
     :workspaces/open :workspaces/close
@@ -82,8 +84,11 @@
   {:events       nil     ; the whole log, in order, once it is loaded
    :cursor       nil     ; nil = live, n = the graph as of the first n events
    :status       {}
-   :selected     nil
-   :inspection   nil
+   :selected     nil     ; what was clicked last, anywhere
+   :inspectors   inspectors/initial ; which views each takes from, see inspectors.cljc
+   :shown        {}      ; {inspector-id resource-id}
+   :held         #{}     ; ids of the inspectors that keep what they show
+   :inspections  {}      ; {id live detail} of what is selected or in an inspector
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :linking      nil     ; {:from id :rel text} while picking a target
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
@@ -132,12 +137,15 @@
 (defn- spare-graph? [db panel]
   (let [docked (docked-graphs db)] (and (docked panel) (< 1 (count docked)))))
 
+(defn- inspector? [db panel]
+  (let [id (inspectors/panel->id panel)] (boolean (some #(= id (:id %)) (:inspectors db)))))
+
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :inspector :timeline :reader :desktop :emacs :activity} panel) (spare-graph? db panel))
-     {:db (update db :detached conj panel) :window/open panel
-      :fx [[:dispatch [:panel/moved panel]]]})))
+   (when (or (#{:sidebar :timeline :reader :desktop :emacs :activity :race} panel)
+             (inspector? db panel) (spare-graph? db panel))
+     {:db (update db :detached conj panel) :window/open panel})))
 
 (defn- forget-views [subviews gone?] (into {} (remove (comp gone? key)) subviews))
 (defn- of-emacs? [id] (boolean (re-find #"^(frame:|pane:|buffer:|con:Frame )" id)))
@@ -146,21 +154,14 @@
   [id]
   (str/starts-with? id "con:"))
 
-(rf/reg-event-fx
+(rf/reg-event-db
  :panel/attach
- (fn [{:keys [db]} [_ panel]]
-   {:db (-> db
-            (update :detached disj panel)
-            ;; filters set on a map are for as long as that is open
-            (cond-> (#{:desktop :emacs} panel)
-              (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))
-    :fx [[:dispatch [:panel/moved panel]]]}))
-
-(rf/reg-event-fx
- :panel/moved ; the text editor goes along with the reader, with what you typed so far
- (fn [{:keys [db]} [_ panel]]
-   (when (and (= :reader panel) (:selected db) (nil? (:cursor db)))
-     {:dispatch [:resource/inspect (:selected db)]})))
+ (fn [db [_ panel]]
+   (-> db
+       (update :detached disj panel)
+       ;; filters set on a map are for as long as that is open
+       (cond-> (#{:desktop :emacs} panel)
+         (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))))
 
 (rf/reg-event-db ; the same answer again must not wake every view
  :desktop/seen
@@ -368,16 +369,36 @@
 
 ;; --- selection ---------------------------------------------------------------
 
+(defn- in-view
+  "Ids of what is selected or in an inspector, of which there is live detail."
+  [{:keys [selected shown]}]
+  (into #{} (remove nil?) (cons selected (vals shown))))
+
+(defn- tidy [db] (update db :inspections select-keys (in-view db)))
+
+(defn- show
+  "Selects `id`, or nothing, and has the inspectors that take from `source` show it."
+  [{:keys [selected shown held] :as db} id source]
+  (let [ids  (inspectors/receivers (:inspectors db) held source)
+        mine (some-> source inspectors/panel->id shown)]
+    (-> db
+        (assoc :linking nil :shown (if id (into shown (map #(vector % id)) ids) (reduce dissoc shown ids)))
+        (cond->
+          id (assoc :selected id)
+          ;; emptying an inspector leaves alone what was since selected elsewhere
+          (nil? id) (assoc :held (reduce disj held ids))
+          (and (nil? id) (or (nil? mine) (= mine selected))) (assoc :selected nil :focus nil))
+        tidy)))
+
 (rf/reg-event-fx
- :resource/select
- (fn [{:keys [db]} [_ id]]
+ :resource/select ; `source` is the panel it was clicked in
+ (fn [{:keys [db]} [_ id source]]
    (let [{:keys [from rel]} (:linking db)]
      (if (and from id (not= from id))
        {:db (assoc db :linking nil)
         :fx [[:dispatch [:command/run {:command/type :knowledge/relate
                                        :from from :rel rel :to id}]]]}
-       (cond-> {:db (cond-> (assoc db :selected id :inspection nil :linking nil)
-                      (nil? id) (assoc :focus nil))}
+       (cond-> {:db (show db id source)}
          (and id (nil? (:cursor db))) (assoc :dispatch [:resource/inspect id]))))))
 
 (rf/reg-event-fx
@@ -388,8 +409,7 @@
  :resource/inspected
  (fn [db [_ id result]]
    (cond-> db
-     (= id (:selected db))
-     (assoc :inspection (assoc result :id id :draft (get-in db [:drafts id]))))))
+     ((in-view db) id) (assoc-in [:inspections id] (assoc result :id id)))))
 
 (rf/reg-event-db
  :draft/keep
@@ -410,11 +430,11 @@
 (rf/reg-event-fx
  :command/done
  (fn [{:keys [db]} [_ command {:keys [error ok]}]]
-   (let [id (:selected db)]
+   (let [id (:resource/id command)]
      (cond
        error {:db (assoc db :toast {:error? true :text error})}
-       ;; e.g. a new commit changes what the open repo's inspector should say
-       (and ok id (= id (:resource/id command))) {:dispatch [:resource/inspect id]}))))
+       ;; e.g. a new commit changes what an inspector with the repo in it should say
+       (and ok ((in-view db) id)) {:dispatch [:resource/inspect id]}))))
 
 (rf/reg-event-db :toast/error (fn [db [_ text]] (assoc db :toast {:error? true :text text})))
 (rf/reg-event-db :toast/dismiss (fn [db _] (assoc db :toast nil)))
@@ -422,7 +442,14 @@
 ;; --- graph views -------------------------------------------------------------
 
 (rf/reg-event-db :saved/restore (fn [db [_ k value]] (assoc db k value)))
-(rf/reg-event-db :graph/add (fn [db [_ from]] (update db :graphs graphs/add from)))
+
+(rf/reg-event-db
+ :graph/add
+ (fn [db [_ from]]
+   (let [after (graphs/add (:graphs db) from)]
+     (cond-> (assoc db :graphs after)
+       (not= after (:graphs db))
+       (update :inspectors inspectors/tie-like (graphs/panel (:id (peek after))) (graphs/panel from))))))
 
 (rf/reg-event-db
  :graph/close
@@ -430,6 +457,7 @@
    (cond-> db
      (spare-graph? db (graphs/panel id))
      (-> (update :graphs (partial filterv #(not= id (:id %))))
+         (update :inspectors inspectors/untie (graphs/panel id))
          (update :workspaces (partial mapv #(desktop/without-panel % (graphs/panel id))))))))
 
 (defn- change-graph
@@ -468,6 +496,43 @@
        (:on? changes)
        (assoc :query/retry (:query (graphs/by-id (:rules graph) rule)))))))
 
+;; --- inspectors --------------------------------------------------------------
+
+(defn- source-panels [db] (map first (inspectors/sources (:graphs db))))
+
+(rf/reg-event-fx
+ :inspector/add ; in a window of its own, for what is clicked in `source`
+ (fn [{:keys [db]} [_ source]]
+   (when (some #{source} (source-panels db))
+     (let [all (inspectors/add (:inspectors db) source)]
+       {:db       (assoc db :inspectors all)
+        :dispatch [:panel/detach (inspectors/panel (:id (peek all)))]}))))
+
+(rf/reg-event-db
+ :inspector/tie
+ (fn [db [_ id source on?]]
+   (let [known (source-panels db)]
+     (cond-> db
+       (some #{source} known) (update :inspectors inspectors/tie id source on? known)))))
+
+(rf/reg-event-db
+ :inspector/hold
+ (fn [db [_ id on?]]
+   (if (and on? (get-in db [:shown id])) (update db :held conj id) (update db :held disj id))))
+
+(rf/reg-event-fx
+ :inspector/remove
+ (fn [{:keys [db]} [_ id]]
+   (let [panel (inspectors/panel id)]
+     (when (inspector? db panel)
+       (cond-> {:db (-> db
+                        (update :inspectors (partial filterv #(not= id (:id %))))
+                        (update :shown dissoc id)
+                        (update :held disj id)
+                        (update :workspaces (partial mapv #(desktop/without-panel % panel)))
+                        tidy)}
+         ((:detached db) panel) (assoc :window/close [panel]))))))
+
 ;; --- shared by all graph views -----------------------------------------------
 
 (rf/reg-event-db :filter/search (fn [db [_ text]] (assoc db :search text)))
@@ -475,4 +540,6 @@
 (rf/reg-event-db
  :problems/focus ; picking the same group again lets go of it
  (fn [db [_ focus]]
-   (assoc db :focus (when (not= focus (:focus db)) focus) :search "" :selected nil)))
+   (-> db
+       (assoc :focus (when (not= focus (:focus db)) focus) :search "" :selected nil)
+       tidy)))

@@ -4,6 +4,7 @@
   (:require [akashi.desktop :as desktop]
                         [akashi.renderer.parts :refer [detach-button]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
+            [akashi.renderer.ties :as ties]
             [akashi.renderer.tiles :as tiles :refer [tool]]
             [akashi.renderer.zoom :as zoom]
             [clojure.string :as str]
@@ -93,7 +94,7 @@
              {:on-click #(dispatch! [:window/layout id layout])}])])
    [tool :float (if floating? "Put it back among the others" "Let it float")
     {:on-click #(dispatch! [:window/float id])}]
-   [tool :commit "Show it on the graph" {:on-click #(dispatch! [:resource/select id])}]
+   [tool :commit "Show it on the graph" {:on-click #(dispatch! [:resource/select id :desktop])}]
    [tool :trash "Close this window"
     {:class "danger" :on-click #(dispatch! [:command/run {:command/type :window/close :resource/id id}])}]
    [:select {:aria-label "Move to a workspace" :value ""
@@ -108,6 +109,7 @@
           path   (when w (let [tree (desktop/tree w)] (if id (desktop/path tree id) [tree])))]
       [:header.bar-above
        [tiles/crumbs "Workspaces" name path zoom!]
+       [ties/of-view :desktop]
        (cond
          past?  [:p.muted "As it was at this point in time."]
          (and name (= name @renaming))
@@ -150,6 +152,7 @@
            :looks  (cond-> {:contents contents
                             :selected (<sub [:selected])
                             :commands (when (and id (not past?) (= id (:window look))) (:commands look))
+                            :source   :desktop
                             :noun     "Workspace "
                             :nothing  "Nothing on the graph yet about what runs in it. That takes about half a minute."
                             :status   (fn [w] [status w])}
