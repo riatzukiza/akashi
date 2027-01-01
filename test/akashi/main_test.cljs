@@ -69,6 +69,9 @@
     (store/reconcile! :files [a b])
     (is (nil? (store/reconcile! :files [a b])))
     (is (= [:resource/removed] (map :event/type (store/reconcile! :files [a]))))
+    (is (= [(:resource/id a)] (map :resource/id (store/resources-from :files))) "gone from what this source has too")
+    (store/update! :deps [a] [])
+    (is (= [0 1] (map (comp count store/resources-from) [:files :deps])) "another source took it over")
     (rm dir)))
 
 (deftest parsing

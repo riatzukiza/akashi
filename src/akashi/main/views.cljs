@@ -9,7 +9,9 @@
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.inspectors :as inspectors]
+            [akashi.main.index :as index]
             [akashi.main.session :as session]
+            [akashi.patch :as patch]
             [akashi.projection :as projection]
             [akashi.race :as race]
             [clojure.string :as str]
@@ -21,7 +23,7 @@
 
 (def for-windows
   "The views a window may watch. The others only feed these."
-  #{:scene :marks :selected :lit :problems/shown
+  #{:scene :scene/part :marks :selected :lit :problems/shown
     :graphs :graph/controls :graph/found :graph/vocabulary
     :search :search/results :problems/groups :focus
     :roots :status :live? :kind-counts
@@ -32,35 +34,6 @@
     :race/board :race/totals})
 
 ;; --- the graph, straight from DataScript -------------------------------------
-
-;; These two read the whole graph on every change to it. Straight from the index that
-;; takes a tenth of the time of a query, and all windows wait for it.
-
-(defn- by-entity [db attr]
-  (let [m (js/Map.)]
-    (doseq [datom (d/datoms db :aevt attr)] (.set m (:e datom) (:v datom)))
-    m))
-
-(defn nodes
-  "[id kind label state] of all that was observed or written."
-  [db]
-  (let [ids    (by-entity db :resource/id)
-        labels (by-entity db :resource/label)
-        states (by-entity db :resource/state)]
-    (into [] (map (fn [{e :e kind :v}] [(.get ids e) kind (.get labels e) (.get states e)]))
-          (d/datoms db :aevt :resource/kind))))
-
-(defn edges
-  "[key from to rel origin] of all connections."
-  [db]
-  (let [ids     (by-entity db :resource/id)
-        froms   (by-entity db :edge/from)
-        tos     (by-entity db :edge/to)
-        rels    (by-entity db :edge/rel)
-        origins (by-entity db :edge/origin)]
-    (into [] (map (fn [{e :e k :v}]
-                    [k (.get ids (.get froms e)) (.get ids (.get tos e)) (.get rels e) (.get origins e)]))
-          (d/datoms db :aevt :edge/id))))
 
 (defn settled
   "Ids of the review threads that were resolved, and of the comments in them, and of the
@@ -86,55 +59,56 @@
         (d/datoms db :aevt :race/state)))
 
 (rf/reg-sub-raw :graph/claims (fn [_ _] (reaction (claims @session/graph))))
-(rf/reg-sub-raw :graph/settled (fn [_ _] (reaction (settled @session/graph))))
-(rf/reg-sub-raw :graph/nodes (fn [_ _] (reaction (nodes @session/graph))))
-(rf/reg-sub-raw :graph/edges (fn [_ _] (reaction (edges @session/graph))))
+(rf/reg-sub-raw
+ :graph/settled ; most changes are about something else
+ (fn [_ _]
+   (let [last (atom nil)]
+     (reaction
+      (let [db @session/graph, version (index/settling db)]
+        (when-not (identical? version (:version @last))
+          (reset! last {:version version :found (settled db)}))
+        (:found @last))))))
+
+(index/listen! session/conn)
+(rf/reg-sub-raw :nodes-by-id (fn [_ _] (reaction (:nodes (index/of @session/graph)))))
+(rf/reg-sub-raw :graph/edges (fn [_ _] (reaction (:edges (index/of @session/graph))))) ; {key edge}
+(rf/reg-sub-raw :graph/drawn (fn [_ _] (reaction (:drawn (index/of @session/graph))))) ; those with both ends there
 
 (rp/reg-query-sub
  :graph/tags
  '[:find ?id ?tag :where [?e :resource/tags ?tag] [?e :resource/id ?id]])
 
-;; Not a pull: posh's pull throws once the entity it watches is retracted, which
-;; is exactly what happens when the selected process exits.
-(rp/reg-query-sub :resource/facts projection/facts-query)
+;; From the index too, and not as queries: one that asks for every attribute of what it finds
+;; goes through all there is, again after each change.
+
+(defn facts
+  "[attribute value] of all that is known of a resource itself."
+  [db id]
+  (when-let [e (d/entid db [:resource/id id])] (mapv (juxt :a :v) (d/datoms db :eavt e))))
+
+(rf/reg-sub-raw :resource/facts (fn [_ [_ id]] (reaction (facts @session/graph id))))
 
 (rf/reg-sub
  :resource/entity
  (fn [[_ id]] (rf/subscribe [:resource/facts id]))
  (fn [facts _] (projection/facts->entity facts)))
 
-(rp/reg-query-sub
- :graph/containers
- '[:find ?id ?a ?v :where [?e :docker/id] [?e :resource/id ?id] [?e ?a ?v]])
+(defn suspects
+  "[id attribute value] of all that has one of the attributes that can make it a problem.
+  The other issues, comments and runs are many."
+  [db]
+  (into []
+        (comp (mapcat (fn [[attr wanted]]
+                        (cond->> (d/datoms db :aevt attr) (some? wanted) (filter #(= wanted (:v %))))))
+              (map :e)
+              (distinct)
+              (mapcat (fn [e]
+                        (let [id (:v (first (d/datoms db :eavt e :resource/id)))]
+                          (map (fn [d] [id (:a d) (:v d)]) (d/datoms db :eavt e))))))
+        {:docker/id nil :git/conflicts nil :process/zombie? true :project/duplicates nil :github/alert nil
+         :github/failing? true :github/yours? true :race/overtaken? true}))
 
-(rp/reg-query-sub
- :graph/conflicts
- '[:find ?id ?a ?v :where [?e :git/conflicts] [?e :resource/id ?id] [?e ?a ?v]])
-
-(rp/reg-query-sub
- :graph/zombies
- '[:find ?id ?a ?v :where [?e :process/zombie? true] [?e :resource/id ?id] [?e ?a ?v]])
-
-(rp/reg-query-sub
- :graph/duplicates
- '[:find ?id ?a ?v :where [?e :project/duplicates] [?e :resource/id ?id] [?e ?a ?v]])
-
-;; only what can be a problem: the other issues, comments and runs are many
-(rp/reg-query-sub
- :graph/alerts
- '[:find ?id ?a ?v :where [?e :github/alert] [?e :resource/id ?id] [?e ?a ?v]])
-
-(rp/reg-query-sub
- :graph/failing-workflows
- '[:find ?id ?a ?v :where [?e :github/failing? true] [?e :resource/id ?id] [?e ?a ?v]])
-
-(rp/reg-query-sub
- :graph/your-pulls
- '[:find ?id ?a ?v :where [?e :github/yours? true] [?e :resource/id ?id] [?e ?a ?v]])
-
-(rp/reg-query-sub
- :graph/overtaken
- '[:find ?id ?a ?v :where [?e :race/overtaken? true] [?e :resource/id ?id] [?e ?a ?v]])
+(rf/reg-sub-raw :graph/suspects (fn [_ _] (reaction (suspects @session/graph))))
 
 (defn- facts-of [db e] (into {} (map (juxt :a :v)) (d/datoms db :eavt e)))
 
@@ -287,16 +261,33 @@
 
 (rf/reg-sub
  :kind-counts
- :<- [:graph/nodes]
- (fn [nodes _] (frequencies (map second nodes))))
+ :<- [:nodes-by-id]
+ (fn [nodes _] (frequencies (map :kind (vals nodes)))))
 
-(rf/reg-sub
- :nodes-by-id
- :<- [:graph/nodes]
- (fn [nodes _]
-   (into {} (map (fn [[id kind label state]]
-                   [id {:id id :kind kind :label label :state state}]))
-         nodes)))
+(defn mark
+  "`nodes` with what else decides how they are drawn. `before` is the outcome for an earlier
+  version, {:nodes :settled :claims :marked}, of which only what changed is done again."
+  [before nodes settled claims]
+  (let [marked (:marked before)
+        ids    (if marked
+                 (into (set (patch/changed-keys (:nodes before) nodes))
+                       (mapcat (fn [[a b]] (when-not (identical? a b) (concat (remove a b) (remove b a)))))
+                       [[(:settled before) settled] [(:claims before) claims]])
+                 (keys nodes))
+        now    (reduce (fn [m id]
+                         (let [n (get nodes id)
+                               n (cond-> n (and n (settled id)) (assoc :settled? true) (and n (claims id)) (assoc :claim? true))]
+                           (cond (nil? n) (dissoc m id) (= n (get m id)) m :else (assoc m id n))))
+                       (or marked {}) ids)]
+    {:nodes nodes :settled settled :claims claims
+     :marked (cond (nil? marked) (patch/stem now) (identical? now marked) marked :else (patch/from now marked ids))}))
+
+(rf/reg-sub-raw
+ :nodes/marked ; the same for all graph views
+ (fn [_ _]
+   (let [before (atom nil)]
+     (reaction (:marked (swap! before mark @(rf/subscribe [:nodes-by-id]) @(rf/subscribe [:graph/settled])
+                               @(rf/subscribe [:graph/claims])))))))
 
 (rf/reg-sub
  :matches
@@ -438,13 +429,7 @@
 
 ;; --- problems ----------------------------------------------------------------
 
-(rf/reg-sub
- :requires
- :<- [:graph/edges]
- (fn [edges _]
-   (into #{} (keep (fn [[_ from to rel origin]]
-                     (when (and (= "requires" rel) (= :observed origin)) [from to])))
-         edges)))
+(rf/reg-sub-raw :requires (fn [_ _] (reaction (:requires (index/of @session/graph)))))
 
 (rf/reg-sub :circles :<- [:requires] (fn [edges _] (health/circles edges)))
 
@@ -458,10 +443,9 @@
 
 (rf/reg-sub
  :problems/of-one ; those a resource shows by itself
- :<- [:graph/containers] :<- [:graph/conflicts] :<- [:graph/zombies] :<- [:graph/duplicates]
- :<- [:graph/alerts] :<- [:graph/failing-workflows] :<- [:graph/your-pulls] :<- [:graph/overtaken]
+ :<- [:graph/suspects]
  (fn [facts _]
-   (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} (apply concat facts))]
+   (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} facts)]
      (into {}
            (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders]
                              :github/keys [repo] :as e}]]
@@ -494,36 +478,47 @@
  (fn [[matches focused] _]
    (if matches (set (keys matches)) focused)))
 
-(rf/reg-sub
- :scene ; what one graph view draws
- (fn [[_ id]] [(rf/subscribe [:nodes-by-id]) (rf/subscribe [:graph/edges]) (rf/subscribe [:graph/settled])
-               (rf/subscribe [:graph/hidden-kinds id]) (rf/subscribe [:rules/found id])
-               (rf/subscribe [:graph/claims])])
- (fn [[nodes edges settled hidden found claims] _]
-   (let [node? (graphs/shown? found :nodes)
-         edge? (graphs/shown? found :edges)
-         shown (into {} (comp (remove (comp hidden :kind val))
-                              (filter (comp node? key))
-                              (map (fn [[id n]] [id (cond-> n (settled id) (assoc :settled? true) (claims id) (assoc :claim? true))])))
-                     nodes)]
-     {:nodes shown
-      :edges (into {} (keep (fn [[key from to rel origin]]
-                              (when (and (shown from) (shown to) (edge? key))
-                                [key {:from from :to to :rel rel :origin origin}])))
-                   edges)})))
+(defn- narrowed
+  "What the filters of a graph view leave of the graph, or nil when that is everything."
+  [[nodes edges hidden found]]
+  (when (or (seq hidden) (some (comp #{:only :hide} :does) found))
+    (let [node? (graphs/shown? found :nodes)
+          edge? (graphs/shown? found :edges)
+          shown (into {} (comp (remove (comp hidden :kind val)) (filter (comp node? key))) nodes)]
+      {:nodes shown
+       :edges (into {} (filter (fn [[k {:keys [from to]}]]
+                                 (and (contains? shown from) (contains? shown to) (edge? k))))
+                    edges)})))
+
+(defn- drawn-from [[_ id]]
+  [(rf/subscribe [:nodes/marked]) (rf/subscribe [:graph/drawn])
+   (rf/subscribe [:graph/hidden-kinds id]) (rf/subscribe [:rules/found id])])
 
 (rf/reg-sub
- :resource/links
- :<- [:graph/edges] :<- [:nodes-by-id]
- (fn [[edges nodes] [_ id]]
-   (->> edges
-        (keep (fn [[_ from to rel origin]]
-                (cond
-                  (= id from) {:out? true :rel rel :origin origin :other (nodes to)}
-                  (= id to)   {:out? false :rel rel :origin origin :other (nodes from)})))
-        (filter :other)
-        (sort-by (juxt (comp #(if (= :user %) 0 1) :origin) (comp not :out?) :rel
-                       (comp :label :other))))))
+ :scene ; what one graph view draws, or :all there is
+ drawn-from
+ (fn [[nodes edges :as from] _] (or (narrowed from) {:nodes nodes :edges edges})))
+
+(rf/reg-sub
+ :scene/part ; the same, but only says so when that is the :whole graph, which windows have once
+ drawn-from
+ (fn [from _] (or (narrowed from) :whole)))
+
+(defn links
+  "Of one resource, those you made first."
+  [db {:keys [edges nodes]} id]
+  (when-let [e (d/entid db [:resource/id id])]
+    (->> (for [[attr out?] [[:edge/from true] [:edge/to false]]
+               datom (d/datoms db :avet attr e)
+               :let [{:keys [from to rel origin]} (get edges (:v (first (d/datoms db :eavt (:e datom) :edge/id))))
+                     other (nodes (if out? to from))]
+               ;; one to itself is only shown on its way out
+               :when (and other (or out? (not= from to)))]
+           {:out? out? :rel rel :origin origin :other other})
+         (sort-by (juxt (comp #(if (= :user %) 0 1) :origin) (comp not :out?) :rel
+                        (comp :label :other))))))
+
+(rf/reg-sub-raw :resource/links (fn [_ [_ id]] (reaction (let [db @session/graph] (links db (index/of db) id)))))
 
 (defn link-groups
   "By relation and direction, in the order of `links`. Only the first of each group
@@ -539,18 +534,36 @@
   [event]
   (update event :event/data dissoc :attrs :edges))
 
-(defn- mentions? [id {:keys [command] :as data}]
-  (some #(= id %) (concat (vals (select-keys data [:resource/id :about :from :to]))
-                          (vals (select-keys command [:resource/id])))))
+(defn- mentioned [{:keys [command] :as data}]
+  (concat (vals (select-keys data [:resource/id :about :from :to])) (vals (select-keys command [:resource/id]))))
+
+(defonce ^:private mentions (atom nil)) ; {:events those looked at, :at js/Map of id to positions}
+
+(defn- mentions-in
+  "Where in the log each id is mentioned. The log only grows, so each event is looked at once."
+  ^js [events]
+  (let [{seen :events at :at} @mentions
+        n     (count seen)
+        more? (and (pos? n) (<= n (count events))
+                   (identical? (nth seen 0) (nth events 0)) (identical? (peek seen) (nth events (dec n))))
+        ^js at (if more? at (js/Map.))]
+    (doseq [i (range (if more? n 0) (count events)), id (distinct (mentioned (:event/data (nth events i))))]
+      (if-let [^js found (.get at id)] (.push found i) (.set at id #js [i])))
+    (reset! mentions {:events events :at at})
+    at))
+
+(defn history
+  "The last events about `id` among the first `n`, newest first."
+  [events n id]
+  (->> (some-> (.get (mentions-in events) id) (.slice) (.reverse))
+       (drop-while #(>= % n))
+       (take 30)
+       (mapv #(brief (nth events %)))))
 
 (rf/reg-sub
  :resource/history
  :<- [:events] :<- [:cursor]
- (fn [[events cursor] [_ id]]
-   (->> (some-> (if cursor (subvec events 0 cursor) events) rseq)
-        (filter #(mentions? id (:event/data %)))
-        (take 30)
-        (mapv brief))))
+ (fn [[events cursor] [_ id]] (history (or events []) (or cursor (count events)) id)))
 
 ;; --- panels ------------------------------------------------------------------
 

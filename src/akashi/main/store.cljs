@@ -5,7 +5,8 @@
             [akashi.projection :as projection]))
 
 (defonce ^:private state
-  (atom {:file nil :events [] :known projection/empty-known}))
+  (atom {:file nil :events [] :known projection/empty-known
+         :by-source {}})) ; {source {id resource}}, asked for many times a second
 
 (defonce ^:private listener (atom nil))
 
@@ -21,13 +22,28 @@
       (do (log/replace! file trimmed) trimmed)
       events)))
 
+(defn- by-source [resources]
+  (reduce-kv (fn [m id r] (assoc-in m [(:source r) id] r)) {} resources))
+
+(defn- regroup
+  "`groups` once the resources with these `ids` went from what `before` has to what `after` has."
+  [groups before after ids]
+  (reduce (fn [m id]
+            (let [old (get before id) new (get after id)]
+              (cond-> m
+                old (update (:source old) dissoc id)
+                new (assoc-in [(:source new) id] new))))
+          groups ids))
+
 (defn open!
   "Reads the log, first trimming what is older than thirty days."
   [file]
-  (let [events (trim! file (log/open! file))]
-    (reset! state {:file   file
-                   :events events
-                   :known  (reduce projection/track projection/empty-known events)})))
+  (let [events (trim! file (log/open! file))
+        known  (reduce projection/track projection/empty-known events)]
+    (reset! state {:file      file
+                   :events    events
+                   :known     known
+                   :by-source (by-source (:resources known))})))
 
 (defn listen! [f] (reset! listener f))
 (defn events [] (:events @state))
@@ -35,7 +51,11 @@
 (defn resource [id] (get-in @state [:known :resources id]))
 
 (defn resources-from [source]
-  (filter #(= source (:source %)) (vals (get-in @state [:known :resources]))))
+  (vals (get-in (if (:by-source @state)
+                  @state
+                  ;; the state is from before a hot reload
+                  (swap! state #(assoc % :by-source (by-source (get-in % [:known :resources])))))
+                [:by-source source])))
 
 (defn emit!
   "`entries` are [event-type data] pairs."
@@ -53,9 +73,11 @@
                               :event/data   data}))
                        entries)]
       (log/append! file fresh)
-      (swap! state #(-> %
-                        (update :events into fresh)
-                        (update :known (fn [k] (reduce projection/track k fresh)))))
+      (swap! state (fn [{:keys [known by-source] :as s}]
+                     (let [after (reduce projection/track known fresh)]
+                       (cond-> (-> s (update :events into fresh) (assoc :known after))
+                         by-source (assoc :by-source (regroup by-source (:resources known) (:resources after)
+                                                              (distinct (keep (comp :resource/id :event/data) fresh))))))))
       (when-let [f @listener] (f fresh))
       fresh)))
 

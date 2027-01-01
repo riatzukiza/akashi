@@ -50,7 +50,7 @@ user data directory, for example to try things out without touching your real lo
     │                                        ▲         │
     └────────────── session ─────────────────┘         │
                        ▲                               │
- ══════════════════════╪═══════════ IPC, EDN ══════════╪══════════════════════
+ ══════════════════════╪══════════════ IPC ════════════╪══════════════════════
                        │ events                        ▼ patches
                     main window: layout ──► graphology ──► sigma     windows
                     panels, docked or in windows of their own
@@ -91,6 +91,13 @@ layout and camera; the selection, the search and the moment on the timeline are 
 Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Layout and camera
 are not: they last as long as the window that shows the graph.
 
+Up to 60 things are drawn further apart, so that each has room for its label, and never
+fill the window by getting very large.
+
+The whole graph takes seconds to get and to draw, so while filters are on it stays at hand
+for ten minutes, out of sight (`view` in `graph.cljs`). A window has it once, however many
+of its graphs show it, and is sent it as transit (`wire.cljs`), which comes with shadow-cljs.
+
 "Filters" chooses the kinds a graph shows, and takes rules. A rule finds something and
 then shows only that, hides it, puts it in the spotlight, or colors it. Several "Show
 only" rules each narrow down what is left; a later color paints over an earlier one.
@@ -123,6 +130,14 @@ clauses of a `:where`, with `?node` for the nodes to find and `?edge` for the li
   selection itself in view, and all it shows stays lit.
 - Rules are asked again whenever the graph changes. One that takes over a second is
   stopped, because all windows wait for it; turn it off and on to try again.
+
+### Trying out the layout
+
+↗ beside "Layout" in the overview opens a window with sliders for what the layout goes by:
+room, growth, the turn between areas, how many sides to try. They act on a copy of one part
+of your graph, or slowly on all of it, and compare the outcome to the usual one. Nothing
+else changes. "Copy settings" gives what you changed; to keep it, put it in `defaults` in
+`renderer/layout.cljs`.
 
 ## Several inspectors
 

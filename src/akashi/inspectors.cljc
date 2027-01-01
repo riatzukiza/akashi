@@ -33,7 +33,7 @@
   [graphs]
   (into (mapv (juxt (comp graphs/panel :id) :name) graphs)
         [[:sidebar "Overview"] [:desktop "Workspaces"] [:emacs "Emacs"]
-         [:activity "Activity"] [:race "Race to Zero"]]))
+         [:activity "Activity"] [:race "Race to Zero"] [:layout "Layout"]]))
 
 (defn takes?
   "Whether an inspector shows what is clicked in `source`; nil is nowhere in particular."

@@ -10,6 +10,7 @@
             [akashi.renderer.icons :refer [icon mark]]
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.parts :refer [detach-button dot]]
+            [akashi.renderer.playground :as playground]
             [akashi.renderer.race :as race]
             [akashi.renderer.remote :refer [<sub dispatch!]]
             [akashi.renderer.review :as review]
@@ -147,6 +148,7 @@
    [emacs/section]
    [activity/section]
    [race/section]
+   [playground/section]
    [roots]
    [adapter-problems]
    (when (<sub [:live?])
@@ -549,4 +551,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :emacs emacs/panel :activity activity/panel :race race/panel :sidebar sidebar :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :activity activity/panel :race race/panel :layout playground/panel :sidebar sidebar :timeline timeline :reader reader})

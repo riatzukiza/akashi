@@ -143,7 +143,7 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :timeline :reader :desktop :emacs :activity :race} panel)
+   (when (or (#{:sidebar :timeline :reader :desktop :emacs :activity :race :layout} panel)
              (inspector? db panel) (spare-graph? db panel))
      {:db (update db :detached conj panel) :window/open panel})))
 
