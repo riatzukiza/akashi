@@ -11,6 +11,8 @@ tags: [service, i3]
 
 As an [orchestrator](../user-journeys/akashi-personas.md#orchestrator), I want a built version of Akashi to start with i3 and keep running, so that the graph is there while I change Akashi itself.
 
+Built on the branch `stable-daemon`, and not yet reviewed. What is ticked was seen to work on 2027-01-01.
+
 ## Requirements
 
 - It is a release build of a commit that was chosen, in a folder apart from the checkout.
@@ -23,7 +25,7 @@ As an [orchestrator](../user-journeys/akashi-personas.md#orchestrator), I want a
 
 - [ ] After logging in to i3 it runs, without a window in the way.
 - [ ] `pm2 restart akashi-dev` and a change in the checkout leave it alone, and the other way around.
-- [ ] Installing a new version and going back both keep the log.
+- [ ] Installing a new version and going back both keep the log. Seen for installing.
 
 ## Constraints
 
@@ -39,7 +41,7 @@ As an [orchestrator](../user-journeys/akashi-personas.md#orchestrator), I want a
 
 ## Tasks
 
-- [ ] Build and install a commit.
-- [ ] A service that starts with the desktop session and has its display.
+- [x] Build and install a commit.
+- [x] A service that starts with the desktop session and has its display.
 - [ ] Run both for a day, and look at memory, processor use and the limits of GitHub.
-- [ ] Describe it in the README.
+- [x] Describe it in the README.

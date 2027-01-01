@@ -11,7 +11,9 @@ Namespaces are written without `akashi.`, so `main.git` is `src/akashi/main/git.
 [trials of Olympiad](../../README.md#olympiad) in `trials/akashi/`. "No trial" means that nothing measures it. Gaps link to a ticket where there is one.
 
 What only exists on another branch is not in here, such as the PDFs on GitHub of pull request #13, or the stable daemon and its
-API, which were being built on the same day.
+API, which were finished later on the same day: see [the stable one](../../README.md#a-stable-one-beside-it) and
+[asking from other programs](../../README.md#asking-from-other-programs). They are in `main/api.cljs`, `main/windows.cljs`
+and `scripts/akashi.mjs`, tested by `api_test`.
 
 ## In short
 

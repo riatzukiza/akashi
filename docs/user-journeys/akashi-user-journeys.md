@@ -8,7 +8,6 @@ What someone does with Akashi from start to end, and how far that gets them. Eac
 | works | it does this today |
 | partly | some of it, and the step says what not |
 | missing | there is nothing of it in the code |
-| being built | someone works on it now, not checked here |
 
 The marks were checked in the code and the [README](../../README.md) on 2027-01-01, by reading and not by going through the
 journeys in the app. Change a mark in the same pull request that changes what the app does. What is missing is a wish, not a promise.
@@ -17,7 +16,7 @@ journeys in the app. Change a mark in the same pull request that changes what th
 |---|---|---|---|
 | 1 | [Go on after a restart](#1-go-on-after-a-restart) | Senior developer | partly |
 | 2 | [See what the agents are doing](#2-see-what-the-agents-are-doing) | Orchestrator | partly |
-| 3 | [An agent asks the graph about a problem](#3-an-agent-asks-the-graph-about-a-problem) | Agent | being built |
+| 3 | [An agent asks the graph about a problem](#3-an-agent-asks-the-graph-about-a-problem) | Agent | partly |
 | 4 | [Decide which pull requests go in](#4-decide-which-pull-requests-go-in) | Maintainer | mostly works |
 | 5 | [Get a pull request merged](#5-get-a-pull-request-merged) | Contributor | mostly works |
 | 6 | [Find out why something is down](#6-find-out-why-something-is-down) | DevSecOps engineer | partly |
@@ -63,10 +62,10 @@ journeys in the app. Change a mark in the same pull request that changes what th
 **Persona:** [Agent](akashi-personas.md#agent). Who sent it: the [orchestrator](akashi-personas.md#orchestrator).
 **Trigger:** "The tests of this project fail since this morning. Find out why."
 
-1. A stable Akashi is running, apart from the one in development, each with its own data. **being built**. Two can already run with an `AKASHI_HOME` each.
-2. The agent finds it: a unix socket in the data folder, and a skill that says how to ask. **being built**
-3. It asks through a local, read-only GraphQL API what has a problem now, and gets the cause with each. **being built**. The problems themselves are there, in `health.cljc`.
-4. It asks what the failing thing is linked to, and what changed near it since this morning. **being built**. The links are there; whether the API can go back in time isn't settled.
+1. A stable Akashi is running, apart from the one in development, each with its own data. **works**
+2. The agent finds it: a unix socket in the data folder, and a skill that says how to ask. **works**
+3. It asks through a local, read-only GraphQL API what has a problem now, and gets the cause with each. **works**
+4. It asks what the failing thing is linked to, and what changed near it since this morning. **partly**: it gets the links, and the events of one thing. It can't ask for the graph as it was, or for all that changed near something.
 5. It looks at the files and the output itself, with its own tools. The graph has no contents. **works**
 6. It answers with the ids of what it found, and the person opens those in Akashi. **partly**: search finds names and tags, not ids.
 7. It leaves a note on the graph, so that the next one knows. **missing**: a read-only API can't, and that is on purpose, see journey 13.

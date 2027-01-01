@@ -11,6 +11,8 @@ tags: [agents, skills]
 
 As an [agent](../user-journeys/akashi-personas.md#agent), I want instructions for asking the stable Akashi, so that I find and reason about problems with it and don't start by searching the whole disk.
 
+Built on the branch `stable-daemon`, and not yet reviewed. What is ticked was seen to work on 2027-01-01.
+
 ## Requirements
 
 - A skill for finding out what is wrong now, and one for finding out how something is connected.
@@ -37,5 +39,5 @@ As an [agent](../user-journeys/akashi-personas.md#agent), I want instructions fo
 
 ## Tasks
 
-- [ ] Write the skills.
+- [x] Write the skills.
 - [ ] Try each with an agent that doesn't know Akashi, and keep what it got wrong.

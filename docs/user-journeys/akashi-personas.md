@@ -23,7 +23,7 @@ A proposal, for the owner to decide. Six of the forty primary personas, in this 
 1. **[Orchestrator](#orchestrator).** To understand what your agents do without reading long session logs is
    the heart of the vision, and no other tool on the machine has files, processes, branches and pull requests in one place.
    Today Akashi shows the traces of agents, but not the agents.
-2. **[Agent](#agent).** The stable Akashi and its API are being built now. What an agent can ask is also the
+2. **[Agent](#agent).** The stable Akashi answers their questions since 2027-01-01. What an agent can ask is also the
    quickest test of whether the graph holds the answers that a person needs.
 3. **[Senior developer](#senior-developer).** Most of what exists serves them: clones, dependencies, processes,
    containers, problems. Small gaps closed here help nearly everyone else who writes software.
@@ -67,9 +67,9 @@ doesn't, or was talked out of it, see [Rogue agent](#rogue-agent).
 
 - **Comes to:** find out what is going on before it acts: what failed, what depends on this, whether somebody is on it already.
 - **Setup and limits:** reads text, not pictures. Pays for each thing it reads, and forgets all of it afterwards. Runs as the user's own account.
-- **Serves them today:** nothing directly. Only Akashi's own windows may ask the main process for anything. In
-  Race to Zero an agent can write a failed search down in an `attempts.jsonl`, and the next case list takes it into account.
-- **In the way:** no way to ask. A stable Akashi with a local read-only API and skills for agents are being built.
+- **Serves them today:** the stable Akashi answers [GraphQL](../../README.md#asking-from-other-programs) about the graph,
+  only to read, and two skills say how to ask. In Race to Zero an agent can write a failed search down in an `attempts.jsonl`, and the next case list takes it into account.
+- **In the way:** rules that [follow links](../tickets/rules-that-follow-links.md) take too long on a large graph. Nothing marks which words strangers wrote.
 - **Because of them:** answers are short, limited in number, and say how old they are and what is a guess. An error says what
   to ask instead. Reading comes first; whether agents may ever write to the graph is a decision of its own.
 

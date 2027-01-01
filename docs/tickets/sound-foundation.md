@@ -45,3 +45,4 @@ The chores that belong to this epic:
 - [The small findings on pull request 14](small-review-findings.md)
 - [Three small faults of the map of workspaces](map-of-workspaces-leftovers.md)
 - [Review what nobody else has looked at](late-reviews.md)
+- [The graph of a long log can be made again](graph-of-a-long-log.md)

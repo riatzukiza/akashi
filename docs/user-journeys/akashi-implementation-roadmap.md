@@ -25,10 +25,11 @@ First, because everything else adds to the log and the graph, and agents will so
 
 1. [Nothing is lost after a write that failed halfway](../tickets/log-after-a-failed-write.md). It loses something without saying so.
 2. [A graph made in the background always ends up whole](../tickets/graph-made-in-the-background.md) and [Saving never takes pages from an earlier graph](../tickets/saved-tree-keeps-its-pages.md).
-3. [Bundles keep to their own graph and size](../tickets/bundles-and-their-layout.md) and [The small findings on pull request 14](../tickets/small-review-findings.md).
-4. Push `links-layout`. Five commits with code in them aren't on GitHub, and CI hasn't seen them. Then merge #14.
-5. [PDFs on GitHub open in Documents](../tickets/pdfs-on-github.md), which is #13 on top of that.
-6. Beside it, as none of these holds up another: [Akashi starts on macOS and Windows, or says that it won't](../tickets/journal-beyond-linux.md), [Review what nobody else has looked at](../tickets/late-reviews.md), [Three small faults of the map of workspaces](../tickets/map-of-workspaces-leftovers.md), [CI checks the tickets](../tickets/ticket-check.md).
+3. [The graph of a long log can be made again](../tickets/graph-of-a-long-log.md). Until then, a change to the code that makes the graph can leave the owner with a part of it.
+4. [Bundles keep to their own graph and size](../tickets/bundles-and-their-layout.md) and [The small findings on pull request 14](../tickets/small-review-findings.md).
+5. Push `links-layout`. Five commits with code in them aren't on GitHub, and CI hasn't seen them. Then merge #14.
+6. [PDFs on GitHub open in Documents](../tickets/pdfs-on-github.md), which is #13 on top of that.
+7. Beside it, as none of these holds up another: [Akashi starts on macOS and Windows, or says that it won't](../tickets/journal-beyond-linux.md), [Review what nobody else has looked at](../tickets/late-reviews.md), [Three small faults of the map of workspaces](../tickets/map-of-workspaces-leftovers.md), [CI checks the tickets](../tickets/ticket-check.md).
 
 CI on #14 is red at Build. It stood still for ten minutes while fetching dependencies, and the same job passed on another branch later. Run it again before
 looking further.
@@ -46,14 +47,15 @@ And by hand: make `graph.db` impossible to write, start with a long log, and see
 
 ## Phase 2: a stable Akashi to ask
 
-It was being built while this was written, on a branch of its own. It can go on beside phase 1, but should be given to agents for daily use only
+The first three are built, on the branch `stable-daemon`, and wait for a review. The rest can go on beside phase 1, but it should be given to agents for daily use only
 with the first two points of that fixed. Epic: [A stable Akashi that people and agents can ask](../tickets/stable-service.md).
 
 1. [A stable Akashi runs from the moment i3 starts](../tickets/stable-beside-dev.md)
 2. [Ask the graph with GraphQL](../tickets/graph-api.md)
 3. [Agents know how to use the graph](../tickets/agent-skills.md)
 4. [Questions don't hold up the windows](../tickets/api-stays-quick.md), and the API on the list of [Tests for what strangers can send in](../tickets/threat-checks.md).
-5. [Tokens are kept safely](../tickets/tokens-out-of-the-environment.md), as a service doesn't have the environment of your terminal.
+5. [Rules that follow links answer on a large graph](../tickets/rules-that-follow-links.md)
+6. [Tokens are kept safely](../tickets/tokens-out-of-the-environment.md), as a service doesn't have the environment of your terminal.
 
 **Exit check**: log out of i3 and in again, and start nothing by hand. `akashi status` answers. Restart the development app: `akashi status` still answers. Ask an agent that
 has only the skills why a given pull request can't be merged. What it says is right.

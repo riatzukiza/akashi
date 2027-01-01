@@ -41,7 +41,7 @@ Leave out what would be empty, except for the first three.
    [persona](../user-journeys/akashi-personas.md).
 2. **Requirements:** what the work has to fulfil.
 3. **Acceptance criteria:** what will be checked to decide whether it is done. Each can be answered with yes or no.
-4. **Dependencies:** tickets that have to be done before this can start, and why.
+4. **Dependencies:** tickets that have to be done before this can start, and why. An epic lists the stories that complete it.
 5. **Blockers:** what keeps it from being done as written. Talk about it in comments first, and write it here once it stays.
 6. **Constraints:** what must and should be true, and what must not change. How much memory, time, space?
 7. **Priorities and preferences:** details of the design, with the reasons.

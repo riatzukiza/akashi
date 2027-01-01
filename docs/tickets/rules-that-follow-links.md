@@ -32,3 +32,8 @@ and answers at once. A rule could call the same function.
 - [Ask the graph with GraphQL](graph-api.md)
 - [Questions don't hold up the windows](api-stays-quick.md)
 - [Trials as large as a real graph](trials-at-full-size.md)
+
+## Tasks
+
+- [ ] Walk the index in `near`, `inside`, `needs` and `needed-by` once an end is known.
+- [ ] Say beside a rule when it has no known end, and what to do instead.

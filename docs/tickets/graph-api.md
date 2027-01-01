@@ -11,6 +11,8 @@ tags: [api]
 
 As an [agent](../user-journeys/akashi-personas.md#agent), I want to ask the graph questions in GraphQL, so that I get what I need in one answer and don't have to read the disk of the app.
 
+Built on the branch `stable-daemon`, and not yet reviewed. What is ticked was seen to work on 2027-01-01.
+
 ## Requirements
 
 - One thing by its id, with its attributes and links. Search by words. The queries of rules. Problems by cause. The way from one thing to another. What happened to something.
@@ -20,10 +22,10 @@ As an [agent](../user-journeys/akashi-personas.md#agent), I want to ask the grap
 
 ## Acceptance criteria
 
-- [ ] Every example query of the graph views gives the same through the API.
+- [ ] Every example query of the graph views gives the same through the API. Those that [follow links](rules-that-follow-links.md) take too long on a large graph, as they do there.
 - [ ] A query that takes too long ends with an error that says so, and windows go on.
-- [ ] Nothing can be changed: the schema has no mutations.
-- [ ] Another user of the computer can't connect.
+- [x] Nothing can be changed: the schema has no mutations.
+- [ ] Another user of the computer can't connect. The file belongs to one user and has mode 600, which a test checks; nobody tried as another user.
 
 ## Dependencies
 
@@ -41,7 +43,7 @@ As an [agent](../user-journeys/akashi-personas.md#agent), I want to ask the grap
 
 ## Tasks
 
-- [ ] Schema and answers.
-- [ ] Limits on time and size.
-- [ ] A command to ask from a terminal.
-- [ ] Describe it in the README.
+- [x] Schema and answers.
+- [x] Limits on time and size.
+- [x] A command to ask from a terminal.
+- [x] Describe it in the README.

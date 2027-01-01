@@ -17,6 +17,7 @@ Epics are in the order of their ids, which says nothing about what comes first.
 - AK-015 chore: [The small findings on pull request 14](../tickets/small-review-findings.md)
 - AK-016 chore: [Three small faults of the map of workspaces](../tickets/map-of-workspaces-leftovers.md)
 - AK-017 chore: [Review what nobody else has looked at](../tickets/late-reviews.md)
+- AK-050 chore: [The graph of a long log can be made again](../tickets/graph-of-a-long-log.md)
 
 ## AK-002: [A stable Akashi that people and agents can ask](../tickets/stable-service.md)
 
@@ -24,6 +25,7 @@ Epics are in the order of their ids, which says nothing about what comes first.
 - AK-021 story: [Ask the graph with GraphQL](../tickets/graph-api.md)
 - AK-022 story: [Agents know how to use the graph](../tickets/agent-skills.md)
 - AK-023 chore: [Questions don't hold up the windows](../tickets/api-stays-quick.md)
+- AK-051 chore: [Rules that follow links answer on a large graph](../tickets/rules-that-follow-links.md)
 
 ## AK-003: [See what agents and programs are doing](../tickets/agents-and-programs-at-work.md)
 
