@@ -14,8 +14,14 @@
 
 (def empty-db (d/empty-db schema))
 
-(defn edge-id [origin from rel to]
-  (pr-str [origin from rel to]))
+(defn- quotable? [s] (not (re-find #"[\\\"\x00-\x1f]" s)))
+
+(defn edge-id
+  "What `pr-str` makes of these four, which takes its time for a million of them."
+  [origin from rel to]
+  (if (and (string? from) (string? rel) (string? to) (quotable? from) (quotable? rel) (quotable? to))
+    (str "[" origin " \"" from "\" \"" rel "\" \"" to "\"]")
+    (pr-str [origin from rel to])))
 
 (defn- edge-tx
   "Endpoints are upserted by id, so an edge may point at a resource nobody has

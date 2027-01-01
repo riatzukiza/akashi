@@ -1,12 +1,10 @@
-{:source-paths ["src" "test"]
+{:source-paths ["src" "test" "vendor"]
 
  :dependencies [[reagent/reagent "2.0.1"]
                 [re-frame/re-frame "1.4.7"]
-                [re-posh/re-posh "0.3.3"]
-                [denistakeda/posh "0.5.9"]
-                ;; Newest that posh 0.5.9 works with: 1.6 moved conn listeners out of
-                ;; metadata, where posh looks for them. See posh_test.cljs.
-                [datascript/datascript "1.5.4"]
+                ;; What DataScript in vendor/ builds on, see vendor/README.md.
+                [org.clojars.tiensonqin/persistent-sorted-set "0.1.2"]
+                [io.github.tonsky/extend-clj "0.1.0"]
                 [metosin/malli "0.20.4"]]
 
  ;; Debug builds load the page from here: shadow-cljs refuses its hot-reload

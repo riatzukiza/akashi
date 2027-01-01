@@ -3,6 +3,7 @@
   transaction touched. Going through the whole graph after each takes seconds once it has a
   few hundred thousand links, and all windows wait for that."
   (:require [akashi.patch :as patch]
+            [akashi.projection :as projection]
             [datascript.core :as d]))
 
 (defn- by-entity [db attr]
@@ -112,13 +113,48 @@
 
 (defonce ^:private state (atom {:db nil :index nil :pending :all}))
 
-(defn listen! [conn]
-  (d/listen! conn ::index
-             (fn [{:keys [db-after tx-data]}]
-               (swap! state update :pending
-                      #(if (or (= :all %) (< too-many (+ (count tx-data) (count (:edges %)))))
-                         :all
-                         (touched (or % untouched) db-after tx-data))))))
+(defn note!
+  "Takes the report of a transaction on the live graph."
+  [{:keys [db-after tx-data]}]
+  (swap! state update :pending
+         #(if (or (= :all %) (< too-many (+ (count tx-data) (count (:edges %)))))
+            :all
+            (touched (or % untouched) db-after tx-data))))
+
+(defn adopt!
+  "From now on it is about `db`, whose `index` may be known already."
+  [db index]
+  (reset! state {:db (when index db) :index index :pending (when-not index :all) :settling #js {}}))
+
+(defn from-rows
+  "The same as `build`, from the rows that disk.cljs keeps. `nodes` and `links` are js iterators
+  of them. `share` gives the text that is in memory already for an equal one, if there is any."
+  [nodes links share]
+  (let [ids    (js/Map.)
+        kinds  (js/Map.) ; one object for all that are equal
+        one    (fn [s] (when s (or (.get kinds s) (let [k (keyword s)] (.set kinds s k) k))))
+        found  (volatile! (transient {}))
+        _      (doseq [^js r (es6-iterator-seq nodes)]
+                 (let [id (share (.-id r))]
+                   (.set ids (.-e r) id)
+                   (when (.-kind r) (vswap! found assoc! id {:id id :kind (one (.-kind r)) :label (share (.-label r)) :state (one (.-state r))}))))
+        nodes  (persistent! @found)
+        rels   (js/Map.)
+        rel-of (fn [s] (or (.get rels s) (do (.set rels s s) s)))
+        edges  (volatile! (transient {}))
+        drawn  (volatile! (transient {}))
+        needs  (volatile! (transient #{}))]
+    (doseq [^js r (es6-iterator-seq links)]
+      (let [from (.get ids (.-f r)) to (.get ids (.-t r)) rel (rel-of (.-rel r)) origin (one (.-origin r))
+            k    (projection/edge-id origin from rel to)
+            edge {:from from :to to :rel rel :origin origin}]
+        (vswap! edges assoc! k edge)
+        (when (drawn? nodes edge) (vswap! drawn assoc! k edge))
+        (when-let [pair (required edge)] (vswap! needs conj! pair))))
+    {:nodes    (patch/stem nodes)
+     :edges    (persistent! @edges)
+     :drawn    (patch/stem (persistent! @drawn))
+     :requires (persistent! @needs)}))
 
 (defn of
   "The index for `db`, which is what the connection holds by now."

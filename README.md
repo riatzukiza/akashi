@@ -67,6 +67,9 @@ user data directory, for example to try things out without touching your real lo
 - **The graph is a fold** (`projection.cljc`). A long log is folded in
   plain maps and made a database once (`graph`), which has to give what transacting each
   event gives (`replay`). Time travel does the same, or goes on from the nearest checkpoint. What you wrote about a resource outlives the resource.
+- **The graph is saved** in `graph.db` beside the log (`disk.cljs`), every five minutes and when you
+  quit, so that a start only plays the events since, and only the parts in use are in memory. It is
+  made from the log again when the code that makes it changed, or when it is damaged or deleted.
 - **Commands name resources by id** (`command.cljc`). The main process looks up the
   path, pid or container itself, asks before anything destructive, and records
   the outcome as an event.
@@ -583,6 +586,8 @@ names, the programs that windows belong to, workspace names and layouts, the mod
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
+`graph.db` beside the log has the same in it, and is also readable only by your user.
+
 Key presses are never in this log. If you record your activity, they are in files of their
 own: see [Activity](#activity).
 
@@ -628,7 +633,9 @@ GitHub only enforces rulesets on public repositories and on paid plans.
 - Processes are not available on Windows.
 - Missing folders are only checked when Docker runs on this machine, and not for
   temporary folders such as `/tmp`.
-- `datascript` is pinned to 1.5.4: newer versions break posh (see `posh_test.cljs`).
+- DataScript is a copy of Logseq's fork with a few changes, in `vendor/` (see its README), as only that
+  can keep a graph on disk from ClojureScript. Updates have to be taken over by hand.
+- The log is still read in full on startup and stays in memory.
 
 ## License
 

@@ -9,19 +9,33 @@
             [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.inspectors :as inspectors]
+            [akashi.main.index :as index]
             [akashi.projection :as projection]
             [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
-            [re-posh.core :as rp]
             [reagent.core :as r]))
 
-(defonce conn (d/create-conn projection/schema))
+(defonce ^{:doc "The graph as a value of DataScript, as of the moment shown."} graph (r/atom projection/empty-db))
 
-(defonce ^{:doc "The graph as a value, for views that read all of it."} graph
-  (let [graph (r/atom @conn)]
-    (d/listen! conn ::graph #(reset! graph (:db-after %)))
-    graph))
+(defonce ^:private listeners (atom {}))
+
+(defn on-change!
+  "`f` gets the report of each transaction, before views see the graph after it. Not when
+  another moment is shown instead."
+  [k f]
+  (swap! listeners assoc k f))
+
+(defn transact! [tx]
+  (let [report (d/with @graph tx)]
+    (doseq [f (vals @listeners)] (f report))
+    (reset! graph (:db-after report))
+    report))
+
+(defn- show!
+  "Another graph, with its index if that is at hand."
+  ([db] (show! db nil))
+  ([db index] (index/adopt! db index) (reset! graph db)))
 
 ;; Internal events carry results, so a window must not be able to make them up.
 (def from-windows
@@ -50,7 +64,7 @@
   ;; they have in common, but nothing with a graph that was built at once.
   (atom [[0 projection/empty-db]]))
 
-(defonce ^:private kept (atom {})) ; {:live :built [position graph]}: where you left the present, and the last one built
+(defonce ^:private kept (atom {})) ; {:live :built [position graph index]}: where you left the present, and the last one built, without index
 
 (defn- checkpoint! [n graph]
   (when (= n (+ stride (first (peek @checkpoints)))) (swap! checkpoints conj [n graph])))
@@ -95,10 +109,22 @@
 (rf/reg-fx
  :graph/show
  (fn [[events n]]
-   (d/reset-conn! conn (graph-at events n))
+   (let [[at live index] (:live @kept)]
+     (if (and live (= n (count events)) (<= 0 (- n at) near))
+       ;; back to where it was kept, and on from there as if you had never left
+       (do (show! live index)
+           (when (< at n) (transact! (projection/tx (subvec events at n)))))
+       (show! (graph-at events n))))
    (when (< n (count events)) (fill! events))))
 
-(rf/reg-fx :graph/keep (fn [n] (swap! kept assoc :live [n @conn]))) ; to come back to
+(rf/reg-fx :graph/keep (fn [n] (swap! kept assoc :live [n @graph (index/of @graph)]))) ; to come back to
+
+(defn forget-earlier!
+  "For when parts of earlier graphs are about to go from the disk. Only while you look at the
+  present. The checkpoints never were on it."
+  []
+  (reset! kept {}))
+
 (rf/reg-fx :graph/forget (fn [_]
                            (reset! filling nil)
                            (reset! kept {})
@@ -113,8 +139,9 @@
     (not= now (first (reset-vals! made-by now)))))
 
 (defn load!
-  "Reads in the log. Resolves once all that `current-events` returns by then is in."
-  [current-events]
+  "Reads in the log. Resolves once all that `current-events` returns by then is in. `saved` may
+  give the graph as of an earlier event: {:position :db :index}, given the events."
+  [current-events & [saved]]
   (rf/dispatch-sync [:session/start])
   (outdated?)
   (js/Promise.
@@ -122,7 +149,11 @@
      (js/setTimeout ; so that windows first get to show something
       (fn []
         (try
-          (rf/dispatch-sync [:session/loaded (current-events)])
+          (let [events (current-events)
+                {:keys [position db index]} (when saved (saved events))]
+            (when (and position (<= 0 (- (count events) position) near))
+              (swap! kept assoc :live [position db index]))
+            (rf/dispatch-sync [:session/loaded events]))
           (resolve)
           (catch :default e (reject e))))))))
 
@@ -161,7 +192,9 @@
  (fn [{:keys [db]} [_ events]]
    {:db (assoc db :events events) :graph/show [events (count events)]}))
 
-(rp/reg-event-fx
+(rf/reg-fx :transact transact!)
+
+(rf/reg-event-fx
  :events/recorded
  (fn [{:keys [db]} [_ events]]
    (cond-> {:db (update db :events into events)}

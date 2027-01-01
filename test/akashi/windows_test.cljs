@@ -10,8 +10,7 @@
             [cljs.test :refer [async deftest is testing]]
             [datascript.core :as d]
             [re-frame.core :as rf]
-            [re-frame.db :as db]
-            [re-posh.core :as rp]))
+            [re-frame.db :as db]))
 
 (defn- note [n text]
   {:event/seq n :event/at n :event/source :user :event/type :knowledge/note-added
@@ -35,7 +34,6 @@
 
 (defn- start! [events]
   (stand-in!)
-  (rp/connect! session/conn)
   (reset! shown {})
   (reset! messages [])
   (feeds/connect! receive!)
@@ -57,7 +55,7 @@
                  (rf/dispatch-sync [:timeline/seek n])
                  (rf/dispatch-sync [:timeline/settle n])
                  (is (= (graph (projection/replay projection/empty-db (subvec events 0 n)))
-                        (graph @session/conn))
+                        (graph @session/graph))
                      (str "at " n)))
                (done))))))
 
@@ -68,7 +66,7 @@
           build  projection/graph]
       (.then (start! events)
              (fn []
-               (let [present @session/conn]
+               (let [present @session/graph]
                  (set! projection/graph (fn [events] (swap! built inc) (build events)))
                  (rf/dispatch-sync [:timeline/seek 5000])
                  (rf/dispatch-sync [:timeline/settle 5000])
@@ -76,7 +74,7 @@
                  (is (= 1 @built))
                  (rf/dispatch-sync [:timeline/live])
                  (is (= 1 @built))
-                 (is (= (:max-eid @session/conn) (inc (:max-eid present))))
+                 (is (= (:max-eid @session/graph) (inc (:max-eid present))))
                  (set! projection/graph build)
                  (done)))))))
 

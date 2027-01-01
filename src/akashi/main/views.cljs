@@ -21,7 +21,6 @@
             [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
-            [re-posh.core :as rp]
             [reagent.core :as r]
             [reagent.ratom :as ratom :refer-macros [reaction]]))
 
@@ -75,22 +74,23 @@
           (reset! last {:version version :found (settled db)}))
         (:found @last))))))
 
-(index/listen! session/conn)
+(session/on-change! ::index index/note!)
 (rf/reg-sub-raw :nodes-by-id (fn [_ _] (reaction (:nodes (index/of @session/graph)))))
 (rf/reg-sub-raw :graph/edges (fn [_ _] (reaction (:edges (index/of @session/graph))))) ; {key edge}
 (rf/reg-sub-raw :graph/drawn (fn [_ _] (reaction (:drawn (index/of @session/graph))))) ; those with both ends there
 
-(rp/reg-query-sub
- :graph/tags
- '[:find ?id ?tag :where [?e :resource/tags ?tag] [?e :resource/id ?id]])
-
-;; From the index too, and not as queries: one that asks for every attribute of what it finds
+;; From the index, and not as queries: one that asks for every attribute of what it finds
 ;; goes through all there is, again after each change.
 
 (defn facts
   "[attribute value] of all that is known of a resource itself."
   [db id]
   (when-let [e (d/entid db [:resource/id id])] (mapv (juxt :a :v) (d/datoms db :eavt e))))
+
+(defn tags "#{[id tag]}" [db]
+  (into #{} (map (fn [{:keys [e v]}] [(:resource/id (d/entity db e)) v])) (d/datoms db :aevt :resource/tags)))
+
+(rf/reg-sub-raw :graph/tags (fn [_ _] (reaction (tags @session/graph))))
 
 (rf/reg-sub-raw :resource/facts (fn [_ [_ id]] (reaction (facts @session/graph id))))
 
@@ -330,7 +330,7 @@
       @discord/on-graph
       @(rf/subscribe [:cursor])
       (let [{:keys [server channel]} @at]
-        (discord-within @session/conn
+        (discord-within @session/graph
                         (cond channel [(str "discord:channel:" channel)]
                               server  [(str "discord:server:" server)]
                               :else   (map #(str "discord:server:" (:id %)) (messages/guilds)))))))))

@@ -10,6 +10,7 @@
             [akashi.main.conversations :as conversations]
             [akashi.main.deps :as deps]
             [akashi.main.discord :as discord]
+            [akashi.main.disk :as disk]
             [akashi.main.docker :as docker]
             [akashi.main.documents :as documents]
             [akashi.main.emacs :as emacs]
@@ -28,8 +29,7 @@
             [akashi.main.util :as util]
             [akashi.main.windows :as windows]
             [re-frame.core :as rf]
-            [re-frame.db :as db]
-            [re-posh.core :as rp]))
+            [re-frame.db :as db]))
 
 (defonce ^:private pollers (atom {}))
 
@@ -260,19 +260,45 @@
                         (catch :default e
                           (rf/dispatch [:toast/error (str "Your " what " can't be saved: " (ex-message e))]))))))))
 
+(defn- save-graph!
+  "So that the next start goes on from here. Not while you look at the past: what was there
+  before is still right, only older."
+  []
+  (let [{:keys [events cursor]} @db/app-db]
+    (when (and (seq events) (nil? cursor))
+      (try
+        (session/forget-earlier!)
+        (disk/save! @session/graph (peek events) {:sweep? true})
+        (catch :default e ; the log has it all
+          (rf/dispatch [:toast/error (str "The graph can't be saved, so the next start takes longer: " (ex-message e))]))))))
+
+(defn- saved-graph [events]
+  (try
+    (disk/open! (path/join (.getPath app "userData") "graph.db"))
+    (or (disk/saved events) (disk/start-over!))
+    (catch :default e
+      (js/console.error "The saved graph can't be used" e)
+      (try (disk/start-over!) (catch :default _ (disk/close!)))
+      nil)))
+
+(def ^:private save-every "Five minutes. Writing what changed can take a second or two." (* 5 60 1000))
+
 (defn- start! []
   (try
     (store/open! (path/join (.getPath app "userData") "events.edn"))
-    (rp/connect! session/conn)
+    (session/on-change! ::disk #(disk/note! %))
     (windows/listen!)
     (windows/open! :main)
-    (-> (let [loaded (session/load! store/events)] ; which first resets the session
+    (-> (let [loaded (session/load! store/events saved-graph)] ; which first resets the session
           (keep! :graphs graphs/valid? "graph views")
           (keep! :inspectors inspectors/valid? "inspectors")
           (keep! :workspaces desktop/valid? "workspaces")
           (keep! :recording #(boolean? (:on? %)) "choice to record what you do")
           loaded)
         (.then (fn []
+                 (save-graph!) ; after the first start that takes long, as it has to write it all
+                 (js/setInterval #(save-graph!) save-every)
+                 (.on app "will-quit" (fn [] (save-graph!) (disk/close!)))
                  (store/listen! (fn [events]
                                   (rf/dispatch [:events/recorded events])
                                   (activity/graph-news! events)))
