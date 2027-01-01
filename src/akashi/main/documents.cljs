@@ -420,7 +420,7 @@
 
 (defn- last-part [p] (last (remove str/blank? (str/split p #"/"))))
 
-(defn- elsewhere
+(defn elsewhere
   "Snapshots of what an id that is no file is about, and of the website or repository it is on."
   [clones id]
   (let [repo (fn [slug] (store/snapshot (str "github:" slug) :github-repo slug

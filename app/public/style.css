@@ -699,3 +699,35 @@ button.recording { border-color: var(--danger); }
 .mapped > .all { min-width: 0; min-height: 0; display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .mapped > .all > .graph { flex: 1; min-width: 0; }
 .documents .toolbar .tool[aria-pressed=true] { color: var(--accent); }
+
+/* Discord: servers and channels beside the messages, or the graph of them */
+.window > .discord { flex: 1; min-width: 0; }
+.discord h1 { font-size: 15px; }
+.discord [aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.discord .bar-above input { width: 240px; }
+.discord > .notice { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.discord > .notice:not(.problem) { color: var(--muted); }
+.with-places { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(150px, 250px) minmax(0, 1fr); }
+.places { overflow: hidden auto; padding: 8px 6px; border-right: 1px solid var(--line); }
+.places section { margin-top: 12px; }
+.places h2 { margin: 8px 6px 2px; }
+.places .row { width: 100%; padding: 3px 6px; border: 0; background: none; text-align: left; }
+.places .row:hover { background: var(--raised); }
+.places .icon { flex: none; }
+.places .shut { opacity: .5; }
+.places details { margin-left: 18px; font-size: 12px; }
+.places summary { cursor: pointer; }
+.places .part { flex: none; width: 28px; height: 3px; border-radius: 2px; background: var(--line); }
+.places .part i { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.messages { min-height: 0; overflow: auto; padding: 6px 14px 20px; background: var(--ground); }
+.message { max-width: 900px; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+.message.here { background: var(--raised); border-radius: 6px; }
+.message header { display: flex; align-items: center; gap: 8px; }
+.message header .tool { padding: 3px; }
+.message header .link { padding-block: 0; }
+.message p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
+.message .chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.message .chip { display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 7px; font-size: 12px; }
+.message .chip .icon { flex: none; width: 13px; height: 13px; }
+.message .chip.away { border-style: dashed; color: var(--muted); }
+.discord-graph { min-width: 0; min-height: 0; display: flex; }
