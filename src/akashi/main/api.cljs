@@ -38,6 +38,8 @@ type Query {
   problems(severity: Severity): [ProblemGroup!]!
   \"The shortest chain of links between two things, in whichever direction they go. It doesn't pass through people, repositories and the like, which nearly everything is linked to, unless `throughHubs`. Null if there is none that short.\"
   path(from: ID!, to: ID!, most: Int = 5, throughHubs: Boolean = false): [Step!]
+  \"All that can be reached from a thing by links of these relations, or of any, the nearest first. Quick however large the graph is, unlike the rules of `find` that follow links. Like `path` it stops at people, repositories and the like, unless `throughHubs`.\"
+  reach(from: ID!, relations: [String!], direction: Direction, kinds: [String!], most: Int = 1, throughHubs: Boolean = false, first: Int = 50, offset: Int = 0): Reached!
   \"What happened, the last first. `about` is the id of a thing. Without it, that of everything.\"
   events(about: ID, before: Int, first: Int = 20): [Event!]!
 }
@@ -118,6 +120,9 @@ type ProblemGroup {
 }
 \"`relation` is how this is linked to the one before, null for the first.\"
 type Step { relation: String direction: Direction resource: Resource! }
+type Reached { total: Int! nodes: [Near!]! }
+\"`distance` is how many links away it is.\"
+type Near { distance: Int! resource: Resource! }
 type Event {
   seq: Int!
   at: Time!
@@ -264,6 +269,9 @@ type Event {
                   #js {"cause" title "failing" failing "total" (count ids)
                        "resources" (fn [args] (array-of (map #(by-id ctx %)) (page ctx args (sort ids))))}))))
 
+(defn- passes "Says of an entity whether the way may go on from it." [db ^js args]
+  (if (.-throughHubs args) (constantly true) #(not (graphs/hubs (value db % :resource/kind)))))
+
 (defn- steps
   "[link out? entity] of each step from `a` to `b`, or nil. `pass?` says which may be in between."
   [db a b most pass?]
@@ -283,13 +291,41 @@ type Event {
             (.push next other))
           (recur (inc n) next))))))
 
+(defn- entity [db id] (or (d/entid db [:resource/id id]) (fail (str "Nothing has the id " id))))
+
+(defn- reached
+  "[entity distance] of all that is up to `most` links from `a`, without itself."
+  [db a most direction relation? pass?]
+  (let [found (js/Map. #js [#js [a 0]])]
+    (loop [n 1, edge [a]]
+      (when (and (<= n most) (seq edge))
+        (let [next #js []]
+          (doseq [e edge :when (or (= e a) (pass? e)), [link out?] (links-at db e direction)
+                  :when (relation? (value db link :edge/rel))
+                  :let [other (value db link (if out? :edge/to :edge/from))]
+                  :when (not (.has found other))]
+            (when (< most-visited (.-size found)) (fail "There is too much to look through. Go less far, or by fewer relations"))
+            (.set found other n)
+            (.push next other))
+          (recur (inc n) next))))
+    (.delete found a)
+    (es6-iterator-seq (.entries found))))
+
+(defn- reach [{:keys [db] :as ctx} ^js args]
+  (let [_     (when-not (<= 1 (.-most args) 30) (fail "`most` can be 1 to 30"))
+        kinds (wanted (.-kinds args))
+        found (cond->> (reached db (entity db (.-from args)) (.-most args) (.-direction args)
+                                (if-let [names (.-relations args)] (set names) (constantly true))
+                                (passes db args))
+                kinds (filter (fn [[e]] (kinds (value db e :resource/kind)))))]
+    #js {"total" (count found)
+         "nodes" (fn [] (array-of (map (fn [[e n]] #js {"distance" n "resource" (->resource ctx e)})) (page ctx args found)))}))
+
 (defn- path-between [{:keys [db] :as ctx} ^js args]
-  (let [entity #(or (d/entid db [:resource/id %]) (fail (str "Nothing has the id " %)))
-        a      (entity (.-from args))
-        b      (entity (.-to args))
+  (let [a      (entity db (.-from args))
+        b      (entity db (.-to args))
         _      (when-not (<= 1 (.-most args) 10) (fail "`most` can be 1 to 10"))
-        found  (steps db a b (.-most args)
-                      (if (.-throughHubs args) (constantly true) #(not (graphs/hubs (value db % :resource/kind)))))]
+        found  (steps db a b (.-most args) (passes db args))]
     (when found
       (into-array (cons #js {"resource" (->resource ctx a)}
                         (for [[link out? e] found]
@@ -322,6 +358,7 @@ type Event {
        "find"       (fn [args] (find-by ctx args))
        "problems"   (fn [args] (problem-groups ctx args))
        "path"       (fn [args] (path-between ctx args))
+       "reach"      (fn [args] (reach ctx args))
        "events"     (fn [^js args] (events-of ctx (.-about args) args (.-before args)))})
 
 (defn- find-problems [db index]

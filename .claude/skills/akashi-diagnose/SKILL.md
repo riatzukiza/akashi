@@ -37,8 +37,9 @@ list doesn't mean that all is well.
 
 ## What a change affects
 
-`(needed-by ?selected ?node)` gives all that needs a namespace, project or package. For a file, go by
-`links` to what it defines and which pull requests change it. Report the total, and the kinds.
+`reach` with `direction: in` and the relations `requires`, `uses macros from`, `depends on` and `develops with`
+gives all that needs a namespace, project or package, the nearest first. For a file, go by `links` to what it
+defines and which pull requests change it. Report the total, and the kinds.
 
 ## Pull requests
 

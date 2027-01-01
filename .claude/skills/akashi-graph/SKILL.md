@@ -23,8 +23,9 @@ If it says that no Akashi answers, tell the user how to start it
 2. **Find the id.** Ids look like `repo:/home/me/x`, `github:owner/name`, `pr:owner/name#12`. Don't make
    them up: get them from `search`, with `kinds` to narrow it down.
 3. **Look at `relations` before `links`.** A repository can have thousands; `relations` counts them.
-4. **Ask with `find`** for anything about attributes or several steps. `vocabulary` has the attributes with an
-   example of each, the relations, the rules and some fifty example queries.
+4. **Follow links with `reach`**, from a thing you know, by the relations you name and as far as you say.
+5. **Ask with `find`** about attributes. `vocabulary` has all of them with an example of each, the relations,
+   and example queries. It is long, so ask for the part you need.
 
 ```sh
 akashi ask '{search(text: "clio", kinds: ["repo", "github-repo", "package"]) {total nodes {id kind label}}}'
@@ -37,6 +38,11 @@ akashi ask 'query($id: ID!) {resource(id: $id) {
 akashi ask 'query($q: String!) {find(where: $q) {totalNodes nodes {id label}}}' \
   '{"q": "[?node :git/behind-default ?n] [(> ?n 100)]"}'
 
+# all that needs this, however indirectly. direction: out gives what it needs itself
+akashi ask 'query($id: ID!) {reach(from: $id, direction: in, most: 20,
+  relations: ["requires", "uses macros from", "depends on", "develops with"]) {total nodes {distance resource {id label}}}}' \
+  '{"id": "namespace:/home/me/x#x.core"}'
+
 akashi ask '{path(from: "ID", to: "ID", most: 4) {relation direction resource {id kind label}}}'
 akashi ask '{events(about: "ID", first: 10) {at type source command}}'
 ```
@@ -48,17 +54,17 @@ stands for the argument `selected`. Plain words without brackets look for names 
 
 | To find | `where` |
 |---|---|
-| what needs a package, project or namespace, all the way | `(needed-by ?selected ?node)` |
-| what it needs itself | `(needs ?selected ?node)` |
-| what has to do with it, up to two links away | `(close ?selected ?node)` |
-| all in a folder | `(inside ?node ?selected)` |
-| links of one relation | `(link ?edge ?from "requires" ?to)` |
+| clones far behind their default branch | `[?node :git/behind-default ?n] [(> ?n 100)]` |
 | files changed in the last day | `(recent ?node :file/modified 24)` |
 | files by path | `(has ?node :file/path "/auth/")` |
-| open pull requests and what they wait for | `[?node :github/state "open"] [?node :github/waits-for ?what]` |
+| the user's open pull requests that wait for something | `[?node :github/yours? true] [?node :github/state "open"] [?node :github/waits-for ?what]` |
+| pull requests that can't be merged before the selected one | `(held-up-by ?selected ?node)` |
 | the same work in other repositories | `(same-work ?selected ?node)`, a guess by the name of the branch |
 
-- Put what narrows it down most first. A query is stopped after 3 seconds.
+- Put what narrows it down most first. A query is stopped after 3 seconds, and the windows of Akashi wait
+  meanwhile, so don't send the same one again: change it.
+- The rules `near`, `close`, `inside`, `needs`, `needed-by` and `link` go through all links there are, which takes too
+  long in a large graph. Use `reach`, `path`, or `links` of a thing.
 - `kinds`, `first` (up to 500) and `offset` work on what was found. Totals are of all of it.
 - Ask for totals first, then only for the fields you need: answers go into your context.
 

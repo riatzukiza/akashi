@@ -8,7 +8,7 @@ state.
 
 ## Run it
 
-Needs Node 22.13+, Java 21+, and `git`. Docker is optional, and so is the GitHub
+Needs Node 22.15+, Java 21+, and `git`. Docker is optional, and so is the GitHub
 CLI, `gh`, logged in with `gh auth login`.
 
 `npm install` builds the lock of the log for your version of Electron if it comes without one,
@@ -256,8 +256,10 @@ akashi schema                   # all there is to ask
 ```
 
 - `find` takes the same queries as the rules of a [graph](#several-graphs), and `vocabulary` lists
-  what they can use. `search` goes by name, `path` tells how two things are linked, and `events`
-  what happened to one.
+  what they can use. `search` goes by name, `path` tells how two things are linked, `reach` what can
+  be got to from one, such as all that needs it, and `events` what happened to it.
+- Rules that follow links, like `needed-by`, go through all links there are. With more than a
+  million of those they take too long here, as they do in a graph view. `reach` doesn't.
 - It can only be read. Nothing can be changed or run this way.
 - It listens on the file `api.sock` in the data folder, which only your user can open, and on no
   port. Without `akashi`, use `curl --unix-socket`, with `POST /graphql` or `GET /schema`.
@@ -795,7 +797,8 @@ GitHub only enforces rulesets on public repositories and on paid plans.
   temporary folders such as `/tmp`.
 - DataScript is a copy of Logseq's fork with a few changes, in `vendor/` (see its README), as only that
   can keep a graph on disk from ClojureScript. Updates have to be taken over by hand.
-- The log is still read in full on startup and stays in memory.
+- When the graph has to be made anew, the whole log is gone through, for which a log of some
+  800,000 events no longer has enough memory.
 
 ## License
 

@@ -90,6 +90,20 @@
     (is (= 2 (count (:path (data "{path(from: \"pr\", to: \"someone\") {relation}}"))))))
   (is (nil? (:path (data "{path(from: \"pr\", to: \"b.clj\", most: 2) {relation}}")))))
 
+(deftest reaching
+  (let [reach (fn [args] (:reach (data (str "{reach(" args ") {total nodes {distance resource {id}}}}"))))
+        ids   (fn [args] (map #(get-in % [:resource :id]) (:nodes (reach args))))]
+    (is (= {:total 2 :nodes [{:distance 1 :resource {:id "a.clj"}} {:distance 1 :resource {:id "b.clj"}}]}
+           (reach "from: \"dir\"")))
+    (is (= #{"a.clj" "b.clj" "pr"} (set (ids "from: \"dir\", most: 2"))))
+    (is (= ["pr"] (ids "from: \"dir\", most: 2, kinds: [\"pull-request\"]")))
+    (is (= [] (ids "from: \"dir\", direction: out")))
+    (is (= #{"a.clj" "dir"} (set (ids "from: \"pr\", relations: [\"changes\", \"in\"], direction: out, most: 5"))))
+    (testing "not on from what everything is linked to"
+      (is (= #{"someone"} (set (ids "from: \"issue\", most: 3"))))
+      (is (= #{"someone" "pr" "a.clj"} (set (ids "from: \"issue\", most: 3, throughHubs: true")))))
+    (is (re-find #"has the id" (complaint "{reach(from: \"no\") {total}}")))))
+
 (deftest what-happened
   (is (= [{:seq 9 :type "command/succeeded" :source "user" :about "a.clj" :command "file/edit"} {:seq 2 :type "resource/observed" :source "files" :about "a.clj" :command nil}]
          (:events (data "{events(about: \"a.clj\") {seq type source about command}}"))))
