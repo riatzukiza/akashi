@@ -398,7 +398,8 @@
                   (when on?
                     (let [found @(rf/subscribe [:rule/found query])]
                       (when (and found (not (:error found)))
-                        (assoc (select-keys rule [:does :color]) :found found))))))
+                        (graphs/answer rule found (when (graphs/mentions? query '?selected)
+                                                    @(rf/subscribe [:selected]))))))))
           (:rules @(rf/subscribe [:graph/controls id]))))))
 
 (rf/reg-sub-raw

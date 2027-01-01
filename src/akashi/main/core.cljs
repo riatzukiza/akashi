@@ -7,6 +7,7 @@
             [akashi.inspectors :as inspectors]
             [akashi.main.activity :as activity]
             [akashi.main.commands :as commands]
+            [akashi.main.conversations :as conversations]
             [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
             [akashi.main.emacs :as emacs]
@@ -141,6 +142,7 @@
            (activity/record!))))
 
 (defn- start-adapters! []
+  (conversations/open! (path/join (.getPath app "userData") "github"))
   (sync-roots!)
   (reset! pollers
           {:processes (util/poller 4000

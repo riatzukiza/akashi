@@ -15,6 +15,7 @@
             [akashi.main.mounts :as mounts]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
+            [akashi.main.util :as util]
             [cljs.test :refer [async deftest is testing]]
             [clojure.string :as str]))
 
@@ -47,6 +48,20 @@
       (fs/writeFileSync file "{:broken\n{:event/seq 2}\n")
       (is (thrown-with-msg? js/Error #"line 1" (log/open! file))))
     (rm dir)))
+
+(deftest a-few-at-a-time
+  (async done
+    (let [busy (atom 0) most (atom 0)
+          slow (fn [n] (swap! most max (swap! busy inc))
+                 (js/Promise. (fn [resolve] (js/setTimeout #(do (swap! busy dec) (resolve (* 10 n))) (- 12 n)))))]
+      (-> (js/Promise.all #js [(util/in-turns 3 slow (range 8)) (util/in-turns 3 slow [])])
+          (.then (fn [[found none]]
+                   (is (= (map #(* 10 %) (range 8)) found))
+                   (is (= [] none))
+                   (is (= 3 @most))))
+          (.then #(util/in-turns 2 (fn [_] (js/Promise.reject (js/Error. "no"))) [1 2 3]))
+          (.then #(is false "a failure gets out") #(is (= "no" (.-message %))))
+          (.finally done)))))
 
 (deftest reconcile-records-only-changes
   (let [dir (tmp) root (with-store dir)
@@ -360,10 +375,15 @@
                                                       "-c" "user.email=t@example.com"
                                                       "merge" "-q" "main"]
                                            #js {:stdio "ignore"})
-                          (catch :default _ "exits with 1 on conflicts")))
+                          (catch :default _ "exits with 1 on conflicts"))
+                     ;; on no branch here, only on one of a remote, and under a tag
+                     (doseq [[ref text] [["refs/remotes/origin/far" "Far"] ["refs/tags/v1" "Tagged"]]]
+                       (run "update-ref" ref
+                            (str/trim (str (run "-c" "user.name=T" "-c" "user.email=t@example.com"
+                                                "commit-tree" "-p" "main" "-m" text "main^{tree}"))))))
                    (git/scan repo)))
           (.then (fn [[snapshot :as all]]
-                   (is (= {"First" 2 "Ours" 1 "Theirs" 1}
+                   (is (= {"First" 2 "Ours" 1 "Theirs" 1 "Far" 0 "Tagged" 0}
                           (into {} (map (comp (juxt :git/subject :git/files-changed) :attrs))
                                 (filter #(= :commit (:resource/kind %)) all))))
                    (is (= ["a b"] (:git/conflicts (:attrs snapshot))))

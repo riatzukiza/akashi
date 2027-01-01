@@ -170,19 +170,19 @@
                                                                                   "-c" "commit.gpgsign=false"] args))))))]
       (git! "init" "-q" "-b" "main")
       (doseq [n (range 33)]
-        ;; or all would be as old as each other, and the last thirty any
         (set! js/process.env.GIT_COMMITTER_DATE (str (+ 1700000000 n) " +0000"))
         (write! (path/join dir (str n ".txt")) "x") (git! "add" "-A") (git! "commit" "-q" "-m" (str n)))
       (js-delete js/process.env "GIT_COMMITTER_DATE")
       (git! "branch" "old" "HEAD~31")
       (store/open! (path/join (tmp) "events.edn"))
-      (store/reconcile! :race [(store/snapshot "solution:a" :solution "a" {} [["merged as" (str "commit:" dir "#" (git! "rev-parse" "HEAD~32"))]
+      (store/reconcile! :race [(store/snapshot "solution:a" :solution "a" {} [["merged as" (str "commit:" dir "#" (git! "commit-tree" "-p" "main~32" "-m" "loose" "main~31^{tree}"))]
                                                                               ["merged as" (str "commit:" dir "#" (str/join (repeat 40 "0")))]])])
       (-> (git/scan dir)
           (.then (fn [found]
                    (let [commits (filter #(= :commit (:resource/kind %)) found)
                          by      (into {} (map (juxt (comp :git/subject :attrs) :edges)) commits)]
-                     (is (= 32 (count commits)) "the last thirty, a branch and a solution. Not one that isn't here")
+                     (is (= 34 (count commits)) "all, and the one on no branch that a solution leads to. Not one that isn't here")
+                     (is (contains? (by "loose") ["changed" (str "file:" dir "/1.txt")]))
                      (is (contains? (by "0") ["changed" (str "file:" dir "/0.txt")]))
                      (is (by "1") "what the old branch points to")
                      (is (= #{"main" "old"} (set (map :resource/label (filter #(= :branch (:resource/kind %)) found))))))

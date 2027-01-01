@@ -103,12 +103,24 @@ clauses of a `:where`, with `?node` for the nodes to find and `?edge` for the li
 (link ?edge ?from "requires" ?to)                      ; links of one relation
 (or [(ground ?selected) ?node] (near ?selected ?node)) ; follows what you select
 (needs ?selected ?node)                                ; its dependencies, all the way down
+(close ?selected ?node)                                ; what has to do with it
 ```
 
 - "Add a rule…" has examples, and "What you can ask" lists the built-in rules and every
   attribute and relation in your graph.
+- `close` goes up to two links away. It doesn't pass through people, repositories and
+  categories, because nearly everything is linked to those, nor from a file to every commit
+  that ever changed it. Of a person, repository or category itself it finds only what is
+  linked directly. `(near ?selected ?next) (near ?next ?node)` leaves nothing out.
+- Three rules draw a conclusion of their own. A branch is `finished` if a merged pull request
+  of yours came from it and ended at the commit that it still points to, so all that is on it
+  was merged. A process is a `helper` if it runs the same program as the one that started it,
+  which also goes for a script started by another in the same language. Pull requests are the
+  `same-work` if they are in different repositories and their branches have the same name.
+  That is a guess. Only names with a "/" count: `main` or `staging` say nothing about the work.
 - `?selected` is the selected resource and `?now` the moment shown. A rule about the
-  selection does nothing while there is none.
+  selection does nothing while there is none. "Show only" with such a rule keeps the
+  selection itself in view, and all it shows stays lit.
 - Rules are asked again whenever the graph changes. One that takes over a second is
   stopped, because all windows wait for it; turn it off and on to try again.
 
@@ -245,7 +257,7 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 | Workflow   | its newest finished run on the default branch failed |
 | Alert      | it is open: red for leaked secrets and for high or critical severity |
 | Alert      | it is a security report nobody has answered yet |
-| Pull request | it is yours, open, and has conflicts, failing checks or requested changes |
+| Pull request | it is yours and open, and you can do something about it now: see below |
 | Solution   | it is yours and open, but a merged one is at least as cheap (Race to Zero) |
 | Process    | it ended but its parent never cleaned it up (a zombie) |
 
@@ -255,6 +267,11 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 - Exit codes 0, 130, 137 and 143 count as a deliberate stop, so a container that was
   force-killed is not flagged.
 - Problems are worked out from the log and never stored, so they show in the past too.
+- A pull request of yours is flagged when what it [waits for](#what-a-pull-request-waits-for) first is a new base
+  because the one below it was merged or closed, conflicts, a required check that failed, or threads that must be
+  resolved, and whenever a reviewer requested changes. Not while it is a draft or waits for the one below it, nor for
+  a check that fails but isn't required: that shows in the inspector. If the rules can't be seen, checks that fail are
+  only flagged when GitHub says that something blocks it.
 
 ## Dependencies
 
@@ -284,25 +301,82 @@ conversation and the checks. "Viewed" is only remembered while the window is ope
 Links in what people wrote open in your browser, after a question if they leave
 github.com. Pictures are not loaded and become links.
 
+## Repositories
+
+A clone is linked to the commit it *has checked out*, whether on a branch or not, and says how far
+that is behind.
+
+- "3 behind origin/main" counts the commits on the default branch of `origin` that aren't in what is
+  checked out. A branch with another upstream also says how far it is ahead of and behind that.
+- This is "as last fetched", since Akashi never fetches by itself. It doesn't say so when the clone has the
+  newest commit that GitHub told of on the default branch. A clone without that one is *out of date*; by
+  how much shows once you fetch. Only `origin` counts, not other remotes.
+- In a shallow clone commits can't be counted, so it is unknown how far that is behind.
+- A repository *pins* one commit of each submodule. Its inspector lists how far each of those is behind
+  the default branch of the submodule. That may be on purpose, so it is not a problem. It is unknown for a
+  submodule that isn't cloned, is shallow, or doesn't have the commit.
+- Commits you made without a branch are there as long as you have them checked out, the last 30.
+- "Add a rule…" has examples for clones that are behind and submodules pinned to an old commit.
+
 ## GitHub
 
 Repositories with a remote on github.com also show their issues, pull requests,
 comments, reviews, review threads, workflows with their runs, self-hosted runners, and security alerts
 (Dependabot, code scanning, secret scanning and advisories). "Only GitHub" hides the
-rest. Pull requests are linked to the files they change and the issues they close,
+rest. Pull requests are linked to their commits, the files they change and the issues they close,
 review threads to their file, workflows to the file that defines them, and runs to
 their commit.
 
 - A conversation is drawn message by message: each comment or review points at the one
   it follows. Review comments sit around their thread, which says whether it is resolved
   or outdated, and are linked to the review they were part of. Resolved threads are dimmed.
+- All issues and pull requests are there, closed ones too, with everything said in them. The
+  first time that is read in parts, those changed longest ago first: 800 issues and 1,100 pull
+  requests took about five minutes. After that only what changed is asked for.
+- A pull request *has commit* links to each of its commits. One that is in no clone, because its
+  branch was deleted or is in a fork, is told of by GitHub and sits with the pull request,
+  *only in* that. When you fetch it, the one in your clone takes its place.
+- A pull request that is to be merged into the branch of another one is *stacked on* that. GitHub tells
+  the branch; that it belongs to the other one is worked out from its name. The default branch and branches
+  that several pull requests were merged from don't count, as the work of many is collected there.
 - People are everyone who wrote something, bots included. Select one to see the lines to
   what they wrote, in all repositories.
 - Akashi asks through `gh`, with its login, and never changes anything on GitHub. If
   GitHub rejects a token in `GH_TOKEN` or `GITHUB_TOKEN`, it uses gh's own login.
-- It asks every two minutes, or less often with more than four repositories.
+- It asks every two minutes, or less often with more than four repositories. What it was told
+  about issues and pull requests is kept in `github/` beside the log, readable only by your user and
+  without what people wrote. Delete that folder to have everything read again.
 - Alerts and runners are only visible to some accounts. What yours may not see is listed
   under "not shown" on the GitHub repository, so that no alerts is not taken for all clear.
+
+### What a pull request waits for
+
+GitHub says whether an open pull request can be merged, but not what is missing. Akashi works that out from the
+branches, the reviews, the checks and the rules of the repository, which the inspector of the GitHub repository lists.
+The first of these that holds is what it waits for, and the tooltip has the others:
+
+1. another pull request, which it is stacked on
+2. a new base, as the one below it was merged or closed
+3. its author to finish it: it is a draft
+4. conflicts to be resolved
+5. a required check that failed or never ran. The inspector names it, and apart from those the checks that fail but
+   aren't required
+6. requested changes
+7. threads to be resolved, where the rules ask for that. One that a person began and the author answered waits for a
+   reviewer. One that a bot began waits for the author, who can resolve it
+8. a reviewer
+9. an update from its base
+10. required checks to finish
+
+If none does, it waits for nobody and can be merged, provided that GitHub says so: its word goes over what Akashi makes
+of the rules. That is not to say that it should be, as a check that nobody requires may fail. If GitHub says that it is
+blocked, it waits for "something GitHub doesn't name", such as code scanning.
+
+- Everyone can see the rules for the default branch, but only administrators those for other branches. Where that leaves
+  no reason, it waits for "rules you can't see".
+- While GitHub is still working out whether it can be merged, what it said before stands. If it never said, that is
+  not known.
+- "Add a rule…" has examples for what the selected one holds up, what waits for you, and what can be merged.
 
 ## Race to Zero
 
@@ -390,8 +464,8 @@ every solution to those. They are recognised by their remotes, so there is nothi
   for a circuit isn't suggested for a bilinear race, which doesn't allow a×b to be b×a, nor an order of
   rows where they read in another order. Nothing was tried, and a plan is somebody's: the races give no
   points for one that is only copied to the same problem.
-- Issues and pull requests too old for the GitHub part are added, so that every conversation
-  can be read in the inspector. Their comments are not on the graph.
+- Issues and merged pull requests that the GitHub part hasn't read yet are added, so that they
+  can be read in the inspector.
 - Select a race or case to read its contract, or a solution for its notes and Safe Bean.
 - All this is as of when you last fetched the clones: Akashi doesn't fetch, asks nothing of
   the site and submits nothing. Costs are what the metadata claims; for an open pull request
@@ -402,7 +476,7 @@ every solution to those. They are recognised by their remotes, so there is nothi
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, names and costs from Race to Zero, and your notes, tags and commit messages, in plain
+names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states, names of branches and checks, merge rules and user names from GitHub, names and costs from Race to Zero, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
@@ -431,16 +505,19 @@ GitHub only enforces rulesets on public repositories and on paid plans.
   once there are 1,000 of them. Your notes, tags, connections and action history, and
   the last known state of every resource, are always kept.
 - Files ignored by git are left out, unless the folder you add is itself ignored, or they are open in Emacs.
-- 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each. Older commits are
-  there if a branch, pull request or solution leads to them. Files beyond the 5,000 are if a recent commit
-  that changed at most 30 files did, or if they are part of a solution.
+- 5,000 entries per folder. Files beyond those are there if one of the 30 newest commits of a repository
+  changed them, and at most 30 files in all, or if they are part of a solution.
+- Per repository the 20,000 newest commits on its branches, those of its remotes as last fetched, and its
+  tags, linked to up to 200 files each. Others are there if a pull request or solution leads to them, or if
+  they are checked out or pinned.
+  A shallow clone only has the history it was cloned with.
 - Commits are linked to files that still exist. After a rename, older commits stay with
   the old name. Merge commits are not linked to files.
-- Per GitHub repository: the 50 open issues and 50 open pull requests updated last, 20
-  merged pull requests, 20 workflow runs and 50 alerts of each type. Per issue or pull
-  request: the last 30 comments, 30 reviews, 50 review threads with their first 20
-  comments, and 50 files. Selecting one shows up to 50
-  comments, 50 reviews, 100 threads and 100 files. Only github.com.
+- Per GitHub repository: the 10,000 issues and 10,000 pull requests updated last, 20
+  workflow runs and 50 alerts of each type. GitHub tells of at most 250 commits per pull
+  request. Resolved threads are kept up to date for all open pull requests and the 20 merged ones updated
+  last, and so are up to 100 checks, conflicts and the base of the open ones. Selecting a pull request shows up to 100 threads, with 50 comments each, and 100
+  files. Only github.com.
 - 300 packages per project from each of npm and Maven, closest to the project first.
 - Without a lock file, or with only a `deps.edn`, just the packages a project names
   itself are shown. Source files are linked for Clojure only.

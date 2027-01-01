@@ -2,6 +2,7 @@
   "What the inspector says about a resource, as data: a tone, which has a color and a
   shape of its own, or an icon, each with few words and the full story in a tooltip."
   (:require [akashi.classes :as classes]
+            [akashi.health :as health]
             [clojure.string :as str]))
 
 (defn ago
@@ -58,15 +59,65 @@
                 (str/join ", " (map :line these)))
        :title (str/join "\n" (map :line these))})))
 
+(defn- waits
+  "What an open pull request waits for. GitHub only says whether it can be merged, so the title
+  tells that apart from what follows from it."
+  [reason {:github/keys [yours? waits-also merge-state]}]
+  (let [move? (health/authors-move reason)]
+    {:in    :states
+     :tone  (cond (= "nobody" reason) :ok move? :warn (= "required checks to finish" reason) :busy :else :off)
+     :text  (case reason
+              "nobody"                  "can be merged"
+              "unknown"                 "not known if it can be merged"
+              "its author to finish it" (str "waits for " (if yours? "you" "its author") " to finish it")
+              (str "waits for " (when (and move? yours?) "you: ") reason))
+     :title (str/join "\n" (cond-> ["Worked out from what GitHub says, the branches and the rules of the repository."]
+                             (seq waits-also) (conj (str "After that: " (str/join ", " waits-also)))
+                             merge-state      (conj (str "GitHub itself says: " merge-state))))}))
+
+(defn- rule-lines
+  "What the rules of a repository ask for, a line for each."
+  [rules]
+  (for [{:keys [branches except checks threads? approvals others hidden?]} rules :when (not hidden?)]
+    (str (str/join ", " (map #(if (= "**" %) "all branches" %) branches))
+         (when except (str " but " (str/join ", " except))) ": "
+         (str/join " · " (concat checks
+                                 (when threads? ["threads resolved"])
+                                 (when approvals [(str approvals (if (= 1 approvals) " approval" " approvals"))])
+                                 others)))))
+
+(defn- far-behind
+  "What is said of a branch: `n` commits on it aren't in what is checked out, or nobody knows. GitHub is
+  only asked about its default branch, and until it says that nothing is newer, what was fetched may be old."
+  [n branch {:git/keys [shallow? out-of-date?]} default?]
+  (if n
+    (let [newest? (and default? (false? out-of-date?))]
+      (detail :commit (str n " behind " branch (when-not newest? ", as last fetched"))
+              (str "Commits there that aren't in this" (when newest? ". GitHub had none that are newer when last asked"))))
+    (detail :commit (str "unknown how far behind " branch)
+            (if shallow? "Cloned without all of its history, so commits can't be counted" "Never fetched, or gone"))))
+
+(defn- pins
+  "How far behind each submodule is pinned, furthest first. Often on purpose, so it is no warning."
+  [behind]
+  (for [[path n] (sort-by (fn [[path n]] [(if n 0 1) (- n) path]) behind)]
+    (if n
+      {:text  (str path " pinned " n " behind")
+       :title (str n " commits on the default branch of " path ", as last fetched, aren't in the commit that is pinned")}
+      {:text  (str path " pinned, unknown how far behind")
+       :title (str path " isn't cloned, doesn't have the commit that is pinned, or was cloned without all of its history")})))
+
 (def ^:private order
   "What comes first. The rest follows by name."
   (zipmap [:docker/status :docker/oom? :docker/unhealthy? :process/zombie?
            :race/state :race/busy? :race/record? :race/yours? :race/beaten? :race/overtaken? :race/superseded?
            :race/cost :race/record :race/holder :race/reference :race/baseline :race/lower-bound :race/known :race/chance :race/tried
-           :github/severity :github/state :github/draft? :github/outdated? :github/failing? :github/status
+           :github/severity :github/state :github/waits-for :github/draft? :github/outdated? :github/failing? :github/status
            :github/conclusion :github/busy? :github/verdict :github/checks :github/conflicting?
-           :github/decision :github/archived? :git/current? :git/changes
-           :git/head :git/branch :github/branch :github/default-branch
+           :github/decision :github/failing-required :github/missing-required :github/failing-checks
+           :github/archived? :git/current? :git/changes
+           :git/head :git/branch :github/branch :github/base :github/default-branch
+           :git/out-of-date? :git/shallow? :git/default-branch :git/behind-default :git/upstream :git/behind :git/ahead
            :github/author :git/author :github/created :git/committed :file/modified]
           (range)))
 
@@ -80,6 +131,7 @@
       ;; in the title, in what the buttons do, or in another fact
       (:process/name :git/subject :git/branch :package/name :namespace/name :github/title
        :github/number :github/url :github/node :github/run :github/advisory :github/yours?
+       :github/merge-state :github/waits-also
        :race/race :race/case :race/url :race/clone :race/contract :race/terms :race/sha :race/folder :race/dir :race/pr
        ;; in what was tried
        :race/worked-in :race/tried-best :race/tried-hits :race/tried-runs :race/tried-each :race/tried-seconds
@@ -98,8 +150,24 @@
       :git/changes       (if (pos? v)
                            {:in :states :tone :busy :text (str v " uncommitted")}
                            {:in :states :tone :ok :text "clean"})
-      :git/head          (detail :branch v "Checked out")
+      :git/head          (if (:git/detached? entity)
+                           (detail :commit (str "at " v ", on no branch") "Checked out")
+                           (detail :branch v "Checked out"))
+      :git/detached?     nil
+      :git/default-branch (when-not (:git/behind-default entity) (far-behind nil v entity true))
+      :git/behind-default (far-behind v (:git/default-branch entity "the default branch") entity true)
+      ;; the default branch may be its upstream too, and was counted already
+      :git/upstream      (when-not (or (:git/behind entity) (= v (:git/default-branch entity))) (far-behind nil v entity false))
+      :git/behind        (when-not (and (:git/behind-default entity) (= (:git/upstream entity) (:git/default-branch entity)))
+                           (far-behind v (:git/upstream entity) entity false))
+      :git/ahead         (when (pos? v)
+                           (detail :commit (str v " ahead of " (:git/upstream entity)) "Commits that weren't there yet when it was last fetched"))
+      :git/shallow?      (on :off "shallow")
+      :git/out-of-date?  (some-> (on :warn "out of date")
+                                 (assoc :title "GitHub has newer commits on the default branch than were fetched. How many shows once you fetch"))
+      :git/pins          (listed nil (pins v))
       :git/sha           (detail :commit (subs v 0 7) v)
+      :github/head       (detail :commit (subs v 0 7) "Newest commit on the default branch")
       :git/files-changed (detail :file v "Files changed")
       :git/author        (detail :person v "Author")
       :git/conflicts     (listed :bad v)
@@ -148,6 +216,11 @@
       :github/status       (when-not (:github/conclusion entity) (state v))
       :github/conclusion   (state v)
       :github/checks       (assoc (state v "checks") :title (str "Checks: " (words v)))
+      :github/waits-for    (waits v entity)
+      :github/failing-required (listed :bad (for [c v] {:text c :title (str "Failed, and required: " c)}))
+      :github/missing-required (listed :warn (for [c v] {:text c :title (str "Required, but it didn't run: " c)}))
+      :github/failing-checks   (when-let [others (seq (remove (set (:github/failing-required entity)) v))]
+                                 (listed :off (for [c others] {:text c :title (str "Failed: " c)})))
       :github/draft?       (on :off "draft")
       :github/outdated?    (on :off "outdated")
       :github/failing?     (on :bad "failing")
@@ -157,6 +230,7 @@
       :github/private?     (if v (detail :lock "private") (detail :eye "public"))
       :github/author       (detail :person (cond-> v (:github/yours? entity) (str " (you)")) "Author")
       :github/branch       (detail :branch v "Branch")
+      :github/base               (detail :branch (str "into " v) "The branch it is to be merged into")
       :github/default-branch     (detail :branch v "Default branch")
       :github/line               (detail :number (str "line " v) "Line in the file")
       :github/comments           (detail :comment v "Comments")
@@ -167,6 +241,8 @@
       :github/alert              (detail :alert (words v) "Found by")
       :github/labels             (listed nil v)
       :github/not-shown          (listed :off (not-shown v))
+      :github/rules              (when-let [lines (seq (rule-lines v))]
+                                   (listed nil (for [l lines] {:text l :title (str "Before a merge into " l)})))
 
       :race/state       (state v)
       :race/record?     (on :ok "holds the record")

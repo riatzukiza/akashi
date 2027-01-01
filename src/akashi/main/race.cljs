@@ -266,11 +266,12 @@
   (re-find #"\b(?!OPT-)[A-Z]+\d+-(?:v\d+-)?\d+\b" (str title)))
 
 (defn- pulls
-  "By solution, the pull requests GitHub told about that add one."
+  "By solution, the pull requests GitHub told about that add one. Not those that were turned
+  down or taken back: they claim nothing any more."
   []
   (into {}
         (for [{:keys [attrs edges]} (store/resources-from :github)
-              :when (and (= agents (:github/repo attrs)) (:github/branch attrs))
+              :when (and (= agents (:github/repo attrs)) (:github/branch attrs) (not= "closed" (:github/state attrs)))
               [rel to] edges
               :let [[_ race version submission]
                     (when (= "changes" rel)

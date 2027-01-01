@@ -221,8 +221,9 @@
         [[:play "Start" (cmd :docker/start)]
          [:trash "Remove" (cmd :docker/remove)]])
 
-      (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
-      (when url [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
+      (:commit :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
+      (when url
+        [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
 
       (:race :case :solution)
       (when page [[:open (str "Open on racetozero.dev: " page) (cmd :race/open)]])

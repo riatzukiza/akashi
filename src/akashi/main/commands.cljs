@@ -30,8 +30,8 @@
    :git/commit #{:repo}
    :git/fetch #{:repo}
    :git/switch #{:branch}
-   :github/open #{:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
-   :github/open-link #{:github-repo :issue :pull-request :comment :review :thread :run :alert}
+   :github/open #{:file :commit :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
+   :github/open-link #{:file :page :site :github-repo :issue :pull-request :comment :review :thread :run :alert}
    :race/open #{:race :case :solution}
    :docker/start #{:container}
    :docker/stop #{:container}
@@ -184,7 +184,8 @@
                    :file                   (files/preview r)
                    :process                (processes/inspect r)
                    :window                 (i3/inspect r)
-                   (:repo :branch :commit) (git/inspect r)
+                   (:repo :branch)         (git/inspect r)
+                   :commit                 (if (get-in r [:attrs :git/repo]) (git/inspect r) (review/inspect r))
                    :container              (docker/logs r)
                    (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)
                    (:race :case :solution) (race/inspect r)

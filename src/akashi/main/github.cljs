@@ -3,6 +3,7 @@
   its login. Only reads. Titles, names and states are recorded; what people wrote in
   issues, comments and alerts is only fetched on inspection."
   (:require ["path" :as path]
+            [akashi.main.conversations :as conversations]
             [akashi.main.files :as files]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
@@ -82,35 +83,41 @@
 
 (def ^:private overview-query
   "query($o:String!,$n:String!){repository(owner:$o,name:$n){
-     nameWithOwner url isPrivate isArchived defaultBranchRef{name} parent{nameWithOwner}
+     nameWithOwner url isPrivate isArchived defaultBranchRef{name target{oid}} parent{nameWithOwner}
      openIssues:issues(states:OPEN){totalCount}
-     openPulls:pullRequests(states:OPEN){totalCount}
-     issues(first:50,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
-       id number title url state createdAt author{login}
-       labels(first:10){nodes{name}}
-       comments(last:30){totalCount nodes{id url createdAt author{login}}}}}}}")
+     openPulls:pullRequests(states:OPEN){totalCount}}}")
 
-(def ^:private pulls-query
-  "query($o:String!,$n:String!){repository(owner:$o,name:$n){
-     open:pullRequests(first:50,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{...pull}}
-     merged:pullRequests(first:20,states:MERGED,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{...pull}}}}
+(def ^:private at-a-time
+  "Open pull requests. For 44 with all their checks GitHub took seven seconds, and at ten it gives up."
+  25)
+
+(defn- live-query
+  "What changes about a pull request without GitHub counting it as an update: of the next `n`
+  open ones, and the first time also of those merged last."
+  [n after]
+  (str "query($o:String!,$n:String!" (when after ",$after:String!") "){repository(owner:$o,name:$n){
+     open:pullRequests(first:" n ",states:OPEN,orderBy:{field:CREATED_AT,direction:ASC}" (when after ",after:$after") "){
+       pageInfo{hasNextPage endCursor}
+       nodes{...pull isDraft baseRefName mergeStateStatus statusCheckRollup{contexts(first:100){totalCount nodes{
+         ... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}"
+       (when-not after "
+     merged:pullRequests(first:20,states:MERGED,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{...pull}}")
+       "}}
    fragment pull on PullRequest{
-     id number title url state isDraft createdAt author{login} viewerDidAuthor
-     mergeable reviewDecision headRefName headRefOid mergeCommit{oid}
-     statusCheckRollup{state}
-     labels(first:10){nodes{name}}
-     files(first:50){nodes{path}}
-     closingIssuesReferences(first:5){nodes{number repository{nameWithOwner}}}
-     comments(last:30){totalCount nodes{id url createdAt author{login}}}
-     reviews(last:30){nodes{id url state createdAt author{login}}}
-     reviewThreads{totalCount}}")
+     number mergeable reviewDecision statusCheckRollup{state}
+     reviewThreads(last:100){nodes{id isResolved isOutdated line}}}"))
 
-(def ^:private threads-query
-  "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{
-     id reviewThreads(last:50){nodes{
-       id isResolved isOutdated path line originalLine
-       comments(first:20){totalCount nodes{
-         id url createdAt author{login} pullRequestReview{id state}}}}}}}}")
+(def ^:private rules-query
+  "Everyone may see the rulesets and the rule for the default branch, but only administrators
+  the other branch protection."
+  "query($o:String!,$n:String!){repository(owner:$o,name:$n){
+     viewerCanAdminister
+     defaultBranchRef{name refUpdateRule{requiredStatusCheckContexts requiredApprovingReviewCount requiresConversationResolution}}
+     branchProtectionRules(first:50){nodes{
+       pattern requiresStatusChecks requiredStatusCheckContexts requiredApprovingReviewCount requiresConversationResolution}}
+     rulesets(first:50){nodes{target enforcement conditions{refName{include exclude}} rules(first:50){nodes{type parameters{
+       ... on RequiredStatusChecksParameters{requiredStatusChecks{context}}
+       ... on PullRequestParameters{requiredApprovingReviewCount requiredReviewThreadResolution}}}}}}}}")
 
 ;; --- snapshots ---------------------------------------------------------------
 
@@ -194,36 +201,214 @@
                         (describe-comment slug tid about
                                           (when review [["part of" (review-id review)]]) c)))))))
 
-(defn- mergeable
-  "GitHub works this out after being asked and says UNKNOWN until then, which is
-  no news: what was known before stands."
-  [id answer]
-  (case answer
-    "CONFLICTING" true
-    "UNKNOWN"     (get-in (store/resource id) [:attrs :github/conflicting?])
-    nil))
+(defn- in-clone? [clones sha]
+  (some #(= :git (:source (store/resource (str "commit:" % "#" sha)))) clones))
+
+(defn- lone-commit-id [slug sha] (str "commit:" slug "#" sha))
+
+(defn- describe-commit
+  "One of a pull request that no clone has, as when its branch is gone or in a fork. `lone?`
+  says which others those are."
+  [slug n lone? {:keys [oid url messageHeadline committedDate author parents]}]
+  (store/snapshot (lone-commit-id slug oid) :commit (str (subs oid 0 (min 7 (count oid))) " " messageHeadline)
+                  {:github/repo slug :github/url url :git/sha oid :git/subject messageHeadline
+                   :git/author (or (:name author) (get-in author [:user :login])) :git/committed (ms committedDate)}
+                  (cons ["only in" (pr-id slug n)]
+                        (for [{p :oid} (:nodes parents) :when (lone? p)] ["child of" (lone-commit-id slug p)]))))
+
+;; --- what a pull request waits for -------------------------------------------
+
+(defn- in-words [answer] (some-> answer str/lower-case (str/replace "_" " ")))
+
+(defn- covers?
+  "Whether `pattern` is for a branch: * is anything but a slash in it, and ** anything."
+  [pattern branch]
+  (some? (re-matches (re-pattern (-> pattern
+                                     (str/replace #"[.+^${}()|\[\]\\]" "\\$&")
+                                     (str/replace #"\*\*/|\*\*|\*|\?" {"**/" "(?:.*/)?" "**" ".*" "*" "[^/]*" "?" "[^/]"})))
+                     branch)))
+
+(def ^:private no-hindrance
+  "Rules that a finished pull request can't be held up by."
+  #{"DELETION" "NON_FAST_FORWARD" "CREATION" "UPDATE" "COPILOT_CODE_REVIEW"})
+
+(defn- protection
+  "One rule in the older of the two ways that GitHub has."
+  [branch {:keys [requiresStatusChecks requiredStatusCheckContexts requiredApprovingReviewCount
+                  requiresConversationResolution]}]
+  {:branches [branch] :approvals requiredApprovingReviewCount :threads? requiresConversationResolution
+   :checks   (when-not (false? requiresStatusChecks) requiredStatusCheckContexts)})
+
+(defn- ruleset [default-branch {:keys [conditions] {its :nodes} :rules}]
+  (let [names (fn [refs] (for [r refs] (case r "~DEFAULT_BRANCH" default-branch "~ALL" "**" (str/replace r #"^refs/heads/" ""))))
+        of    (fn [type] (:parameters (first (filter #(= type (:type %)) its))))
+        pulls (of "PULL_REQUEST")]
+    {:branches  (names (get-in conditions [:refName :include]))
+     :except    (names (get-in conditions [:refName :exclude]))
+     :checks    (map :context (:requiredStatusChecks (of "REQUIRED_STATUS_CHECKS")))
+     :approvals (:requiredApprovingReviewCount pulls)
+     :threads?  (:requiredReviewThreadResolution pulls)
+     :others    (map in-words (remove (conj no-hindrance "PULL_REQUEST" "REQUIRED_STATUS_CHECKS") (map :type its)))}))
+
+(defn rules
+  "What has to be so before anything is merged: each with the :branches it is for and what it
+  asks for. Where there may be more than your account can see, one is :hidden?."
+  [{:keys [viewerCanAdminister defaultBranchRef branchProtectionRules rulesets]}]
+  (let [main (:name defaultBranchRef)
+        tidy (fn [rule] (into {} (for [[k v] rule
+                                       :let [v (if (coll? v) (vec (sort (distinct (remove nil? v)))) v)]
+                                       :when (not (contains? #{nil false 0 []} v))]
+                                   [k v])))]
+    (->> (concat (for [{:keys [pattern] :as rule} (:nodes branchProtectionRules)] (protection pattern rule))
+                 (when-let [rule (and (not viewerCanAdminister) (:refUpdateRule defaultBranchRef))] [(protection main rule)])
+                 (for [{:keys [target enforcement] :as found} (:nodes rulesets)
+                       :when (and (= "BRANCH" target) (= "ACTIVE" enforcement))]
+                   (ruleset main found)))
+         (map tidy)
+         (filter #(some % [:checks :threads? :approvals :others]))
+         (concat (when-not viewerCanAdminister [(tidy {:branches ["**"] :except [main] :hidden? true})]))
+         (sort-by pr-str)
+         vec)))
+
+(defn rules-for
+  "What `rules` ask of a merge into `branch`, or nil if that isn't known."
+  [rules branch]
+  (when (and rules branch)
+    (let [its (filter (fn [{:keys [branches except]}]
+                        (and (some #(covers? % branch) branches) (not-any? #(covers? % branch) except)))
+                      rules)]
+      (when-not (some :hidden? its)
+        {:checks (set (mapcat :checks its)) :threads? (boolean (some :threads? its))}))))
+
+(defn stacked
+  "`pulls`, each with the one :below it: the one whose branch it is to be merged into. GitHub tells
+  the branch; whose it is follows from the name. Not for the default branch, nor for one that
+  several were merged from: on such a branch the work of many is collected."
+  [default-branch pulls]
+  (let [heads (group-by :headRefName (remove :isCrossRepository pulls))]
+    (for [{:keys [number baseRefName] :as pull} pulls
+          :let [same  (when (not= default-branch baseRefName) (heads baseRefName))
+                below (when-not (next (filter #(= "MERGED" (:state %)) same))
+                        (first (sort-by (juxt #(.indexOf #js ["OPEN" "MERGED" "CLOSED"] (:state %)) (comp - :number))
+                                        (remove #(= number (:number %)) same))))]]
+      (cond-> pull below (assoc :below (select-keys below [:number :state]))))))
+
+(defn check-results
+  "{name :passed, :running or :failed}, by the run of each that was started last."
+  [{{:keys [nodes]} :contexts}]
+  (letfn [(result [{:keys [status conclusion state]}]
+            (cond (#{"SUCCESS" "NEUTRAL" "SKIPPED"} (or conclusion state)) :passed
+                  (or (#{"PENDING" "EXPECTED"} state)
+                      (not (contains? #{nil "COMPLETED"} status)))         :running
+                  :else                                                    :failed))]
+    (->> nodes
+         ;; one that is still in the queue has no start. Of two at once the worse one counts
+         (sort-by (fn [c] [(or (:startedAt c) (:createdAt c) "later") ({:passed 0 :running 1 :failed 2} (result c))]))
+         (into {} (map (juxt #(or (:name %) (:context %)) result))))))
+
+(defn- unmet
+  "The checks that `rules` ask for by what became of them, also those :missing."
+  [rules results all-there?]
+  (group-by #(results % (when all-there? :missing)) (sort (:checks rules))))
+
+(defn- turns
+  "Who has to do something about the open threads: #{:author :reviewer}, or one of them. It is
+  the reviewer once the author had the last word, but a bot has nothing to add, and the
+  author can resolve what it began. So can they what somebody began of whom older files don't
+  say which of the two they are."
+  [author threads]
+  (set (for [{:keys [isResolved comments]} threads
+             :let  [said  (remove (comp draft? :pullRequestReview) (:nodes comments))
+                    begun (:author (first said))]
+             :when (and (seq said) (not isResolved))]
+         (if (and (= "User" (:__typename begun)) (not= author (:login begun)) (= author (login (last said))))
+           :reviewer
+           :author))))
+
+(defn waits-for
+  "All that keeps an open pull request from being merged, what has to come first in front, in
+  words that go after \"waits for\". `below` is the state of the one below it, `required` the
+  checks it needs by what became of them, `turns` whose it is to do something about open threads,
+  and `rules` nil when they aren't known."
+  [{:keys [below draft? conflicting? required decision turns rules merge-state]}]
+  (let [free?  (contains? #{"clean" "unstable" "has hooks"} merge-state)
+        ruled? (fn [x] (and x (not free?))) ; GitHub knows its rules better
+        open?  (ruled? (:threads? rules))
+        found  (for [[reason so?]
+                     [["another pull request"      (= "OPEN" below)]
+                      ["a new base"                (#{"MERGED" "CLOSED"} below)]
+                      ["its author to finish it"   draft?]
+                      ["conflicts to be resolved"  conflicting?]
+                      ["a required check"          (ruled? (or (:failed required) (:missing required)))]
+                      ["requested changes"         (= "changes requested" decision)]
+                      ["threads to be resolved"    (and open? (:author turns))]
+                      ["a reviewer"                (or (= "review required" decision) (and open? (= #{:reviewer} turns)))]
+                      ["an update from its base"   (= "behind" merge-state)]
+                      ["required checks to finish" (ruled? (:running required))]]
+                     :when so?]
+                 reason)]
+    (cond (seq found)                  (vec found)
+          free?                        ["nobody"]
+          (not= "blocked" merge-state) ["unknown"]
+          rules                        ["something GitHub doesn't name"]
+          :else                        ["rules you can't see"])))
+
+(def ^:private live-attrs
+  [:github/conflicting? :github/merge-state :github/checks :github/failing-checks :github/failing-required
+   :github/missing-required :github/waits-for :github/waits-also])
+
+(defn- standing
+  "Where an open pull request stands. Whether it can be merged GitHub only works out after being
+  asked, and says UNKNOWN until then. That is no news: what was known before stands. So does all
+  of it when GitHub told nothing about this one, as when it was opened a moment ago."
+  [slug {:keys [number isDraft mergeable mergeStateStatus reviewDecision statusCheckRollup reviewThreads below rules]
+         :as pull}]
+  (let [before       (:attrs (store/resource (pr-id slug number)))
+        conflicting? (if (= "UNKNOWN" mergeable) (:github/conflicting? before) (when (= "CONFLICTING" mergeable) true))
+        merge-state  (if (contains? #{nil "UNKNOWN"} mergeStateStatus) (:github/merge-state before) (in-words mergeStateStatus))
+        merge-state  (when (or conflicting? (not= "dirty" merge-state)) merge-state)
+        results      (check-results statusCheckRollup)
+        {:keys [nodes totalCount]} (:contexts statusCheckRollup)
+        required     (unmet rules results (<= (or totalCount 0) (count nodes)))
+        decision     (in-words reviewDecision)
+        [reason & more] (waits-for {:below (:state below) :draft? isDraft :conflicting? conflicting? :required required
+                                    :decision decision :turns (turns (login pull) (:nodes reviewThreads))
+                                    :rules rules :merge-state merge-state})]
+    (if (contains? pull :mergeable)
+      {:github/conflicting?     conflicting?
+       :github/merge-state      merge-state
+       :github/checks           (some-> (:state statusCheckRollup) str/lower-case)
+       :github/failing-checks   (not-empty (vec (sort (keep (fn [[k v]] (when (= :failed v) k)) results))))
+       :github/failing-required (:failed required)
+       :github/missing-required (:missing required)
+       :github/decision         decision
+       :github/waits-for        reason
+       :github/waits-also       (some-> more vec)}
+      (merge {:github/waits-for "unknown" :github/decision decision} (select-keys before live-attrs)))))
 
 (defn describe-pull
-  [slug clones {:keys [number title state isDraft viewerDidAuthor reviewDecision headRefName headRefOid
-                       mergeCommit statusCheckRollup files closingIssuesReferences comments reviews
-                       reviewThreads]
+  [slug clones {:keys [number title state isDraft viewerDidAuthor headRefName headRefOid
+                       baseRefName below mergeCommit files closingIssuesReferences comments reviews
+                       reviewThreads commits]
                 :as pull}]
   (let [id    (pr-id slug number)
-        open? (= "OPEN" state)]
+        its   (map :commit (:nodes commits))
+        lone? (into #{} (comp (map :oid) (remove #(in-clone? clones %))) its)]
     (concat
      [(store/snapshot id :pull-request (str "#" number " " title)
                       (merge (thread-attrs slug pull)
                              {:github/branch headRefName
+                              :github/base   baseRefName
                               :github/draft? (when isDraft true)
                               :github/yours? (when viewerDidAuthor true)}
-                             (when open?
-                               {:github/conflicting? (mergeable id (:mergeable pull))
-                                :github/checks (some-> (:state statusCheckRollup) str/lower-case)
-                                :github/decision (some-> reviewDecision str/lower-case
-                                                         (str/replace "_" " "))}))
+                             (when (= "OPEN" state) (standing slug pull)))
                       (concat [(in-repo slug)]
+                              (when below [["stacked on" (pr-id slug (:number below))]])
                               (to-commit clones "ends at" headRefOid)
                               (to-commit clones "merged as" (:oid mergeCommit))
+                              ;; also to where it could turn up, so that the git adapter looks for it
+                              (mapcat #(to-commit clones "has commit" (:oid %)) its)
+                              (for [sha lone?] ["has commit" (lone-commit-id slug sha)])
                               ;; someone else's may have the name of one of yours
                               (when (and viewerDidAuthor headRefName) (in-clones clones "comes from" #(str "branch:" % "#" headRefName)))
                               (mapcat #(to-file clones "changes" (:path %)) (:nodes files))
@@ -231,7 +416,8 @@
                                 ["closes" (issue-id (:nameWithOwner repository) number)])))]
      (in-order (concat (map #(describe-comment slug id (str "#" number) nil %) (:nodes comments))
                        (map #(describe-review slug number %) (remove draft? (:nodes reviews)))))
-     (mapcat #(describe-thread slug clones number %) (:nodes reviewThreads)))))
+     (mapcat #(describe-thread slug clones number %) (:nodes reviewThreads))
+     (for [c its :when (lone? (:oid c))] (describe-commit slug number lone? c)))))
 
 (defn failing-workflows
   "Ids of workflows whose newest finished run on the default branch failed. `runs`
@@ -302,33 +488,44 @@
                   [(in-repo slug)]))
 
 (defn describe
-  "Everything about one repository. `answers` are what `ask` resolved to, by topic."
-  [slug clones overview pulls {:keys [workflows runs default-runs runners] :as answers}]
+  "Everything about one repository. `talks` has its :issues and :pulls, and `answers` are
+  what `ask` resolved to, by topic."
+  [slug clones overview talks {:keys [workflows runs default-runs runners] :as answers}]
   (let [{:keys [nameWithOwner url isPrivate isArchived defaultBranchRef parent
-                openIssues openPulls issues]} overview
+                openIssues openPulls]} overview
+        ;; those that were read last stand when they can't be read now
+        rules   (or (get-in answers [:rules :found]) (get-in (store/resource (repo-id slug)) [:attrs :github/rules]))
         failing (failing-workflows (get-in default-runs [:found :workflow_runs]))]
     (concat
      [(store/snapshot (repo-id slug) :github-repo nameWithOwner
                       {:github/repo slug :github/url url :github/private? isPrivate
                        :github/archived? (when isArchived true)
                        :github/default-branch (:name defaultBranchRef)
+                       ;; the git adapter says which clones don't have it
+                       :github/head (get-in defaultBranchRef [:target :oid])
                        :github/open-issues (:totalCount openIssues)
                        :github/open-pull-requests (:totalCount openPulls)
+                       :github/rules rules
                        ;; so that "no alerts" is not mistaken for "all clear"
                        :github/not-shown
-                       (not-empty (vec (for [[k label] [[:workflows "Workflows"]
-                                                        [:runs "Workflow runs"]
-                                                        [:runners "Runners"]
-                                                        [:dependabot "Dependabot alerts"]
-                                                        [:code-scanning "Code scanning alerts"]
-                                                        [:secret-scanning "Secret scanning alerts"]
-                                                        [:advisories "Security advisories"]]
-                                             :let [reason (:refused (answers k))]
-                                             :when reason]
-                                         (str label ": " reason))))}
+                       (not-empty (into (cond (nil? rules)          ["Merge rules: not known yet"]
+                                              (some :hidden? rules) ["Merge rules of other branches: your account may not see them"]
+                                              :else                 [])
+                                        (for [[k label] [[:workflows "Workflows"]
+                                                         [:runs "Workflow runs"]
+                                                         [:runners "Runners"]
+                                                         [:dependabot "Dependabot alerts"]
+                                                         [:code-scanning "Code scanning alerts"]
+                                                         [:secret-scanning "Secret scanning alerts"]
+                                                         [:advisories "Security advisories"]]
+                                              :let [reason (:refused (answers k))]
+                                              :when reason]
+                                          (str label ": " reason))))}
                       (when parent [["fork of" (repo-id (:nameWithOwner parent))]]))]
-     (mapcat #(describe-issue slug clones %) (:nodes issues))
-     (mapcat #(describe-pull slug clones %) (mapcat :nodes [(:open pulls) (:merged pulls)]))
+     (mapcat #(describe-issue slug clones %) (:issues talks))
+     (for [pull  (stacked (:name defaultBranchRef) (:pulls talks))
+           found (describe-pull slug clones (assoc pull :rules (rules-for rules (:baseRefName pull))))]
+       found)
      (map #(describe-workflow slug clones failing %) (get-in workflows [:found :workflows]))
      (map #(describe-run slug clones %) (get-in runs [:found :workflow_runs]))
      (map #(describe-runner slug %) (get-in runners [:found :runners]))
@@ -350,29 +547,54 @@
      :secret-scanning (at "secret-scanning/alerts?state=open&per_page=50&hide_secret=true")
      :advisories      (at "security-advisories?per_page=30")}))
 
-(def ^:private pulls-at-once
-  "How many pull requests to ask the threads of in one go. With 50 threads of 20
-  comments each, all 70 could answer with more than `util/exec` takes."
-  20)
+(defn up-to-date
+  "`pulls`, by number, with what `live` says of them now."
+  [pulls live]
+  (reduce (fn [pulls {:keys [number reviewThreads] :as now}]
+            (if-not (pulls number)
+              pulls
+              (let [state (into {} (map (juxt :id identity)) (:nodes reviewThreads))]
+                (update pulls number
+                        #(-> (merge % (dissoc now :reviewThreads))
+                             (update-in [:reviewThreads :nodes] (partial mapv (fn [t] (merge t (state (:id t)))))))))))
+          pulls live))
 
-(defn- with-threads
-  "`pulls` with their review threads. Those are asked for separately, and only where
-  there are any: GitHub charges for every pull request that might have some."
-  [pulls]
-  (let [ids (for [{:keys [id reviewThreads]} (mapcat :nodes (vals pulls))
-                  :when (pos? (:totalCount reviewThreads))]
-              id)]
-    (if (empty? ids)
-      (js/Promise.resolve pulls)
-      (.then (js/Promise.all
-              (into-array (for [group (partition-all pulls-at-once ids)]
-                            (graphql threads-query (map #(vector "ids[]" %) group)))))
-             (fn [answers]
-               (let [threads (into {} (comp (mapcat :nodes) (map (juxt :id :reviewThreads))) answers)
-                     add     (fn [pull] (update pull :reviewThreads #(get threads (:id pull) %)))]
-                 (update-vals pulls (fn [group] (update group :nodes #(mapv add %))))))))))
+(defn- live
+  "Resolves to what GitHub says now of every open pull request and of those merged last. Asks
+  for fewer at a time if that is too much."
+  ([vars] (live vars at-a-time nil []))
+  ([vars n after found]
+   (.then (graphql (live-query n after) (cond-> vars after (assoc :after after)))
+          (fn [{{:keys [open merged]} :repository}]
+            (let [found (into found cat [(:nodes open) (:nodes merged)])
+                  {:keys [hasNextPage endCursor]} (:pageInfo open)]
+              (if hasNextPage (live vars n endCursor found) found)))
+          (fn [e]
+            (if (and (< 1 n) (conversations/overloaded? e))
+              (live vars (quot n 2) after found)
+              (throw e))))))
 
-(defn- scan [slug clones]
+(defn- besides
+  "Resolves to {:found what `promise` resolves to}, or to {:trouble why it doesn't}. For what
+  the rest can do without."
+  [what promise]
+  (.then promise
+         (fn [found] {:found found})
+         (fn [e] {:trouble (str what ": " (ex-message e))})))
+
+(defn- catch-up!
+  "Resolves to how many conversations are :left to be read, and the :trouble there was with
+  what older files lack."
+  [slug]
+  (.then (conversations/catch-up! graphql slug)
+         (fn [left]
+           (.then (besides "branches of pull requests" (conversations/fill-in! graphql slug))
+                  #(assoc % :left left)))))
+
+(defn- scan
+  "Resolves to {:snapshots, :left, :troubles}: :left is how many conversations are still to be
+  read, and :troubles what went wrong with what isn't needed for the rest."
+  [slug clones]
   (let [[owner name] (str/split slug #"/")
         vars {:o owner :n name}]
     (-> (graphql overview-query vars)
@@ -380,18 +602,25 @@
          (fn [{overview :repository}]
            (let [asked (seq (topics slug (get-in overview [:defaultBranchRef :name])))]
              (.then (js/Promise.all
-                     (into-array (cons (.then (graphql pulls-query vars) (comp with-threads :repository))
-                                       (map (comp ask val) asked))))
-                    (fn [[pulls & answers]]
-                      (doall (describe slug clones overview pulls
-                                       (zipmap (map key asked) answers))))))))
+                     (into-array (list* (catch-up! slug)
+                                        (live vars)
+                                        (besides "merge rules" (.then (graphql rules-query vars) (comp rules :repository)))
+                                        (map (comp ask val) asked))))
+                    (fn [[caught-up now rules & answers]]
+                      (let [{:keys [issues pulls]} (conversations/of-repo slug)
+                            pulls (up-to-date pulls now)]
+                        {:left      (:left caught-up)
+                         :troubles  (keep :trouble [caught-up rules])
+                         :snapshots (doall (describe slug clones overview {:issues (vals issues) :pulls (vals pulls)}
+                                                     (assoc (zipmap (map key asked) answers) :rules rules)))}))))))
         (.catch
          (fn [e]
            (if (str/includes? (ex-message e) "Could not resolve to a Repository")
-             [(store/snapshot (repo-id slug) :github-repo slug
-                              {:github/repo slug
-                               :github/not-shown ["Everything: it doesn't exist, or your account may not see it"]}
-                              [])]
+             {:left 0
+              :snapshots [(store/snapshot (repo-id slug) :github-repo slug
+                                          {:github/repo slug
+                                           :github/not-shown ["Everything: it doesn't exist, or your account may not see it"]}
+                                          [])]}
              (throw e)))))))
 
 (defn with-people
@@ -423,6 +652,15 @@
        (filter #(= slug (get-in % [:attrs :github/repo])))
        (map #(dissoc % :source))))
 
+(defn with-unread
+  "`snapshots`, and while some conversations are `left` to be read also what was known of
+  this repository before: the first time, those that changed last come in last."
+  [slug left snapshots]
+  (if (pos? left)
+    (let [read? (into #{} (map :resource/id) snapshots)]
+      (concat snapshots (remove (comp read? :resource/id) (last-known slug))))
+    snapshots))
+
 (defn- wait-ms
   "Two minutes, or longer with many repositories: GitHub allows 5,000 requests an hour."
   [repos]
@@ -443,21 +681,27 @@
                     (.then before
                            (fn [acc]
                              (-> (scan slug dirs)
-                                 (.then #(update acc :snapshots into %))
+                                 (.then (fn [{:keys [snapshots left troubles]}]
+                                          (-> acc
+                                              (update :troubles into (map #(str slug ": " %)) troubles)
+                                              (update :snapshots into (with-unread slug left snapshots))
+                                              (update :left + left))))
                                  (.catch (fn [e]
                                            (-> acc
                                                (update :snapshots into (last-known slug))
                                                (update :errors conj (str slug ": " (ex-message e))))))))))
-                  (js/Promise.resolve {:snapshots [] :errors []})
+                  (js/Promise.resolve {:snapshots [] :errors [] :troubles [] :left 0})
                   repos)
-          (.then (fn [{:keys [snapshots errors]}]
+          (.then (fn [{:keys [snapshots errors troubles left]}]
+                   ;; a long history comes in parts, each shown before the next is asked for
+                   (when (and (pos? left) (empty? errors)) (swap! asked assoc :at 0))
                    ;; a renamed repository can be found under both names
                    (->> (with-people snapshots)
                         (into {} (map (juxt :resource/id identity)))
                         vals
                         (store/reconcile! :github))
-                   (if (seq errors)
-                     (on-status :unavailable (str/join "\n" errors))
+                   (if-let [all (seq (concat errors troubles))]
+                     (on-status :unavailable (str/join "\n" all))
                      (on-status :ok nil))))))))
 
 ;; --- one resource ------------------------------------------------------------
