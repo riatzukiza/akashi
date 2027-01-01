@@ -1,6 +1,6 @@
 (ns akashi.main.documents
-  "All Markdown files in the folders you added and how they link to each other, for the view
-  of documents. It leaves none out for being too many, as the watcher does. What they link to
+  "All Markdown files and PDFs in the folders you added and how they link to each other, for the
+  view of documents. It leaves none out for being too many, as the watcher does. What they link to
   is recorded, so that it is on the graph: websites, what is on GitHub, and files left out."
   (:require ["fs" :as fs]
             ["path" :as path]
@@ -16,8 +16,8 @@
             [clojure.string :as str]
             [reagent.core :as r]))
 
-(defonce ^{:doc "{:files {path {:stamp :root :title :mentions :to}} :pictures paths, and by path what
-  each links :out to and what links :in to it}. :to is {address destination}. What is on GitHub
+(defonce ^{:doc "{:files {path {:stamp :root :title :mentions :to}} :pictures [root path], :pdfs {path {:stamp :root}},
+  and by path what each links :out to and what links :in to it}. :to is {address destination}. What is on GitHub
   goes by its id in place of a path."}
   library (r/atom nil))
 
@@ -27,7 +27,7 @@
   {".png" "image/png" ".jpg" "image/jpeg" ".jpeg" "image/jpeg" ".gif" "image/gif"
    ".webp" "image/webp" ".svg" "image/svg+xml" ".avif" "image/avif"})
 
-(defn- pdf? [p] (= ".pdf" (str/lower-case (path/extname p))))
+(def ^:private pdf? address/pdf?)
 (defn- type-of [p] (types (str/lower-case (path/extname p))))
 (defn id->path [id] (when (and (string? id) (str/starts-with? id "file:/")) (path/normalize (subs id 5))))
 
@@ -69,10 +69,10 @@
 
 (defn- connect
   "The library with these files, and who links to whom worked out."
-  [files pictures clones]
-  (let [names   (update-vals (group-by first (concat (map (fn [[p f]] [(:root f) p]) files) pictures))
+  [{:keys [files pictures pdfs clones]}]
+  (let [names   (update-vals (group-by first (concat (map (fn [[p f]] [(:root f) p]) (concat files pdfs)) pictures))
                              #(markdown/by-name (map second %)))
-        library {:files files :pictures pictures :clones clones :names names}
+        library {:files files :pictures pictures :pdfs pdfs :clones clones :names names}
         target  (fn [{:keys [path id]}] (or path (some-> id remote/same)))
         out     (into {} (keep (fn [[p {:keys [mentions]}]]
                                  (when-let [to (seq (into [] (comp (keep #(target (lead library p %))) (remove #{p}) (distinct))
@@ -109,13 +109,13 @@
                                     (cond
                                       (or (files/ignored-names (.-name e)) (contains? @hidden p)) found
                                       (.isDirectory e)                                          (update found :folders conj p)
-                                      (and (.isFile e) (or (markdown/markdown? p) (type-of p))) (update found :files conj p)
+                                      (and (.isFile e) (or (markdown/markdown? p) (pdf? p) (type-of p))) (update found :files conj p)
                                       :else                                                     found)))
                                 {} entries)))))
       (.catch (constantly nil)))) ; gone, or not ours to read
 
 (defn- walk
-  "Resolves to the Markdown files and pictures below `root`."
+  "Resolves to the Markdown files, PDFs and pictures below `root`."
   [root]
   (let [filter? (not (ignore/ignored? root))]
     (.then (if filter? (ignore/look-up root) (js/Promise.resolve #{}))
@@ -165,7 +165,7 @@
          (step todo {}))))))
 
 (defn scan!
-  "Looks for what changed in any folder you added. Resolves to the paths that did."
+  "Looks for what changed in any folder you added. Resolves to the paths of the Markdown files that did."
   []
   (.then (js/Promise.all (into-array (map walk (store/roots))))
          (fn [found]
@@ -173,30 +173,31 @@
                  clones   (clones)
                  paths    (into [] (comp cat (distinct) (filter #(or (contains? known %) (files/reachable? %)))) found)
                  pictures (into #{} (comp (filter type-of) (map #(vector (files/root-of %) %))) paths)]
-             (.then (stats (filter markdown/markdown? paths))
+             (.then (stats (filter #(or (markdown/markdown? %) (pdf? %)) paths))
                     (fn [stamps]
-                      (let [rooted (into {} (map (fn [[p s]] [p [(files/root-of p) s]])) stamps)
+                      (let [rooted (into {} (comp (remove (comp pdf? key)) (map (fn [[p s]] [p [(files/root-of p) s]]))) stamps)
+                            pdfs   (into {} (comp (filter (comp pdf? key)) (map (fn [[p s]] [p {:root (files/root-of p) :stamp s}]))) stamps)
                             same?  (fn [p] (let [{:keys [root stamp]} (get known p)] (= [root stamp] (rooted p))))
                             todo   (for [[p [root s]] rooted :when (not (same? p))] [root p s])
                             gone   (remove rooted (keys known))]
                         (.then (read-all todo)
                                (fn [fresh]
-                                 (when (or (nil? @library) (seq fresh) (seq gone) (not= [pictures clones] ((juxt :pictures :clones) @library)))
+                                 (when (or (nil? @library) (seq fresh) (seq gone) (not= [pictures pdfs clones] ((juxt :pictures :pdfs :clones) @library)))
                                    ;; one may have been looked at meanwhile, but then it is only read again
-                                   (reset! library (connect (into (apply dissoc (or known {}) gone) fresh) pictures clones)))
+                                   (reset! library (connect {:files (into (apply dissoc (or known {}) gone) fresh) :pictures pictures :pdfs pdfs :clones clones})))
                                  (into (set gone) (keys fresh)))))))))))
 
 (defn look!
   "Reads one file again right away, if it changed."
   [p]
   (when (and p @library (markdown/markdown? p))
-    (let [{:keys [files pictures clones]} @library
+    (let [{:keys [files]} @library
           now (when (files/reachable? p) (try (stamp (fs/lstatSync p)) (catch :default _ nil)))]
       (cond
         (and now (not= now (:stamp (get files p))))
-        (reset! library (connect (assoc files p (read-file (files/root-of p) p now)) pictures clones))
+        (reset! library (connect (assoc-in @library [:files p] (read-file (files/root-of p) p now))))
         (and (nil? now) (contains? files p))
-        (reset! library (connect (dissoc files p) pictures clones))))))
+        (reset! library (connect (update @library :files dissoc p)))))))
 
 ;; --- one of them -------------------------------------------------------------
 
@@ -266,7 +267,7 @@
 (defn- in-it [library dir]
   (for [^js e (try (fs/readdirSync dir #js {:withFileTypes true}) (catch :default _ nil))
         :let [p (path/join dir (.-name e))]
-        :when (and (not (files/ignored-names (.-name e))) (or (.isDirectory e) (contains? (:files library) p)))]
+        :when (and (not (files/ignored-names (.-name e))) (or (.isDirectory e) (contains? (:files library) p) (contains? (:pdfs library) p)))]
     (assoc (brief library p) :state (if (.isDirectory e) :folder :file))))
 
 (defn- on-github-at
@@ -315,7 +316,7 @@
              :markdown? (markdown/markdown? p)
              :pdf?      (pdf? p)
              :github    (when (= :file kind) (on-github-at (:clones library) p))
-             :modified  (first (get-in library [:files p :stamp]))
+             :modified  (first (:stamp (or (get-in library [:files p]) (get-in library [:pdfs p]))))
              :out       (if (= :folder kind)
                           (vec (sort-by (juxt :state :label) (in-it library p)))
                           (into [] (keep #(entry library p %)) (get-in library [:files p :mentions])))
@@ -359,9 +360,9 @@
 (defn found
   "{:total :all} of the documents with every word of `text` in their title or path, those named
   after it first, then those changed last. Also :address, what `text` is itself the address of."
-  [{:keys [files] :as library} text]
+  [{:keys [files pdfs] :as library} text]
   (let [words (remove str/blank? (str/split (str/lower-case (str text)) #"\s+"))
-        hits  (for [[p {:keys [title stamp]}] files
+        hits  (for [[p {:keys [title stamp]}] (concat files pdfs)
                     :let [title (str/lower-case (str title)) name (str/lower-case (path/basename p)) all (str title " " (str/lower-case p))]
                     :when (every? #(str/includes? all %) words)]
                 [(if (every? #(or (str/includes? name %) (str/includes? title %)) words) 0 1) (- (first stamp)) p])]

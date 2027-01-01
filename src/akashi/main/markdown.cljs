@@ -17,12 +17,13 @@
 (defn- without-extension [p] (if (markdown? p) (subs p 0 (.lastIndexOf p ".")) p))
 
 (defn by-name
-  "What `named` looks in: the paths under each name they go by, whatever the case."
+  "What `named` looks in: the paths under each name they go by, whatever the case. A PDF only
+  goes by all of its name, as it may be beside a note that is called the same."
   [paths]
   (reduce (fn [m p]
             (let [file (str/lower-case (path/basename p)) short (without-extension file)]
               (cond-> (update m file conj p)
-                (not= file short) (update short conj p))))
+                (not (or (= file short) (str/ends-with? file ".pdf"))) (update short conj p))))
           {} paths))
 
 (defn shared

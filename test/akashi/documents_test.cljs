@@ -107,6 +107,37 @@
       (is (nil? (documents/pdf other)) (str other)))
     (finish w (fn []))))
 
+(deftest pdfs-are-found
+  (async done
+    (let [{:keys [root id] :as w} (workspace {"a.md"          "[[paper.pdf]] [[paper]] [x](sub/Other%20one.PDF)"
+                                              "far/paper.md"  "# Notes"
+                                              "paper.pdf"     "%PDF-1"
+                                              "sub/Other one.PDF" "%PDF-1"
+                                              "node_modules/x.pdf" "%PDF-1"})
+          names #(mapv :label (:all (documents/found @documents/library %)))]
+      (-> (documents/scan!)
+          (.then (fn [changed]
+                   (is (= 2 (count changed)) "only text is read")
+                   (is (= ["Other one.PDF"] (names "other one")))
+                   (is (= #{"paper.pdf" "paper.md"} (set (names "paper"))))
+                   (is (pos? (:modified (first (:all (documents/found @documents/library "other"))))))
+                   (let [page #(documents/page @documents/library (id %))]
+                     (is (= [(id "paper.pdf") (id "far/paper.md") (id "sub/Other one.PDF")] (map :id (:out (page "a.md"))))
+                         "a note goes before a PDF of the same name")
+                     (is (= ["a.md"] (map :label (:in (page "paper.pdf")))))
+                     (is (number? (:modified (page "paper.pdf"))))
+                     (is (= ["Other one.PDF"] (map :label (:out (page "sub"))))))
+                   (fs/writeFileSync (path/join root "a.md") "[[paper.pdf]] changed")
+                   (documents/look! (path/join root "a.md"))
+                   (is (= 2 (count (names ".pdf"))) "a look at one file loses none")
+                   (fs/unlinkSync (path/join root "paper.pdf"))
+                   (documents/scan!)))
+          (.then (fn [_]
+                   (is (= ["paper.md"] (names "paper")))
+                   (is (= :missing (:state (first (:out (documents/page @documents/library (id "a.md")))))))))
+          (.catch #(is (nil? %)))
+          (.finally #(finish w done))))))
+
 (deftest where-addresses-on-the-web-lead
   (is (= ["web:https://example.org/a.pdf" "issue:o/n#3" nil nil]
          (map documents/landing ["web:https://example.org/a.pdf#page=2" "web:https://github.com/o/n/issues/3" "web:http://localhost/" "web:nonsense"]))))

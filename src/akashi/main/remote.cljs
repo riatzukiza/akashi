@@ -91,16 +91,29 @@
           bytes (when (and (= "file" type) (= "base64" encoding)) (js/Buffer.from content "base64"))]
       (cond
         (nil? bytes)          (throw (js/Error. "This is too large to show, or not a file."))
+        (str/starts-with? (.toString (.subarray bytes 0 5) "latin1") "%PDF-") {:pdf bytes :about {:kind :file :path p}}
+        (and (address/pdf? p) (str/starts-with? (.toString (.subarray bytes 0 30) "latin1") "version https://git-lfs"))
+        (throw (js/Error. "This PDF is kept apart from the repository, in Git LFS. Your browser can open it."))
         (.includes bytes 0)   {:text "(binary file)" :read-only "binary"}
         :else                 {:text      (str/replace (.toString bytes "utf8") "\r\n" "\n")
                                :read-only "as it is on GitHub"
                                :about     {:kind :file :path p :markdown? (or (= "" (:path asked)) (markdown/markdown? p))}}))))
 
+(defn- with-content
+  "GitHub leaves out the contents of a file over 1 MB. Those of a PDF are asked for once more."
+  [{:keys [slug]} {:keys [type encoding size sha] p :path :as found}]
+  (cond
+    (not (and (= "file" type) (address/pdf? p) (= "none" encoding))) (js/Promise.resolve found)
+    (< web/most-pdf size) (js/Promise.reject (js/Error. "This PDF is too large to show here. Your browser can open it."))
+    :else (.then (github/gh-large "api" (str "repos/" slug "/git/blobs/" sha) "--jq" ".content")
+                 #(assoc found :encoding "base64" :content %))))
+
 (defn- file [{:keys [slug ref] p :path :as asked}]
   (let [at   (str "repos/" slug)
         from (when (seq ref) (str "?ref=" (js/encodeURIComponent ref)))]
-    (.then (github/gh "api" (if (and (= "" p) (= "" ref)) (str at "/readme") (str at "/contents/" (encoded p) from)))
-           #(file-of asked (github/parse %)))))
+    (-> (github/gh "api" (if (and (= "" p) (= "" ref)) (str at "/readme") (str at "/contents/" (encoded p) from)))
+        (.then #(with-content asked (github/parse %)))
+        (.then #(file-of asked %)))))
 
 (def ^:private fresh-ms "Going back to one within this time doesn't ask again." 120000)
 (def ^:private most "Of what is kept, the last." 100)
