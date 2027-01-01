@@ -103,6 +103,10 @@ Links that only show when you select something, like who wrote a comment, hardly
 graph takes a few seconds to settle, and stays as it was until then. One of more than 10,000
 things, a bundle being one, stays by place, so filter it first. This choice is kept as well.
 
+By place, only very large balls fold: 500 or more of a kind that belong to the same thing and
+hold little themselves, such as the web pages of a site or the messages of a channel, whatever
+else links to them. They open and close the same way.
+
 Up to 60 things are drawn further apart, so that each has room for its label, and never
 fill the window by getting very large.
 

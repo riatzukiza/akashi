@@ -1,14 +1,17 @@
 (ns akashi.renderer.bundles
   "Many things with a single link, all to the same one, say little each by themselves, and so do
-  those with only a little more hanging from them. They become one node, a bundle, until you open it. Only for drawing: nothing else knows of these."
-  (:require [akashi.renderer.kinds :as kinds]
+  those with only a little more hanging from them. They become one node, a bundle, until you
+  open it. Only for drawing: nothing else knows of these."
+  (:require [akashi.patch :as patch]
+            [akashi.renderer.kinds :as kinds]
+            [akashi.renderer.layout :as layout]
             [clojure.string :as str]))
 
 (def ^:private enough "Fewer than this are left as they are." 5)
 (def ^:private little "What holds more than this, itself included, is worth seeing by itself." 10)
 
 (defn hopeless?
-  "Whether a scene is so large that bundles wouldn't make it small enough to arrange by links.
+  "For those by links: whether a scene is so large that bundles wouldn't make it small enough to arrange by links.
   Finding them goes through all of it, each time that something changes."
   [{:keys [nodes]}]
   (< 50000 (count nodes)))
@@ -124,6 +127,218 @@
                      nil)
                    nil edges)
         {:scene {:nodes (persistent! @left) :edges (persistent! @kept)} :home home :link link}))))
+
+;; --- by place ----------------------------------------------------------------
+
+;; There what counts is not the links but what belongs to the same thing. A message links to
+;; each web page too, and still most of a ball of pages is just that. Only what makes large
+;; balls folds, since this is how everything is shown unless you ask for something else.
+
+(def ^:private many "Fewer than this in one place, of a kind, are left as they are." 500)
+
+(defn- key-of [hub kind] (str "bundle:" hub "|" (name kind)))
+
+(defn- balls
+  "{:home, :groups, :beside}: js/Maps of each thing in a bundle to the id of that, of that to
+  #js [kind how-many], and of everything to how many belong right to it. `up` is {id home}."
+  [^js up ^js kinds ^js claims opened]
+  (let [beside (js/Map.) ; how many belong right to each
+        weight (js/Map.) ; and how many at any depth, as far as it matters
+        home   (js/Map.)
+        groups (js/Map.)
+        light? (fn [id] (< (or (.get weight id) 0) little))]
+    (.forEach up (fn [hub _] (.set beside hub (inc (or (.get beside hub) 0)))))
+    (when (.some (js/Array.from (.values beside)) #(<= many %))
+      (.forEach up (fn [hub _]
+                     ;; what all is in is at least as heavy, so this can stop at the first
+                     (loop [at hub]
+                       (when (and (string? at) (light? at))
+                         (.set weight at (inc (or (.get weight at) 0)))
+                         (recur (.get up at))))))
+      (let [found (js/Map.)] ; {hub {kind ids}}
+        (.forEach up (fn [hub id]
+                       (when (and (<= many (.get beside hub)) (string? hub) (light? id) (not (.has claims id)))
+                         (let [^js of   (or (.get found hub) (let [m (js/Map.)] (.set found hub m) m))
+                               ^js kind (.get kinds id)
+                               ^js ids  (.get of (.-fqn kind))]
+                           (if ids (.push ids id) (.set of (.-fqn kind) #js [id]))))))
+        (.forEach found
+                  (fn [^js of hub]
+                    (.forEach of (fn [^js ids kind]
+                                   (let [k (key-of hub kind)]
+                                     (when (and (<= many (.-length ids)) (not (contains? opened k)))
+                                       (.set groups k #js [(keyword kind) (.-length ids)])
+                                       (.forEach ids #(.set home % k)))))))))
+      (when (pos? (.-size groups))
+        (let [direct (js/Map. home)]
+          (.forEach up (fn [hub id]
+                         (when-not (.has direct id)
+                           (loop [at hub]
+                             (when (and (string? at) (light? at))
+                               (if-let [k (.get direct at)] (.set home id k) (recur (.get up at)))))))))))
+    {:home home :groups groups :beside beside}))
+
+(defn- balls-on!
+  "Has `before`, a result of `balls`, be about what came and went since. nil, with nothing
+  changed, when it may matter to more than those and the count of one bundle each."
+  [{:keys [^js home ^js groups ^js beside] :as before} ^js old-up ^js up ^js old-kinds ^js kinds ^js claims ^js moved]
+  (let [ids   (js/Array.from moved)
+        ;; what something else belongs to can change what that counts as
+        plain (fn [id] (let [came? (not (.has old-kinds id)) gone? (not (.has kinds id))
+                             hub   (.get (if came? up old-up) id)
+                             k     (when (string? hub) (key-of hub (.get (if came? kinds old-kinds) id)))]
+                         (cond
+                           (= came? gone?)                         nil
+                           (or (.has beside id) (.has claims id))  nil
+                           (nil? hub)                              #js [id came? nil nil]
+                           (not (string? hub))                     nil
+                           (.has moved hub)                        nil
+                           (.has home hub)                         nil
+                           (.has groups k)                         (when (or came? (.has home id)) #js [id came? hub k])
+                           ;; so large that it may have a bundle to begin or to join, now or soon
+                           (<= (dec many) (or (.get beside hub) 0)) nil
+                           ;; what it was in holds less now, and may be little enough to join
+                           (and (not came?)
+                                (loop [at (.get old-up hub)]
+                                  (and (some? at) (or (<= many (or (.get beside at) 0)) (recur (.get old-up at)))))) nil
+                           :else                                   #js [id came? hub nil])))
+        all   (.map ids plain)
+        net   (js/Map.)]
+    (when-not (.some all nil?)
+      (.forEach all (fn [^js one] (let [k (or (aget one 3) (aget one 2))]
+                                    (when k (.set net k (+ (or (.get net k) 0) (if (aget one 1) 1 -1)))))))
+      (when (.every (js/Array.from (.entries net))
+                    (fn [^js e] (if-let [^js group (.get groups (aget e 0))]
+                                  (<= many (+ (aget group 1) (aget e 1)))
+                                  (< (+ (or (.get beside (aget e 0)) 0) (aget e 1)) many))))
+        (.forEach all (fn [^js one]
+                        (let [id (aget one 0) came? (aget one 1) hub (aget one 2) k (aget one 3)]
+                          (when hub
+                            (let [n (+ (or (.get beside hub) 0) (if came? 1 -1))]
+                              (if (pos? n) (.set beside hub n) (.delete beside hub))))
+                          (when k
+                            (if came? (.set home id k) (.delete home id))
+                            (let [^js group (.get groups k)]
+                              (.set groups k #js [(aget group 0) (+ (aget group 1) (if came? 1 -1))]))))))
+        (select-keys before [:home :groups :beside])))))
+
+(defn- ball-node [k ^js group]
+  (let [kind (aget group 0) n (aget group 1)]
+    {:id k :kind kind :bundle n :label (str (.toLocaleString n) " " (get-in kinds/style [kind :label]))
+     ;; in steps, or each that arrives would have everything around it move
+     :scale (js/Math.pow 1.04 (js/Math.round (/ (js/Math.log (* 1.2 (js/Math.pow n 0.3))) (js/Math.log 1.04))))}))
+
+(defn- add-link!
+  "Puts a link in `kept`, a volatile with a transient, or has it be part of one of a bundle."
+  [kept touched {:keys [^js home ^js link ^js tally]} k {:keys [from to rel origin] :as edge}]
+  (let [a (.get home from) b (.get home to)]
+    (if-not (or a b)
+      (do (vswap! kept assoc! k edge) (.push touched k))
+      (let [from (or a from) to (or b to)]
+        (when-not (= from to) ; within a bundle
+          (let [new (str "bundled:" from ">" rel ">" to (when (= :user origin) ">user"))
+                n   (or (.get tally new) 0)]
+            (.set link k new)
+            (.set tally new (inc n))
+            (when (zero? n)
+              (vswap! kept assoc! new {:from from :to to :rel rel :origin origin})
+              (.push touched new))))))))
+
+(defn- drop-link! [kept touched {:keys [^js link ^js tally]} k]
+  (let [new (.get link k)
+        n   (when new (dec (.get tally new)))]
+    (.delete link k)
+    (cond
+      (nil? new) (do (vswap! kept dissoc! k) (.push touched k))
+      (pos? n)   (.set tally new n)
+      :else      (do (.delete tally new) (vswap! kept dissoc! new) (.push touched new)))))
+
+(defn- claims-in [nodes]
+  (let [found (js/Set.)]
+    (reduce-kv (fn [_ id node] (when (:claim? node) (.add found id)) nil) nil nodes)
+    found))
+
+(defn- gather-all [{:keys [nodes edges] :as scene} {:keys [up kinds]} opened]
+  (let [claims (claims-in nodes)
+        {:keys [^js home ^js groups beside]} (balls up kinds claims opened)
+        made   {:home home :groups groups :beside beside :claims claims :link (js/Map.) :tally (js/Map.)}]
+    (if (zero? (.-size groups))
+      (assoc made :scene scene)
+      (let [left (volatile! (transient {})) kept (volatile! (transient {})) touched #js []]
+        (reduce-kv (fn [_ id node] (when-not (.has home id) (vswap! left assoc! id node)) nil) nil nodes)
+        (.forEach groups (fn [group k] (vswap! left assoc! k (ball-node k group))))
+        (reduce-kv (fn [_ k edge] (add-link! kept touched made k edge) nil) nil edges)
+        (assoc made :scene {:nodes (patch/stem (persistent! @left)) :edges (patch/stem (persistent! @kept))})))))
+
+(defn- only-came-or-went?
+  "Whether all that is in a bundle now and wasn't, or the other way around, is new or gone."
+  [^js old ^js new was-nodes nodes]
+  (let [other (fn [^js a ^js b there]
+                (let [ids (.entries a)]
+                  (loop []
+                    (let [^js item (.next ids)]
+                      (cond
+                        (.-done item) true
+                        (and (not (identical? (aget (.-value item) 1) (.get b (aget (.-value item) 0))))
+                             (contains? there (aget (.-value item) 0))) false
+                        :else (recur))))))]
+    (and (other new old was-nodes) (other old new nodes))))
+
+(defn- gather-on
+  "The same from what was different `before`. nil when it takes doing it all again."
+  [{:keys [nodes edges] :as scene} {:keys [up kinds ^js moved]} opened before]
+  (let [{was-nodes :nodes was-edges :edges} (:of before)
+        ids (patch/changed-keys was-nodes nodes)
+        ks  (patch/changed-keys was-edges edges)]
+    (when (and moved (< (+ (count ids) (count ks)) 5000))
+      (let [claims  (js/Set. (:claims before))
+            _       (doseq [id ids] (if (:claim? (get nodes id)) (.add claims id) (.delete claims id)))
+            same?   (and (zero? (.-size moved)) (every? #(= (.has claims %) (.has ^js (:claims before) %)) ids))
+            quick   (if same?
+                      before
+                      (when (every? #(= (.has claims %) (.has ^js (:claims before) %)) ids)
+                        (let [{old-up :up old-kinds :kinds} (:homes before)]
+                          (balls-on! before old-up up old-kinds kinds claims moved))))
+            _       (when quick (vreset! (:spent before) true))
+            {:keys [^js home ^js groups beside]} (or quick (balls up kinds claims opened))
+            made    (assoc (select-keys before [:link :tally]) :home home :groups groups :beside beside :claims claims)]
+        (cond
+          (and (zero? (.-size groups)) (zero? (.-size ^js (:groups before)))) (assoc made :scene scene)
+          (and (= (.-size groups) (.-size ^js (:groups before)))
+               (.every (js/Array.from (.keys groups)) #(.has ^js (:groups before) %))
+               (or quick (only-came-or-went? (:home before) home was-nodes nodes)))
+          (let [{old-nodes :nodes old-edges :edges} (:scene before)
+                left (volatile! (transient old-nodes)) kept (volatile! (transient old-edges))
+                other-nodes #js [] other-edges #js []]
+            (vreset! (:spent before) true)
+            (doseq [id ids]
+              (let [node (get nodes id)]
+                (when (or (contains? old-nodes id) (and node (not (.has home id))))
+                  (.push other-nodes id)
+                  (if (and node (not (.has home id))) (vswap! left assoc! id node) (vswap! left dissoc! id)))))
+            (.forEach groups (fn [group k]
+                               (let [node (ball-node k group)]
+                                 (when-not (= node (get old-nodes k))
+                                   (.push other-nodes k)
+                                   (vswap! left assoc! k node)))))
+            (doseq [k ks]
+              (when (contains? was-edges k) (drop-link! kept other-edges made k))
+              (when-let [edge (get edges k)] (add-link! kept other-edges made k edge)))
+            (assoc made :scene {:nodes (patch/from (persistent! @left) old-nodes (vec other-nodes))
+                                :edges (patch/from (persistent! @kept) old-edges (vec other-edges))})))))))
+
+(defn gather
+  "Like `fold`, for an arrangement by place: many of a kind that belong to the same thing, and
+  hold little themselves, become one. `before` is used up by this, apart from its :scene: what
+  is the same in it isn't copied."
+  [scene opened before]
+  (let [homes  (layout/belongings scene (:homes before))
+        usable (when (and before (= opened (:opened before)) (not @(:spent before))) before)]
+    (assoc (or (when usable (gather-on scene homes opened usable))
+               (gather-all scene homes opened))
+           :homes homes :of scene :opened opened :spent (volatile! false))))
+
+;; --- both --------------------------------------------------------------------
 
 (defn- into-set [^js m ids] (when ids (into #{} (map #(or (.get m %) %)) ids)))
 

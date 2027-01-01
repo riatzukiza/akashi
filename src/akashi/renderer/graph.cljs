@@ -582,18 +582,41 @@
   [state]
   (or (:told @state) (:told (swap! state assoc :told (r/atom {})))))
 
+;; The last one folded by place, for the same reason as `latest`.
+(defonce ^:private latest-gathered (atom nil))
+
+(defn- folded-for
+  "The scene with bundles, either :by links or by place. The same one for the same."
+  [state scene by]
+  (let [{:keys [folded] {opened by} :opened} @state
+        opened (or opened #{})
+        fits?  (fn [f] (and f (identical? scene (:of f)) (= opened (:opened f)) (= by (:by f))))
+        before (when (= by (:by folded)) folded)]
+    (cond
+      (fits? folded) folded
+      (= :force by)  (assoc (bundles/fold scene #(.has on-demand %) opened before) :of scene :opened opened :by by)
+      (fits? @latest-gathered) @latest-gathered
+      :else          (reset! latest-gathered (assoc (bundles/gather scene opened (or before @latest-gathered)) :by by)))))
+
 (defn- fold!
   "The scene with bundles, and what stands out in terms of those."
-  [state scene looks]
-  (let [{:keys [folded opened]} @state
-        folded (if (and folded (identical? scene (:of folded)) (= opened (:opened folded)))
-                 folded
-                 (assoc (bundles/fold scene #(.has on-demand %) (or opened #{}) folded) :of scene :opened opened))]
-    (swap! state assoc :folded folded)
-    [(:scene folded) (bundles/looks folded looks)]))
+  [state scene looks by]
+  (let [folded (folded-for state scene by)
+        given  (select-keys looks [:selected :matches :problems :marks])
+        {:keys [of as result]} (:looked @state)
+        same?  (and (identical? of folded) (every? (fn [[k v]] (identical? v (get as k))) given))
+        ;; what is new only for being worked out again would have everything drawn anew
+        found  (if same? result (select-keys (bundles/looks folded looks) (keys given)))
+        found  (if (and (not same?) (identical? of folded))
+                 (cond-> found
+                   (identical? (:matches given) (:matches as)) (assoc :matches (:matches result))
+                   (identical? (:light (:marks given)) (:light (:marks as))) (assoc-in [:marks :light] (:light (:marks result))))
+                 found)]
+    (swap! state assoc :folded folded :looked {:of folded :as given :result found})
+    [(:scene folded) (merge looks found)]))
 
 (defn- open-bundle! [state id]
-  (swap! state update :opened (fnil conj #{}) id)
+  (swap! state update-in [:opened (:by (:folded @state))] (fnil conj #{}) id)
   ((:redo @state)))
 
 (defn- fold-again! [state]
@@ -601,14 +624,16 @@
   ((:redo @state)))
 
 (defn- as-drawn
-  "The scene and looks to draw, which have bundles when links say where things go."
+  "The scene and looks to draw, both in terms of bundles."
   [state scene {:keys [by] :as looks}]
-  (let [[scene looks] (if (and (= :force by) (not (bundles/hopeless? scene)))
-                        (fold! state scene looks)
-                        (do (swap! state dissoc :folded) [scene looks]))
-        n    (count (:nodes scene))
-        now  {:open     (if (:folded @state) (count (:opened @state)) 0)
-              :too-many (when (and (= :force by) (force/too-much? scene)) n)}
+  (let [linked (when (= :force by)
+                 (if (bundles/hopeless? scene) scene (:scene (folded-for state scene :force))))
+        much?  (and linked (force/too-much? linked))
+        fold   (if (and linked (not much?)) :force :place)
+        [scene looks] (fold! state scene looks fold)
+        looks  (cond-> looks much? (dissoc :by))
+        now    {:open     (count (get-in @state [:opened fold]))
+                :too-many (when much? (count (:nodes linked)))}
         told (told state)]
     (when (not= now @told) (reset! told now))
     [scene looks]))
@@ -843,7 +868,8 @@
                                   (reset! kept? false)
                                   (r/flush)
                                   ;; where things were and the camera stay
-                                  (swap! state assoc :graph (MultiDirectedGraph.) :drawn nil :behind nil))
+                                  (swap! state assoc :graph (MultiDirectedGraph.) :drawn nil :behind nil
+                                         :folded nil :looked nil))
                                 kept-ms))))}))
 
 (defn view
