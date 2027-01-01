@@ -644,7 +644,7 @@ a list (`from-windows` in `main/session.cljs`) and commands that fit a schema an
 *T-05.* Something you installed yourself. Wants your tokens, or to stay.
 
 - **Way in:** an npm package, here or in a project of yours; an Emacs package; a tool that came with a repository. Akashi started from a terminal has the tokens of that terminal.
-- **Holds them off:** versions are locked, and updates wait a week (`.github/dependabot.yml`). Checks run without install scripts. To read dependencies no package manager is run (`main/deps.cljs`). `fsmonitor` is off when Akashi looks at a repository; for what isn't, see [Infiltrator](#infiltrator).
+- **Holds them off:** versions are locked, and updates wait a week (`.github/dependabot.yml`). Checks run without install scripts. To read dependencies no package manager is run (`main/deps.cljs`). When Akashi looks at a repository, git runs nothing that the repository names, see [Infiltrator](#infiltrator).
 - **Missing:** `npm install` on your own machine does run install scripts. `DISCORD_BOT_TOKEN` is in the environment, and handed on to every program Akashi starts (`main/util.cljs`). `pm2 save` would write it to a file, as `ecosystem.config.js` warns.
 
 #### Rogue agent

@@ -3,7 +3,7 @@
 // folder and a log of its own. See "A stable one beside it" in the README.
 import { execFileSync, spawn } from "node:child_process";
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from "node:fs";
 import { request } from "node:http";
@@ -23,6 +23,7 @@ const help = `akashi ask '<GraphQL>' ['<variables as JSON>']   ask the running A
 akashi schema                                   what there is to ask
 akashi status                                   whether it runs, and what of the graph is there
 akashi open                                     open its window
+akashi read <file>                              open a document in its window, if it is in a folder you added
 akashi install [commit]                         build that commit of this checkout, and run it from now on
 akashi rollback                                 go back to the release before
 
@@ -56,6 +57,27 @@ async function ask(query, variables) {
   const answer = JSON.parse(await send("POST", "/graphql", JSON.stringify({ query, variables: values })));
   console.log(JSON.stringify(answer, null, 2));
   if (answer.errors) process.exitCode = 1;
+}
+
+// --- its windows ----------------------------------------------------------------
+
+// it finds the one that runs, which opens the window, and ends
+function open(...args) {
+  spawn(path.join(current, "node_modules/electron/dist/electron"), [current, ...args], {
+    detached: true, stdio: "ignore",
+    env: { ...process.env, AKASHI_HOME: home, AKASHI_DAEMON: "1",
+           CHROME_DEVEL_SANDBOX: readFileSync(unitFile, "utf8").match(/CHROME_DEVEL_SANDBOX=(.+)/)[1] },
+  }).unref();
+}
+
+async function openDocument(name) {
+  if (!name) fail(help);
+  if (!existsSync(name)) fail(`There is no ${name}`);
+  const file = realpathSync(name);
+  const { data } = JSON.parse(await send("POST", "/graphql", JSON.stringify({ query: "{status {folders}}" })));
+  if (!data.status.folders.some((folder) => file === folder || file.startsWith(path.join(folder, path.sep))))
+    fail(`${file} is in none of the folders you added to Akashi:\n${data.status.folders.join("\n")}`);
+  open(`--read=${file}`);
 }
 
 // --- installing ----------------------------------------------------------------
@@ -182,14 +204,8 @@ switch (what) {
     console.log(`${service}: ${active() ? "running" : "not running"}, release ${inUse() ?? "none"}`);
     await ask("{status {home event at complete progress {what done total} live things links folders sources {name state detail}}}");
     break;
-  case "open":
-    // it finds the one that runs, which opens the window, and ends
-    spawn(path.join(current, "node_modules/electron/dist/electron"), [current], {
-      detached: true, stdio: "ignore",
-      env: { ...process.env, AKASHI_HOME: home, AKASHI_DAEMON: "1",
-             CHROME_DEVEL_SANDBOX: readFileSync(unitFile, "utf8").match(/CHROME_DEVEL_SANDBOX=(.+)/)[1] },
-    }).unref();
-    break;
+  case "open": open(); break;
+  case "read": await openDocument(rest[0]); break;
   case "install": install(rest[0]); break;
   case "rollback": rollback(); break;
   default: console.log(help); if (what && !["help", "--help", "-h"].includes(what)) process.exitCode = 1;

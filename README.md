@@ -59,6 +59,7 @@ npm run stable -- main          # or another commit
 systemctl --user start akashi-stable
 akashi status                   # whether it runs, and what of the graph is there
 akashi open                     # opens its window; closing that leaves it running
+akashi read docs/README.md      # opens a document, if it is in a folder you added
 akashi rollback                 # back to the release before
 journalctl --user -u akashi-stable
 ```

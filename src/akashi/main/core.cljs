@@ -443,6 +443,18 @@
         (.catch fail!))
     (catch :default e (fail! e))))
 
+(defn- to-read
+  "The document that `akashi read` names, from the arguments of a program."
+  [args]
+  (some #(second (re-matches #"--read=(/[\s\S]*)" %)) args))
+
+(defn- open-again!
+  "Somebody started Akashi while it runs: for its window, or for a document."
+  [_ args]
+  (if-let [file (to-read args)]
+    (rf/dispatch [:document/open (files/file-id file)])
+    (windows/open! :main)))
+
 (defn main []
   (when-let [home (.. process -env -AKASHI_HOME)]
     (.setPath app "userData" (path/resolve home)))
@@ -450,6 +462,6 @@
   (if-not (.requestSingleInstanceLock app)
     (.quit app)
     (do
-      (.on app "second-instance" (fn [] (windows/open! :main)))
+      (.on app "second-instance" open-again!)
       (.on app "window-all-closed" (fn [] (when-not windows/stays? (.quit app))))
       (.then (.whenReady app) start!))))
