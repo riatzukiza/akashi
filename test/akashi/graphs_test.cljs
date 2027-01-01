@@ -176,11 +176,12 @@
 (deftest views-are-saved
   (let [dir  (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))
         file (path/join dir "graphs.edn")
-        all  (-> [(graphs/blank 1)] (graphs/change 1 graphs/add-rule {:does :hide :query "a \"b\""}) (graphs/add 1))]
+        all  (-> [(graphs/blank 1)] (graphs/change 1 graphs/add-rule {:does :hide :query "a \"b\""}) (graphs/change 1 assoc :layout :force) (graphs/add 1))]
     (is (nil? (store/load! file graphs/valid?)))
     (store/save! file all)
     (is (= all (store/load! file graphs/valid?)))
     (is (= [1 2] (map :id all)))
+    (is (= [:force :force] (map :layout all)))
     (is (= graphs/most (count (nth (iterate #(graphs/add % 1) all) 20))))
     (fs/writeFileSync file "[{:id 1}]")
     (is (nil? (store/load! file graphs/valid?)))

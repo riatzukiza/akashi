@@ -405,9 +405,11 @@
               (is (= #{id "process:7" "note:3"} (get-in @shown [1 1 :light :nodes])) "a spotlight adds to it")
               (is (= #{:note} (get-in @shown [1 5 :hidden-kinds])))
               (is (nil? (get-in @shown [1 5 :reach])))
+              (rf/dispatch [:graph/layout id :force])
               (rf/dispatch [:graph/reach id 99])
               (rf/dispatch [:graph/reach 1 1]))
          #(do (is (nil? (get-in @shown [1 5 :reach])) "not just any number")
+              (is (= :force (get-in @shown [1 5 :layout])))
               (is (= 3 (count (get-in @shown [1 4 :nodes]))) "nor for a graph about no window"))]))))
 
 (deftest a-graph-about-a-window-that-is-gone-is-empty

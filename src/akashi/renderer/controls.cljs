@@ -190,6 +190,12 @@
           (for [n graphs/reaches]
             ^{:key n} [:option {:value n} (str n (if (= 1 n) " link" " links") " away")])
           [:option {:value ""} "Everything"]])
+       [:select.reach {:value      (name (:layout graph :packed))
+                       :title      "How to arrange things"
+                       :aria-label "How to arrange things"
+                       :on-change  #(dispatch! [:graph/layout id (keyword (.. % -target -value))])}
+        [:option {:value "packed"} "By place"]
+        [:option {:value "force"} "By links"]]
        (when source [ties/of-view source]) ; on a map that is above all of them
        [:span.grow]
        (when docked?

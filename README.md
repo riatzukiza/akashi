@@ -89,8 +89,19 @@ user data directory, for example to try things out without touching your real lo
 
 "+" above a graph adds another that starts out the same. Each has its own name, filters,
 layout and camera; the selection, the search and the moment on the timeline are shared.
-Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Layout and camera
-are not: they last as long as the window that shows the graph.
+Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Where things are and the
+camera are not: they last as long as the window that shows the graph.
+
+The menu beside "Filters" says how a graph is arranged. "By place" packs everything into what
+it belongs to, a file into its folder. "By links" lets links pull their ends together while all
+else pushes apart (`force.cljs`), so what has much to do with each other ends up side by side.
+Five or more of a kind whose only link is the same one to the same thing, like the files of a
+folder, are drawn as one bundle that says how many are in it (`bundles.cljs`). So are those
+with a little more hanging from them, up to 10 things each; what holds more stays in view. Click it to open
+it, and "Fold again" to close all. A bundle stands out when anything in it does.
+Links that only show when you select something, like who wrote a comment, hardly pull. A large
+graph takes a few seconds to settle, and stays as it was until then. One of more than 10,000
+things, a bundle being one, stays by place, so filter it first. This choice is kept as well.
 
 Up to 60 things are drawn further apart, so that each has room for its label, and never
 fill the window by getting very large.

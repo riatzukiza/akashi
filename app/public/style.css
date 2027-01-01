@@ -54,6 +54,7 @@ select { font: inherit; color: inherit; padding: 4px 6px; border: 1px solid var(
 .fit { position: absolute; right: 12px; bottom: 12px; }
 div.fit { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; left: 8px; right: 8px; bottom: 8px; font-size: 12px; pointer-events: none; }
 div.fit button { pointer-events: auto; }
+.too-much { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); max-width: 90%; margin: 0; padding: 4px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; pointer-events: none; }
 
 .sidebar, .inspector {
   display: flex; flex-direction: column; gap: 20px;

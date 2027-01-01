@@ -15,6 +15,7 @@
    [:id pos-int?]
    [:name :string]
    [:hidden-kinds [:set :keyword]]
+   [:layout {:optional true} [:enum :force]] ; packed by what belongs to what without it
    [:rules [:vector [:map {:closed true}
                      [:id pos-int?]
                      [:does [:enum :only :hide :light :color]]

@@ -6,7 +6,9 @@
             ["sigma/rendering" :refer [extremityArrow]]
             [akashi.graphs :as graphs]
             [akashi.patch :as patch]
+            [akashi.renderer.bundles :as bundles]
             [akashi.renderer.controls :as controls]
+            [akashi.renderer.force :as force]
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.layout :as layout]
             [akashi.renderer.remote :refer [<sub dispatch!]]
@@ -108,7 +110,7 @@
 
 (defn- node-attrs
   "`roomy?` is when each has room for its label, if it is a short one."
-  [{:keys [id kind label state settled? claim?]} size span selected lit severity colors roomy?]
+  [{:keys [id kind label state settled? claim? bundle]} size span selected lit severity colors roomy?]
   (let [{:keys [color]} (kinds/style kind)
         painted  (get colors id)
         failing? (= :failing severity)
@@ -118,11 +120,11 @@
                              (or (and lit (contains? lit id)) (and painted (< (count colors) few)))
                              (and lit (<= (count lit) 20) (contains? lit id))
                              failing?)
-         :ring      (if (and on? (or severity claim?)) "visible" "hidden")
-         :ringColor (kinds/problem-color severity (if claim? (or painted color) "#000"))
+         :ring      (if (and on? (or severity claim? bundle)) "visible" "hidden")
+         :ringColor (kinds/problem-color severity (if (or claim? bundle) (or painted color) "#000"))
          :color  (cond (not on?) faded claim? hollow painted painted (= :gone state) "#6b7280"
                        ;; full color again once you ask for it
-                       (and settled? (nil? lit)) (muted color) :else color)
+                       (and (or settled? bundle) (nil? lit)) (muted color) :else color)
          :z      (cond (and on? painted) 2 on? 1 :else 0)
          :labels (cond (or (= id selected)
                              (and on? (or roomy? failing? (= :missing kind)))) "visible" on? "auto" :else "hidden")}))
@@ -130,7 +132,8 @@
 (defn- edge-attrs
   "`light` is what the rules spotlight, unless a search is on. This runs for every link there
   is, so `lit`, `ends` (those of the light, if any, else the same), `claims` and `homes`, what
-  belongs to what, are a js/Set or js/Map. Strings are the same when they are `identical?`."
+  belongs to what or nil when that has no part in the layout, are a js/Set or js/Map. Strings
+  are the same when they are `identical?`."
   [k {:keys [from to rel origin]} ^js homes ^js claims selected ^js lit light ^js ends colors]
   (let [user?   (keyword-identical? :user origin)
         claim?  (.has claims from)
@@ -154,7 +157,8 @@
                   user?   user-edge-color
                   claim?  claim-color
                   lit     "#7b8796"
-                  (or (= to (.get homes from)) (= from (.get homes to))
+                  (or (nil? homes)
+                      (= to (.get homes from)) (= from (.get homes to))
                       ;; the course of a conversation, which stays within one area
                       (identical? "follows" rel)) edge-color
                   :else   crossing-color)}))
@@ -248,7 +252,7 @@
         chosen (when-not matches selected)
         few?   (< (count colors) few)
         ;; what decides how everything looks that is not itself different
-        mode   [(nil? lit) (nil? shine) (nil? chosen)]
+        mode   [(nil? lit) (nil? shine) (nil? chosen) (nil? homes)]
         all-nodes? (or (nil? old) (not= (nil? lit) (nil? (:lit old))) (not= few? (:few? old))
                        (not= roomy? (:roomy? old)))
         all-edges? (or (nil? old) (not= mode (:mode old)))
@@ -411,7 +415,8 @@
 (defn- pulse!
   "Rings a node for a moment. What it had before comes back, unless that changed meanwhile."
   [state id]
-  (let [^js graph (:graph @state)]
+  (let [^js graph (:graph @state)
+        id (or (some-> ^js (:home (:folded @state)) (.get id)) id)]
     (when (and graph (.hasNode graph id) (not= pulse-color (.getNodeAttribute graph id "ringColor")))
       (let [now    (fn [k] (.getNodeAttribute graph id k))
             before (into {} (map (juxt identity now)) ["ring" "ringColor" "size" "color" "z"])
@@ -453,6 +458,66 @@
         (reset! latest {:scene scene :layout new})
         (swap! state assoc :arranged scene :layout new)
         new))))
+
+(def ^:private slice-ms "How long to work on a layout by links before the window gets a turn." 12)
+
+(defn- settle!
+  "Goes on with a layout by links, and has it drawn at the end."
+  [state]
+  (let [{:keys [run packed]} (:pulled @state)
+        start (js/performance.now)]
+    (force/step! run slice-ms)
+    (if (force/done? run)
+      (do (swap! state update :pulled assoc :run nil :timer nil :layout (force/layout packed (force/places run)))
+          ((:redo @state)))
+      ;; one step of a large graph takes longer than that, and then others get as much
+      (swap! state assoc-in [:pulled :timer]
+             (js/setTimeout #(settle! state) (min 100 (- (js/performance.now) start slice-ms)))))))
+
+(defn- rest!
+  "Leaves a layout by links as far as it is. `pull!` goes on with it."
+  [state]
+  (when-let [timer (:timer (:pulled @state))]
+    (js/clearTimeout timer)
+    (swap! state assoc-in [:pulled :timer] nil)))
+
+(defn- with-bundles
+  "The usual layout with bundles as large as what is in them asks for. The same one for the same."
+  [state {:keys [nodes]} packed]
+  (let [{:keys [of result]} (:swollen @state)]
+    (if (and (identical? packed (first of)) (identical? nodes (second of)))
+      result
+      (let [new (update packed :places
+                        #(reduce-kv (fn [places id node]
+                                      (cond-> places
+                                        (:bundle node) (update-in [id :size] (partial bundles/size node))))
+                                    % nodes))]
+        (swap! state assoc :swollen {:of [packed nodes] :result new})
+        new))))
+
+(defn- pull!
+  "The layout of `scene` by its links, given the usual one. Until that is there, things stay
+  where they were."
+  [state scene packed]
+  (let [{:keys [run layout] :as before} (:pulled @state)]
+    (cond
+      (and before (identical? packed (:packed before))) nil
+      ;; only how things look is different
+      (and before (force/same-pull? (:scene before) scene))
+      (swap! state update :pulled assoc :scene scene :packed packed :layout (force/layout packed (force/resized (:places layout) (:places packed))))
+      :else
+      (let [_   (rest! state)
+            new (force/start scene (:places packed) (if run (force/places run) (:places layout)) #(.has on-demand %)
+                             (cond run (max 0.2 (force/alpha run)) before 0.2 :else 1))
+            at  (force/places new)]
+        (force/step! new 40) ; mostly that is all it takes
+        (let [done? (force/done? new)]
+          (swap! state assoc :pulled {:scene scene :packed packed :run (when-not done? new)
+                                      :layout (force/layout packed (if done? (force/places new) at))}))))
+    (let [{:keys [run timer layout]} (:pulled @state)]
+      (when (and run (not timer))
+        (swap! state assoc-in [:pulled :timer] (js/setTimeout #(settle! state) 0)))
+      layout)))
 
 (def ^:private label-width
   "In pixels, of a label as it is drawn."
@@ -511,10 +576,53 @@
       ;; it only looks at this when it goes through all nodes again
       (redraw! state (.slice (.nodes graph) 0 1) #js [] false))))
 
+(defn- told
+  "An atom with what the buttons of a graph view go by: how many bundles are :open, and how
+  much is in it if that is :too-many to arrange by links."
+  [state]
+  (or (:told @state) (:told (swap! state assoc :told (r/atom {})))))
+
+(defn- fold!
+  "The scene with bundles, and what stands out in terms of those."
+  [state scene looks]
+  (let [{:keys [folded opened]} @state
+        folded (if (and folded (identical? scene (:of folded)) (= opened (:opened folded)))
+                 folded
+                 (assoc (bundles/fold scene #(.has on-demand %) (or opened #{}) folded) :of scene :opened opened))]
+    (swap! state assoc :folded folded)
+    [(:scene folded) (bundles/looks folded looks)]))
+
+(defn- open-bundle! [state id]
+  (swap! state update :opened (fnil conj #{}) id)
+  ((:redo @state)))
+
+(defn- fold-again! [state]
+  (swap! state dissoc :opened)
+  ((:redo @state)))
+
+(defn- as-drawn
+  "The scene and looks to draw, which have bundles when links say where things go."
+  [state scene {:keys [by] :as looks}]
+  (let [[scene looks] (if (and (= :force by) (not (bundles/hopeless? scene)))
+                        (fold! state scene looks)
+                        (do (swap! state dissoc :folded) [scene looks]))
+        n    (count (:nodes scene))
+        now  {:open     (if (:folded @state) (count (:opened @state)) 0)
+              :too-many (when (and (= :force by) (force/too-much? scene)) n)}
+        told (told state)]
+    (when (not= now @told) (reset! told now))
+    [scene looks]))
+
 (defn- show!
-  "Looks may bring a :layout of their own, and how many :move-ms things take to get there."
-  [state scene {:keys [layout] :as looks}]
-  (let [new (or layout (loosen! state scene (arrange! state scene)))]
+  "Looks may bring a :layout of their own, and how many :move-ms things take to get there.
+  Otherwise :by says what goes together: :force for what is linked."
+  [state scene {:keys [layout by] :as looks}]
+  (let [new (or layout
+                (loosen! state scene
+                         (let [packed (arrange! state scene)]
+                           (if (and (= :force by) (not (force/too-much? scene)))
+                             (pull! state scene (with-bundles state scene packed))
+                             (do (rest! state) packed)))))]
     (swap! state assoc :shown new)
     (move! state (sync! state scene new looks) (:move-ms looks move-ms))
     (fit-to! state (:frame new))))
@@ -587,8 +695,9 @@
                       (when-not (:moved? @state) (frame! state 0))
                       (.scheduleRender sigma)))))
         apply! (fn [[_ _ scene looks]]
-                 (when-not (:asleep? looks) (show! state scene looks))
-                 (when (:follow? looks) (follow! state (get-in looks [:marks :light :nodes]) (when (:choose looks) (:selected looks)))))
+                 (let [[scene looks] (if (:asleep? looks) [scene looks] (as-drawn state scene looks))]
+                   (when-not (:asleep? looks) (show! state scene looks))
+                   (when (:follow? looks) (follow! state (get-in looks [:marks :light :nodes]) (when (:choose looks) (:selected looks))))))
         ;; React takes down the whole window for an error that gets out
         safely (fn [f]
                  (try (f)
@@ -603,7 +712,8 @@
          (fn []
            ;; filled in beforehand, sigma takes the graph in as a whole and not piece by piece
            (let [[_ _ scene looks] (r/argv this)
-                 _     (show! state scene looks)
+                 _     (swap! state assoc :redo (fn [] (safely #(apply! (r/argv this)))))
+                 _     (apply show! state (as-drawn state scene looks))
                  sigma (Sigma. (:graph @state) @el
                                #js {:settings #js {:enableNodeDrag             true
                                                    ;; sizes in layout units, so what was packed apart stays apart
@@ -627,7 +737,9 @@
              (when (pos? (.-size ^js (:behind @state))) (catch-up! state))
              (.observe sizes @el)
              (some->> (:camera @state) (.setState (.getCamera sigma)))
-             (.on sigma "clickNode" (fn [^js e] (choose (.-node e))))
+             (.on sigma "clickNode" (fn [^js e]
+                                     (let [id (.-node e)]
+                                       (if (bundles/bundle? id) (safely #(open-bundle! state id)) (choose id)))))
              (.on sigma "clickStage" (fn [] (dispatch! [:resource/select nil source])))
              (apply! (r/argv this))))))
       :component-did-update (fn [this _] (safely #(apply! (r/argv this))))
@@ -637,6 +749,7 @@
         (some-> (:frame @state) js/cancelAnimationFrame)
         (some-> (:catching @state) js/cancelAnimationFrame)
         (js/clearTimeout (:timer @state))
+        (rest! state)
         (when-let [^js sigma (:sigma @state)]
           (swap! state assoc :camera (.getState (.getCamera sigma)))
           (.kill sigma))
@@ -649,6 +762,18 @@
 (defn- fit! [state]
   (some-> ^js (:sigma @state) .getCamera (.reset #js {:duration (if reduced-motion? 0 300)})))
 
+(defn- too-much
+  "Says why a graph that is to be arranged by links isn't."
+  [state]
+  (when-let [n (:too-many @(told state))]
+    [:p.too-much {:role "status"}
+     (str "Arranged by place: by links takes at most " (.toLocaleString force/most) " things, and here are "
+          (.toLocaleString n) ". Use filters to show fewer.")]))
+
+(defn- fold-button [state]
+  (when (pos? (:open @(told state)))
+    [:button {:title "Bundles you opened become one node again" :on-click #(fold-again! state)} "Fold again"]))
+
 (defn about
   "A graph view about the windows in what has this `id` on the map of workspaces, with
   those and what they have to do with lit up. The same controls, of its own. `title` goes
@@ -658,7 +783,7 @@
   [id {:keys [title over many? source selected choose here all name]}]
   (r/with-let [state (fresh-state) ; its own: while a window moves there are two for it
                shown (atom nil)]
-    (let [{:keys [rules hidden-kinds reach] :as controls} (<sub [:graph/controls id])
+    (let [{:keys [rules hidden-kinds reach layout] :as controls} (<sub [:graph/controls id])
           ;; without any limit it is the same scene for every window, so they share a copy
           own?  (or choose reach (seq hidden-kinds) (some :on? rules))
           ;; the last one stays until the other arrives
@@ -675,10 +800,13 @@
                                 :problems (<sub [:problems/shown])
                                 :marks    (<sub [:marks id])
                                 :source   source
+                                :by       layout
                                 :choose   choose
                                 :follow?  true}])
+         [too-much state]
          [pulses state]
          [:div.fit
+          [fold-button state]
           [:button {:on-click #(do (swap! state assoc :moved? false) (frame! state 300))}
            (or here (if many? "These windows" "This window"))]
           [:button {:on-click #(do (swap! state assoc :moved? true) (frame! state 300 (keys (:places (:shown @state)))))}
@@ -734,7 +862,8 @@
                   :matches  (<sub [:lit])
                   :problems (<sub [:problems/shown])
                   :marks    (<sub [:marks id])
-                  :source   (graphs/panel id)}]
+                  :source   (graphs/panel id)
+                  :by       (:layout (<sub [:graph/controls id]))}]
       (reset! before part)
       (cond (and whole? whole) (shown!)
             part               (away!))
@@ -749,6 +878,9 @@
                            [canvas (state-of id) whole (assoc looks :asleep? (some? part))]])
          (when part
            ^{:key :part} [:div.layer [canvas state part looks]])
+         [too-much state]
          [pulses state]
-         [:button.fit {:on-click #(fit! state)} "Fit to window"]]]])
+         [:div.fit
+          [fold-button state]
+          [:button {:on-click #(fit! state)} "Fit to window"]]]]])
     (finally (stop!))))

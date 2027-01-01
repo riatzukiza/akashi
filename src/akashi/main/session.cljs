@@ -30,7 +30,7 @@
     :resource/select :resource/inspect :draft/keep :link/start :link/cancel :command/run
     :toast/error :toast/dismiss
     :filter/search :problems/focus
-    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide :graph/reach
+    :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide :graph/reach :graph/layout
     :rule/add :rule/change :rule/remove
     :inspector/add :inspector/tie :inspector/hold :inspector/remove
     :panel/detach
@@ -615,6 +615,9 @@
 (reg-change! :graph/reach ; for one about windows
              (fn [graph n] (cond-> graph
                              (contains? graph :reach) (assoc :reach (some #{n} graphs/reaches)))))
+
+(reg-change! :graph/layout
+             (fn [graph layout] (if (= :force layout) (assoc graph :layout :force) (dissoc graph :layout))))
 
 (reg-change! :rule/add graphs/add-rule)
 (reg-change! :rule/remove
