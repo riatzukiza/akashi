@@ -191,8 +191,7 @@
     (activity/stop!)
     (files/stop!)
     (windows/listen!)
-    ;; replayed in case the projection is what changed
-    (feeds/restart! #(rf/dispatch-sync [:graph/replay]))
+    (feeds/restart! #(when (session/outdated?) (rf/dispatch-sync [:graph/replay])))
     (start-adapters!)
     (start-recording!)))
 

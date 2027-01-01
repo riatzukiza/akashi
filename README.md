@@ -64,8 +64,9 @@ user data directory, for example to try things out without touching your real lo
   timeline or one of several graphs to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
-- **The graph is a fold** (`projection.cljc`). Time travel replays a prefix of the
-  log, from the nearest checkpoint. What you wrote about a resource outlives the resource.
+- **The graph is a fold** (`projection.cljc`). A long log is folded in
+  plain maps and made a database once (`graph`), which has to give what transacting each
+  event gives (`replay`). Time travel does the same, or goes on from the nearest checkpoint. What you wrote about a resource outlives the resource.
 - **Commands name resources by id** (`command.cljc`). The main process looks up the
   path, pid or container itself, asks before anything destructive, and records
   the outcome as an event.

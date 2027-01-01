@@ -41,44 +41,88 @@
     :activity/record})
 
 (def ^:private stride 1000)
+(def ^:private near "From this many events on, building the graph anew is quicker than going on from another." 4000)
 
 (defonce ^:private checkpoints
-  ;; [position graph] every `stride` events. Graphs share what they have in common.
+  ;; [position graph] every `stride` events, made once you look at the past. They share what
+  ;; they have in common, but nothing with a graph that was built at once.
   (atom [[0 projection/empty-db]]))
 
-(defn- graph-at
-  "The graph as of the first `n` events. Replaying a whole log takes seconds, in which
-  no window would respond, so this goes on from the nearest checkpoint."
-  [events n]
-  (loop [[at graph] (last (take-while #(<= (first %) n) @checkpoints))]
-    (let [to   (min n (+ at stride))
-          next (projection/replay graph (subvec events at to))]
-      (if (< to (+ at stride))
-        next
-        (do (when (> to (first (peek @checkpoints))) (swap! checkpoints conj [to next]))
-            (recur [to next]))))))
+(defonce ^:private kept (atom {})) ; {:live :built [position graph]}: where you left the present, and the last one built
 
-(rf/reg-fx :graph/show (fn [[events n]] (d/reset-conn! conn (graph-at events n))))
-(rf/reg-fx :graph/forget (fn [_] (reset! checkpoints [[0 projection/empty-db]])))
+(defn- checkpoint! [n graph]
+  (when (= n (+ stride (first (peek @checkpoints)))) (swap! checkpoints conj [n graph])))
+
+(defn- nearest
+  "The last of the graphs there are from before or at `n`."
+  [n]
+  (let [points @checkpoints
+        point  (nth points (min (quot n stride) (dec (count points))))]
+    (apply max-key first point (filter #(<= (first %) n) (vals @kept)))))
+
+(defn- graph-at
+  "The graph as of the first `n` events. Replaying a whole log takes a minute, in which
+  no window would respond, so this goes on from one nearby, or builds it at once."
+  [events n]
+  (let [[at graph] (nearest n)]
+    (if (< (- n at) near)
+      (projection/replay graph (subvec events at n))
+      (let [graph (projection/graph (subvec events 0 n))]
+        (swap! kept assoc :built [n graph])
+        graph))))
+
+(defonce ^:private filling (atom nil)) ; what says which run is the current one
+
+(defn- fill!
+  "Makes the checkpoints that are missing, in the background: a few events at a time, and
+  most of the time nothing."
+  [events]
+  (when-not @filling
+    (let [run (reset! filling #js {})]
+      (letfn [(step [at graph]
+                (when (identical? run @filling)
+                  (if (< (- (count events) (first (peek @checkpoints))) stride)
+                    (reset! filling nil)
+                    (let [start (js/performance.now)
+                          n     (min (+ at 25) (* stride (inc (quot at stride))))
+                          graph (projection/replay graph (subvec events at n))]
+                      (checkpoint! n graph)
+                      (js/setTimeout step (* 3 (- (js/performance.now) start)) n graph)))))]
+        (apply step (peek @checkpoints))))))
+
+(rf/reg-fx
+ :graph/show
+ (fn [[events n]]
+   (d/reset-conn! conn (graph-at events n))
+   (when (< n (count events)) (fill! events))))
+
+(rf/reg-fx :graph/keep (fn [n] (swap! kept assoc :live [n @conn]))) ; to come back to
+(rf/reg-fx :graph/forget (fn [_]
+                           (reset! filling nil)
+                           (reset! kept {})
+                           (reset! checkpoints [[0 projection/empty-db]])))
+
+(defonce ^:private made-by (atom nil))
+
+(defn outdated?
+  "Development only. Whether the code that makes the graph was swapped since this was last asked."
+  []
+  (let [now [projection/project projection/graph]]
+    (not= now (first (reset-vals! made-by now)))))
 
 (defn load!
-  "Reads in the log a slice at a time, so that windows respond meanwhile. Resolves once
-  all that `current-events` returns by then is in."
+  "Reads in the log. Resolves once all that `current-events` returns by then is in."
   [current-events]
   (rf/dispatch-sync [:session/start])
+  (outdated?)
   (js/Promise.
    (fn [resolve reject]
-     (letfn [(step [n]
-               (try
-                 (let [events (current-events)]
-                   (if (< n (count events))
-                     (let [to (min (count events) (+ n stride))]
-                       (graph-at events to)
-                       (js/setTimeout step 0 to))
-                     (do (rf/dispatch-sync [:session/loaded events])
-                         (resolve))))
-                 (catch :default e (reject e))))]
-       (step 0)))))
+     (js/setTimeout ; so that windows first get to show something
+      (fn []
+        (try
+          (rf/dispatch-sync [:session/loaded (current-events)])
+          (resolve)
+          (catch :default e (reject e))))))))
 
 (def initial-db
   {:events       nil     ; the whole log, in order, once it is loaded
@@ -340,6 +384,7 @@
  (fn [{:keys [db]} [_ n]]
    (when (and (not= n (:cursor db)) (>= n (projection/earliest (:events db))))
      {:db             (-> db (assoc :cursor n :linking nil) (update :subviews forget-views container?))
+      :fx             [(when (nil? (:cursor db)) [:graph/keep (count (:events db))])]
       ;; dragging fires far faster than a long log can be replayed
       :dispatch-later {:ms 60 :dispatch [:timeline/settle n]}})))
 

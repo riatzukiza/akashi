@@ -72,6 +72,41 @@
   (is (thrown? js/Error (events [:resource/removed {}])))
   (is (thrown? js/Error (events (observed "f:a" {:file/size nil} #{})))))
 
+;; --- at once -----------------------------------------------------------------
+
+(defn- named
+  "All there is in a db, with ids instead of the numbers of entities."
+  [db]
+  (let [ids (into {} (mapcat #(map (juxt :e :v) (d/datoms db :aevt %))) [:resource/id :edge/id])]
+    (into #{} (map (fn [{:keys [e a v]}] [(ids e) a (if (#{:edge/from :edge/to} a) (ids v) v)]))
+          (d/datoms db :eavt))))
+
+(defn- any-log
+  "Also what the app never does: whatever the log says, both ways have to make the same of it."
+  [n]
+  (let [id #(rand-nth ["f:a" "f:b" "f:c" "f:d" "note:1"])]
+    (vec (for [i (range n)
+               :let [[type data]
+                     (case (rand-int 11)
+                       (0 1 2 3) (observed (id) (rand-nth [{} {:file/size (rand-int 3)} {:file/path "p" :git/list ["x" "y"]}])
+                                           (into #{} (repeatedly (rand-int 4) #(vector (rand-nth ["in" "r"]) (id)))))
+                       (4 5) [:resource/removed {:resource/id (id)}]
+                       6 [(rand-nth [:knowledge/tagged :knowledge/untagged]) {:resource/id (id) :tag (rand-nth ["x" "y"])}]
+                       7 [:knowledge/related {:from (id) :rel "r" :to (id)}]
+                       8 [:knowledge/unrelated {:from (id) :rel "r" :to (id)}]
+                       9 [:knowledge/note-added (cond-> {:resource/id (id) :text "n"} (zero? (rand-int 2)) (assoc :about (id)))]
+                       10 [:knowledge/note-removed {:resource/id (id)}])]]
+           {:event/seq (inc i) :event/at (inc i) :event/source :files :event/type type :event/data data}))))
+
+(deftest at-once-equals-replay
+  (is (= #{} (named (p/graph []))))
+  (dotimes [_ 1500]
+    (let [log  (any-log (inc (rand-int 40)))
+          n    (rand-int (count log))
+          full (named (p/replay p/empty-db log))]
+      (is (= full (named (p/graph log))) (pr-str log))
+      (is (= full (named (p/replay (p/graph (subvec log 0 n)) (subvec log n)))) "and it goes on from there"))))
+
 ;; --- trimming ----------------------------------------------------------------
 
 (defn- visible

@@ -46,17 +46,36 @@
                           (assoc (note % "") :event/type :knowledge/note-removed
                                  :event/data {:resource/id (str "note:" (- % 1000))})
                           (note % (str "text " %)))
-                       (range 1 2501))
+                       (range 1 12001))
           graph  #(set (map (juxt :a :v) (d/datoms % :eavt)))]
       (.then (start! events)
              (fn []
-               (doseq [n [2500 1 1000 999 2001 2000 1500 2500]]
+               (doseq [n [12000 1 1000 999 9001 9000 8500 12000 5000 11999 12000]]
                  (rf/dispatch-sync [:timeline/seek n])
                  (rf/dispatch-sync [:timeline/settle n])
                  (is (= (graph (projection/replay projection/empty-db (subvec events 0 n)))
                         (graph @session/conn))
                      (str "at " n)))
                (done))))))
+
+(deftest coming-back-to-the-present-builds-nothing
+  (async done
+    (let [events (mapv #(note % "x") (range 1 9001))
+          built  (atom 0)
+          build  projection/graph]
+      (.then (start! events)
+             (fn []
+               (let [present @session/conn]
+                 (set! projection/graph (fn [events] (swap! built inc) (build events)))
+                 (rf/dispatch-sync [:timeline/seek 5000])
+                 (rf/dispatch-sync [:timeline/settle 5000])
+                 (rf/dispatch-sync [:events/recorded [(note 9001 "new")]])
+                 (is (= 1 @built))
+                 (rf/dispatch-sync [:timeline/live])
+                 (is (= 1 @built))
+                 (is (= (:max-eid @session/conn) (inc (:max-eid present))))
+                 (set! projection/graph build)
+                 (done)))))))
 
 (deftest reading-the-index-finds-what-a-query-would
   (let [seen (fn [n id edges]

@@ -3,19 +3,27 @@
   (:require ["fs" :as fs]
             ["path" :as path]
             [akashi.event :as event]
-            [cljs.reader :as reader]
+            [akashi.main.lines :as lines]
             [clojure.string :as str]))
 
-(defn- parse-lines [file lines]
-  (into []
-        (map-indexed
-         (fn [i line]
-           (try
-             (reader/read-string line)
-             (catch :default e
-               (throw (js/Error. (str "Corrupt event log " file ", line " (inc i)
-                                      ": " (ex-message e))))))))
-        lines))
+(defn- parse-lines
+  "Cuts each line out of the bytes, as a part of one long text would keep all of it in memory."
+  [file ^js bytes]
+  (let [read-line (lines/reader)]
+    (loop [start 0 n 1 events (transient [])]
+      (let [end (.indexOf bytes 10 start)]
+        (if (neg? end)
+          (persistent! events)
+          (let [line (.toString bytes "utf8" start end)]
+            (recur (inc end) (inc n)
+                   (if (str/blank? line)
+                     events
+                     (conj! events
+                            (try
+                              (read-line line)
+                              (catch :default e
+                                (throw (js/Error. (str "Corrupt event log " file ", line " n
+                                                       ": " (ex-message e)))))))))))))))
 
 (defn open!
   "Reads the log at `file`, creating it if needed. A final line without a newline
@@ -25,11 +33,11 @@
   (fs/mkdirSync (path/dirname file) #js {:recursive true})
   (when-not (fs/existsSync file)
     (fs/writeFileSync file "" #js {:mode 0600}))
-  (let [text     (fs/readFileSync file "utf8")
-        complete (subs text 0 (inc (.lastIndexOf text "\n")))]
-    (when (not= text complete)
-      (fs/truncateSync file (js/Buffer.byteLength complete "utf8")))
-    (parse-lines file (remove str/blank? (.split complete "\n")))))
+  (let [bytes    (fs/readFileSync file)
+        complete (inc (.lastIndexOf bytes 10))]
+    (when (not= complete (.-length bytes))
+      (fs/truncateSync file complete))
+    (parse-lines file (.subarray bytes 0 complete))))
 
 (defn- serialize [events]
   (str (str/join "\n" (map (comp pr-str event/check) events)) "\n"))
