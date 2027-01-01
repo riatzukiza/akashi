@@ -32,7 +32,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
-    "@eta-mu/clio": "github:open-hax/clio#7eea9df460c4d6effd408c632f222e25e925e174",
+    "@eta-mu/clio": "github:open-hax/clio#d03de7cce20dfac19dd2373782529bab2d5f0e9a",
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.3",
     "@mozilla/readability": "^0.6.0",
