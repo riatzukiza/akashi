@@ -65,13 +65,17 @@
   ([p theirs]
    (when-let [root (root-of p)]
      (->> (iterate #(when (not= root %) (path/dirname %)) p)
-          (take-while #(and % (not (theirs (:source (store/resource (file-id %)))))))
+          (take-while #(and % (not (theirs (store/source-of (file-id %))))))
           (map #(some-> (describe root %) (update :attrs select-keys [:file/path])))
           (remove nil?)))))
 
-(defn- known-under [root]
-  (filter #(util/inside? root (get-in % [:attrs :file/path]))
-          (store/resources-from :files)))
+(defn- path-of [id] (subs id (count "file:")))
+
+(defn known
+  "The paths of what is on the graph because it is in a folder you added, all or only those of
+  these `kinds`."
+  [& kinds]
+  (map path-of (if kinds (store/ids-from :files kinds) (store/ids-from :files))))
 
 (defn- with-names
   "Snapshots of the files with [[wiki links]], linked to what those mean among `paths`.
@@ -131,10 +135,9 @@
                                      (concat (map :snapshot (remove (comp seq :names) here))
                                              (when (and named? (seq @wikis))
                                                (with-names @wikis
-                                                 (->> (concat (known-under root) (map :snapshot here))
-                                                      (filter #(= :file (:resource/kind %)))
-                                                      (into #{} (comp (map #(get-in % [:attrs :file/path]))
-                                                                      (remove gone)))))))
+                                                 (->> (concat (filter #(util/inside? root %) (known :file))
+                                                              (for [{:keys [snapshot path]} here :when (= :file (:resource/kind snapshot))] path))
+                                                      (into #{} (remove gone))))))
                                      (map file-id gone)))))
         ;; batching turns a burst of writes to one file into one event a second
         flush!  (fn []
@@ -161,7 +164,7 @@
       (.on "ready"
            (fn []
              ;; deleted while we were not running, or ignored since
-             (doseq [r (known-under root)] (note! (get-in r [:attrs :file/path])))
+             (doseq [p (known) :when (util/inside? root p)] (note! p))
              (reset! ready? true)
              (flush!)
              (on-status root (if @full? :limited :ok)))))
@@ -180,9 +183,9 @@
       (swap! watchers dissoc root)
       ;; nested roots: keep what another root still covers
       (store/update! :files []
-                     (->> (known-under root)
-                          (remove #(root-of (get-in % [:attrs :file/path])))
-                          (map :resource/id))))
+                     (->> (known)
+                          (filter #(and (util/inside? root %) (not (root-of %))))
+                          (map file-id))))
     (doseq [root roots :when (not (@watchers root))]
       (if (fs/existsSync root)
         (swap! watchers assoc root

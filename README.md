@@ -11,6 +11,9 @@ state.
 Needs Node 22.13+, Java 21+, and `git`. Docker is optional, and so is the GitHub
 CLI, `gh`, logged in with `gh auth login`.
 
+`npm install` builds the lock of the log for your version of Electron if it comes without one,
+which needs Python 3 and a C++ compiler.
+
 ```sh
 npm install
 npm run build && npm start      # optimized build
@@ -55,7 +58,7 @@ user data directory, for example to try things out without touching your real lo
 ## How it works
 
 ```
- adapters ──► store/emit! ──► events.edn                           main process
+ adapters ──► store/emit! ──► journal/                             main process
  commands ──►     │           (append-only)
     ▲             ▼
     │        projection ──► DataScript ──► views ──► feeds
@@ -76,12 +79,19 @@ user data directory, for example to try things out without touching your real lo
   timeline or one of several graphs to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
+- **The log is a journal of [clio](https://github.com/open-hax/clio)** (`store.cljs`), in the folder
+  `journal`. It is read from disk when needed. What each source told last is in `journal-known.db`
+  (`known.cljs`), which is made from the log again when it is missing or out of date.
 - **The graph is a fold** (`projection.cljc`). A long log is folded in
   plain maps and made a database once (`graph`), which has to give what transacting each
   event gives (`replay`). Time travel does the same, or goes on from the nearest checkpoint. What you wrote about a resource outlives the resource.
 - **The graph is saved** in `graph.db` beside the log (`disk.cljs`), every five minutes and when you
   quit, so that a start only plays the events since, and only the parts in use are in memory. It is
   made from the log again when the code that makes it changed, or when it is damaged or deleted.
+- **A long log is gone through in another process** (`rebuild.cljs`, started by `background.cljs`): to
+  take over an old log, or to make the graph anew. Meanwhile you have a part of the graph
+  (`partial.cljs`), what is on this computer first and up to some 60,000 things, and the timeline
+  waits. Then all of the graph takes its place, along with what has happened since.
 - **Commands name resources by id** (`command.cljc`). The main process looks up the
   path, pid or container itself, asks before anything destructive, and records
   the outcome as an event.
@@ -598,7 +608,11 @@ names, the programs that windows belong to, workspace names and layouts, the mod
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
-`graph.db` beside the log has the same in it, and is also readable only by your user.
+`graph.db` and `journal-known.db` beside the log have the same in them, and are also readable only by your user.
+
+Earlier versions kept the log in `events.edn`. The first start copies it to `journal`, which can take a few
+minutes, in which you can use what is there already, and needs about three times its size on disk. The old file is never changed. What is recorded after that
+is only in `journal`. Delete `events.edn` once you don't want to go back.
 
 Key presses are never in this log. If you record your activity, they are in files of their
 own: see [Activity](#activity).

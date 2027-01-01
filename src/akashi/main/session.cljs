@@ -1,6 +1,6 @@
 (ns akashi.main.session
-  "What all windows share. app-db holds the log and what you are looking at: the
-  moment on the timeline, the selection, the filters. The graph itself lives in
+  "What all windows share. app-db holds what you are looking at: the moment on the timeline,
+  the selection, the filters. The log stays on disk, and app-db says how far it goes. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
   :window/open, :window/close, :window/look, :document/land, :document/fetch, :document/scan, :desktop/send, :desktop/rename, :desktop/gather and
@@ -9,14 +9,20 @@
             [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
             [akashi.inspectors :as inspectors]
+            [akashi.log :as log]
             [akashi.main.index :as index]
             [akashi.projection :as projection]
             [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
+            [re-frame.db :as db]
             [reagent.core :as r]))
 
 (defonce ^{:doc "The graph as a value of DataScript, as of the moment shown."} graph (r/atom projection/empty-db))
+
+(defonce ^{:private true :doc "A function that gives the log, see akashi.log."} source (atom (constantly (log/in-memory []))))
+
+(defn the-log [] (@source))
 
 (defonce ^:private listeners (atom {}))
 
@@ -60,11 +66,11 @@
 (def near "From this many events on, building the graph anew is quicker than going on from another." 4000)
 
 (defonce ^:private checkpoints
-  ;; [position graph] every `stride` events, made once you look at the past. They share what
+  ;; [n graph] every `stride` events, made once you look at the past. They share what
   ;; they have in common, but nothing with a graph that was built at once.
   (atom [[0 projection/empty-db]]))
 
-(defonce ^:private kept (atom {})) ; {:live :built [position graph index]}: where you left the present, and the last one built, without index
+(defonce ^:private kept (atom {})) ; {:live :built [n graph index]}: where you left the present, and the last one built, without index
 
 (defn- checkpoint! [n graph]
   (when (= n (+ stride (first (peek @checkpoints)))) (swap! checkpoints conj [n graph])))
@@ -77,13 +83,13 @@
     (apply max-key first point (filter #(<= (first %) n) (vals @kept)))))
 
 (defn- graph-at
-  "The graph as of the first `n` events. Replaying a whole log takes a minute, in which
-  no window would respond, so this goes on from one nearby, or builds it at once."
-  [events n]
+  "The graph as of event `n`. Replaying a whole log takes a minute, in which no window would
+  respond, so this goes on from one nearby, or builds it at once."
+  [n]
   (let [[at graph] (nearest n)]
     (if (< (- n at) near)
-      (projection/replay graph (subvec events at n))
-      (let [graph (projection/graph (subvec events 0 n))]
+      (projection/replay graph (log/between (the-log) at n))
+      (let [graph (projection/graph (log/upto (the-log) n))]
         (swap! kept assoc :built [n graph])
         graph))))
 
@@ -92,32 +98,36 @@
 (defn- fill!
   "Makes the checkpoints that are missing, in the background: a few events at a time, and
   most of the time nothing."
-  [events]
+  []
   (when-not @filling
     (let [run (reset! filling #js {})]
       (letfn [(step [at graph]
                 (when (identical? run @filling)
-                  (if (< (- (count events) (first (peek @checkpoints))) stride)
+                  (if (< (- (log/latest (the-log)) (first (peek @checkpoints))) stride)
                     (reset! filling nil)
                     (let [start (js/performance.now)
                           n     (min (+ at 25) (* stride (inc (quot at stride))))
-                          graph (projection/replay graph (subvec events at n))]
+                          graph (projection/replay graph (log/between (the-log) at n))]
                       (checkpoint! n graph)
                       (js/setTimeout step (* 3 (- (js/performance.now) start)) n graph)))))]
         (apply step (peek @checkpoints))))))
 
+(defn growing? "Whether what is shown is only a part of the graph, while all of it is made." [] (some? (:growing @db/app-db)))
+
 (rf/reg-fx
- :graph/show
- (fn [[events n]]
-   (let [[at live index] (:live @kept)]
-     (if (and live (= n (count events)) (<= 0 (- n at) near))
+ :graph/show ; as of an event, nil for the present
+ (fn [n]
+   (let [[at live index] (:live @kept)
+         latest (log/latest (the-log))
+         n      (or n latest)]
+     (if (and live (= n latest) (<= 0 (- n at) near))
        ;; back to where it was kept, and on from there as if you had never left
        (do (show! live index)
-           (when (< at n) (transact! (projection/tx (subvec events at n)))))
-       (show! (graph-at events n))))
-   (when (< n (count events)) (fill! events))))
+           (when (< at n) (transact! (projection/tx (log/between (the-log) at n)))))
+       (show! (graph-at n)))
+     (when (< n latest) (fill!)))))
 
-(rf/reg-fx :graph/keep (fn [n] (swap! kept assoc :live [n @graph (index/of @graph)]))) ; to come back to
+(rf/reg-fx :graph/keep (fn [_] (swap! kept assoc :live [(log/latest (the-log)) @graph (index/of @graph)]))) ; to come back to
 
 (defn forget-earlier!
   "For when parts of earlier graphs are about to go from the disk. Only while you look at the
@@ -139,26 +149,62 @@
     (not= now (first (reset-vals! made-by now)))))
 
 (defn load!
-  "Reads in the log. Resolves once all that `current-events` returns by then is in. `saved` may
-  give the graph as of an earlier event: {:position :db :index}, given the events, or a promise
-  of it. Nothing is
-  read before `ready`, a promise, has resolved."
-  [current-events & [saved ready]]
+  "Shows the graph of the log that `open-log` returns, or a promise of it. Resolves once all in
+  it by then is on the graph. `saved` may give the graph as of an earlier event, or a promise of
+  it: {:position :db :index}, given the log, or :later when `complete!` will be called with
+  that. Nothing is read before `ready`, a promise, has resolved."
+  [open-log & [saved ready]]
+  (reset! source (constantly (log/in-memory [])))
   (rf/dispatch-sync [:session/start])
   (outdated?)
   (let [later #(js/Promise. (fn [resolve] (js/setTimeout resolve 100)))] ; so that windows first get to show something
     (-> (js/Promise.resolve ready)
         (.then later)
-        (.then (fn [] (when saved (saved (current-events)))))
-        (.then (fn [{:keys [position db index]}]
-                 (let [events (current-events)]
-                   (when (and position (<= 0 (- (count events) position) near))
+        (.then (fn [] (open-log)))
+        (.then (fn [log]
+                 (reset! source (constantly log))
+                 (when saved (saved log))))
+        (.then (fn [{:keys [position db index] :as found}]
+                 (let [log (the-log)]
+                   (when (= :later found) (rf/dispatch-sync [:graph/grows {}]))
+                   (when (and position (<= 0 (- (log/latest log) position) near))
                      (swap! kept assoc :live [position db index]))
-                   (rf/dispatch-sync [:session/loaded events])))))))
+                   (rf/dispatch-sync [:session/loaded (log/latest log) (log/earliest log)])))))))
+
+(defn show-part!
+  "A part of the graph, of this many things."
+  [db n]
+  (when (growing?)
+    (show! db)
+    (rf/dispatch [:graph/grows {:shown n}])))
+
+(defn complete!
+  "Shows all of the graph, which was made meanwhile up to the event `position`, in place of a
+  part of it. First goes on from there with what has happened since, a little at a time, and
+  calls `note!` with the report of each of those transactions. Resolves once it is shown."
+  [{:keys [position db index]} note!]
+  (js/Promise.
+   (fn [resolve reject]
+     (letfn [(on [[at db touched] to]
+               (let [report (d/with db (projection/tx (log/between (the-log) at to)))]
+                 (note! report)
+                 [to (:db-after report) (index/touched touched (:db-after report) (:tx-data report))]))
+             (step [[at :as so-far]]
+               (try
+                 (let [latest (log/latest (the-log))]
+                   (if (< 100 (- latest at))
+                     (js/setTimeout step 5 (on so-far (+ at 100)))
+                     ;; nothing can come in between from here
+                     (let [[_ db touched] (if (= at latest) so-far (on so-far latest))]
+                       (show! db (index/refresh index db touched))
+                       (rf/dispatch-sync [:graph/grown])
+                       (resolve nil))))
+                 (catch :default e (reject e))))]
+       (step [position db index/untouched])))))
 
 (def initial-db
-  {:events       nil     ; the whole log, in order, once it is loaded
-   :cursor       nil     ; nil = live, n = the graph as of the first n events
+  {:log          nil     ; {:latest :earliest} numbers of events, once it is open, see akashi.log
+   :cursor       nil     ; nil = live, n = the graph as of event n
    :status       {}
    :selected     nil     ; what was clicked last, anywhere
    :inspectors   inspectors/initial ; which views each takes from, see inspectors.cljc
@@ -181,22 +227,28 @@
    :look         nil     ; {:window id :commands {process-id text}} of the window zoomed in on
    :search       ""
    :focus        nil     ; [:cause | :project title] picked in the problems list
+   :growing      nil     ; {:what :done :of :shown} while there is only a part of the graph, see show-part!
    :toast        nil
    :detached     #{}})   ; panels in a window of their own
 
-(rf/reg-event-fx :session/start (fn [_ _] {:db initial-db :fx [[:graph/forget] [:graph/show [[] 0]]]}))
+(rf/reg-event-fx :session/start (fn [_ _] {:db initial-db :fx [[:graph/forget] [:graph/show 0]]}))
 
 (rf/reg-event-fx
  :session/loaded
- (fn [{:keys [db]} [_ events]]
-   {:db (assoc db :events events) :graph/show [events (count events)]}))
+ (fn [{:keys [db]} [_ latest earliest]]
+   {:db (assoc db :log {:latest latest :earliest earliest}) :fx [(when-not (:growing db) [:graph/show nil])]}))
+
+(rf/reg-event-db :graph/grows (fn [db [_ news]] (update db :growing merge news)))
+(rf/reg-event-db :graph/grown (fn [db _] (assoc db :growing nil)))
 
 (rf/reg-fx :transact transact!)
 
 (rf/reg-event-fx
  :events/recorded
  (fn [{:keys [db]} [_ events]]
-   (cond-> {:db (update db :events into events)}
+   (cond-> {:db (update db :log (fn [{:keys [earliest]}]
+                                  (let [n (:event/seq (peek events))]
+                                    {:latest n :earliest (max 1 (or earliest 0))})))}
      ;; while looking at the past the log grows but the graph stands still
      (nil? (:cursor db)) (assoc :transact (projection/tx events)))))
 
@@ -421,35 +473,34 @@
 (rf/reg-event-fx
  :timeline/seek
  (fn [{:keys [db]} [_ n]]
-   (when (and (not= n (:cursor db)) (>= n (projection/earliest (:events db))))
+   ;; there is no past yet to go to while the graph is only in part there
+   (when (and (not (:growing db)) (not= n (:cursor db)) (<= (get-in db [:log :earliest] 0) n (get-in db [:log :latest] 0)))
      {:db             (-> db (assoc :cursor n :linking nil) (update :subviews forget-views container?))
-      :fx             [(when (nil? (:cursor db)) [:graph/keep (count (:events db))])]
+      :fx             [(when (nil? (:cursor db)) [:graph/keep])]
       ;; dragging fires far faster than a long log can be replayed
       :dispatch-later {:ms 60 :dispatch [:timeline/settle n]}})))
 
 (rf/reg-event-fx
- :timeline/seek-event ; by seq, which is not a position once the log was trimmed
+ :timeline/seek-event ; one from before the start of the timeline is in its first moment
  (fn [{:keys [db]} [_ n]]
-   (let [events (:events db)]
-     {:dispatch [:timeline/seek (max (projection/earliest events)
-                                     (projection/position events n))]})))
+   {:dispatch [:timeline/seek (max (get-in db [:log :earliest] 0) n)]}))
 
 (rf/reg-event-fx
  :timeline/settle
  (fn [{:keys [db]} [_ n]]
    (when (= n (:cursor db))
-     {:graph/show [(:events db) n]})))
+     {:graph/show n})))
 
 (rf/reg-event-fx
  :timeline/live
  (fn [{:keys [db]} _]
-   {:db (-> db (assoc :cursor nil) (update :subviews forget-views container?)) :graph/show [(:events db) (count (:events db))]}))
+   (when-not (:growing db)
+     {:db (-> db (assoc :cursor nil) (update :subviews forget-views container?)) :fx [[:graph/show nil]]})))
 
 (rf/reg-event-fx
  :graph/replay ; from the start, for when the projection itself changed
  (fn [{:keys [db]} _]
-   (let [{:keys [events cursor]} db]
-     {:fx [[:graph/forget] [:graph/show [(or events []) (or cursor (count events))]]]})))
+   (when-not (:growing db) {:fx [[:graph/forget] [:graph/show (:cursor db)]]})))
 
 ;; --- Discord -----------------------------------------------------------------
 

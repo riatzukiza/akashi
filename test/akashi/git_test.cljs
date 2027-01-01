@@ -12,7 +12,7 @@
             [clojure.string :as str]))
 
 (defn- tmp [] (fs/realpathSync (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))))
-(defn- rm [d] (fs/rmSync d #js {:recursive true :force true}))
+(defn- rm [d] (store/close!) (fs/rmSync d #js {:recursive true :force true}))
 
 (defn- git! [dir & args]
   (str/trim (str (cp/execFileSync "git" (clj->js (into ["-C" dir "-c" "user.name=T" "-c" "user.email=t@example.com" "-c" "commit.gpgsign=false"
@@ -41,7 +41,7 @@
 (defn- finish [promise root done]
   (-> promise
       (.catch #(is (nil? %)))
-      (.finally (fn [] (store/open! (path/join root "empty.edn")) (rm root) (done)))))
+      (.finally (fn [] (store/open! (path/join root "empty")) (rm root) (done)))))
 
 (deftest the-head-of-git-status
   (is (= {:head "topic" :sha "abc" :upstream "origin/topic" :ahead 2 :behind 13 :changes []}
@@ -51,7 +51,7 @@
 (deftest what-is-checked-out
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from one two three] (source! root)
           dir  (clone! root from "clone")]
       (-> (git/scan dir)
@@ -90,7 +90,7 @@
 (deftest nothing-to-compare-to
   (async done
     (let [root (tmp) dir (path/join root "own")]
-      (store/open! (path/join root "events.edn"))
+      (store/open! (path/join root "journal"))
       (fs/mkdirSync dir)
       (git! dir "init" "-q" "-b" "main")
       (-> (git/scan dir)
@@ -110,7 +110,7 @@
 (deftest a-shallow-clone-cannot-be-counted
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from _ _ three] (source! root)
           dir  (clone! root from "clone" "--depth" "1")]
       (commit! dir "Mine")
@@ -132,7 +132,7 @@
 (deftest what-a-repository-pins
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from one _ three] (source! root)
           whole (path/join root "whole")
           part  (path/join whole "parts/a b")
@@ -175,7 +175,7 @@
 (deftest a-clone-that-github-is-ahead-of
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from _ _ three] (source! root)
           dir  (clone! root from "clone")
           says (fn [slug sha] (store/update! :github [(first (github/describe slug [dir] {:nameWithOwner slug :defaultBranchRef {:name "main" :target {:oid sha}}} {} {}))] []))
@@ -205,7 +205,7 @@
 (deftest git-is-asked-again-only-when-something-changed
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from one] (source! root)
           dir  (clone! root from "clone")
           exec util/exec asked (atom [])]
@@ -222,7 +222,7 @@
 (deftest one-failing-question-leaves-the-rest
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from _ _ three] (source! root)
           dir  (clone! root from "clone")
           exec util/exec error js/console.error]
@@ -245,7 +245,7 @@
 (deftest what-is-fetched-without-a-branch
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from] (source! root)
           dir  (clone! root from "clone")
           _    (git! from "checkout" "-q" "-b" "theirs")
@@ -262,7 +262,7 @@
 (deftest one-that-cannot-be-read-leaves-the-others
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from] (source! root)
           dir  (clone! root from "clone")
           lock (path/join dir ".git")

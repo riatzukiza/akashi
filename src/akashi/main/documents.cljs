@@ -39,7 +39,7 @@
   "{owner/name folders} of the repositories you have that are on GitHub."
   []
   (reduce (fn [m [slug dir]] (update m slug (fnil conj (sorted-set)) dir)) {}
-          (for [{:keys [attrs edges]} (store/resources-from :git)
+          (for [{:keys [attrs edges]} (store/resources-from :git [:repo])
                 :let  [dir (:git/repo attrs)]
                 [rel to] edges
                 :when (and dir (= "hosted at" rel))]
@@ -350,11 +350,10 @@
   [words]
   (when (seq words)
     (for [source [:github :race]
-          {:resource/keys [id kind label] :keys [attrs]} (store/resources-from source)
-          :when (#{:issue :pull-request} kind)
+          [_ id label] (store/labels-from source [:issue :pull-request])
           :let [all (str (str/lower-case label) " " id)]
           :when (every? #(str/includes? all %) words)]
-      [1 (- (or (:github/created attrs) 0)) id])))
+      [1 (- (or (get-in (store/resource id) [:attrs :github/created]) 0)) id])))
 
 (defn found
   "{:total :all} of the documents with every word of `text` in their title or path, those named
@@ -451,7 +450,7 @@
   [{:keys [files clones] :as library}]
   (let [links (into {} (keep (fn [p] (when-let [to (not-empty (links-of library p))] [p to]))) (keys files))
         all   (into #{} (mapcat val) links)
-        there (fn [id] (contains? #{nil :documents} (:source (store/resource id))))
+        there (fn [id] (contains? #{nil :documents} (store/source-of id)))
         paths (into (set (keys links)) (comp (keep id->path) (filter files/reachable?) (filter #(fs/existsSync %))) all)
         local (into {} (comp (mapcat #(files/lineage % #{:files})) (map (juxt :resource/id identity))) paths)
         web   (into {} (comp (remove id->path)

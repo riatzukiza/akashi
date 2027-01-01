@@ -1,6 +1,7 @@
 (ns akashi.windows-test
   "Several windows over the one session, without Electron."
-  (:require [akashi.main.feeds :as feeds]
+  (:require [akashi.logs :as logs]
+            [akashi.main.feeds :as feeds]
             [akashi.main.index :as index]
             [akashi.main.session :as session]
             [akashi.main.views :as views]
@@ -32,12 +33,19 @@
   (rf/reg-fx :window/open (fn [_]))
   (rf/reg-fx :command/execute (fn [_])))
 
+(def ^:private events-so-far (atom []))
+
+(defn- record! [event]
+  (swap! events-so-far conj event)
+  (rf/dispatch [:events/recorded [event]]))
+
 (defn- start! [events]
+  (reset! events-so-far (vec events))
   (stand-in!)
   (reset! shown {})
   (reset! messages [])
   (feeds/connect! receive!)
-  (session/load! (constantly events)))
+  (session/load! #(logs/growing events-so-far)))
 
 (defn- settled [] (js/Promise. (fn [resolve] (js/setTimeout resolve 150))))
 
@@ -70,6 +78,7 @@
                  (set! projection/graph (fn [events] (swap! built inc) (build events)))
                  (rf/dispatch-sync [:timeline/seek 5000])
                  (rf/dispatch-sync [:timeline/settle 5000])
+                 (swap! events-so-far conj (note 9001 "new"))
                  (rf/dispatch-sync [:events/recorded [(note 9001 "new")]])
                  (is (= 1 @built))
                  (rf/dispatch-sync [:timeline/live])
@@ -140,7 +149,7 @@
           (is (= "note:1" (get-in @shown [1 2])))
           (is (= "a" (get-in @shown [2 1 :entity :note/text])))
           (is (= "live note:1" (get-in @shown [2 3 :text])))
-          (rf/dispatch [:events/recorded [(note 3 "c")]]))
+          (record! (note 3 "c")))
        #(testing "news reaches every window"
           (is (contains? (get-in @shown [1 1 :nodes]) "note:3"))
           (is (= 3 (get-in @shown [2 2 :total])))
@@ -148,7 +157,7 @@
        #(testing "and so does a look at the past"
           (is (= #{"note:1"} (set (keys (get-in @shown [1 1 :nodes])))))
           (is (true? (get-in @shown [2 2 :past?])))
-          (rf/dispatch [:events/recorded [(note 4 "d")]]))
+          (record! (note 4 "d")))
        #(testing "which stands still while the log grows"
           (is (= #{"note:1"} (set (keys (get-in @shown [1 1 :nodes])))))
           (is (= 4 (get-in @shown [2 2 :total])))
@@ -184,7 +193,7 @@
        #(do (reset! messages [])
             (feeds/restart! (fn [] (rf/dispatch-sync [:graph/replay]))))
        #(do (is (= [] @messages))
-            (rf/dispatch [:events/recorded [(note 2 "b")]]))
+            (record! (note 2 "b")))
        #(is (= 2 (count (get-in @shown [1 1 :nodes]))))])))
 
 (deftest panels-move-out-and-back
@@ -262,7 +271,7 @@
               (rf/dispatch [:graph/toggle-kind 1 :note]))
          #(do (is (= {:nodes {} :edges {}} (part)))
               (is (= #{1} (sent)) "and none of it sent the rest again")
-              (rf/dispatch [:events/recorded [(note 3 "plum")]]))
+              (record! (note 3 "plum")))
          #(is (contains? (get-in @shown [1 2 :nodes]) "note:3") "which is kept up to date meanwhile")]))))
 
 (deftest graph-views-have-controls-of-their-own
@@ -311,7 +320,7 @@
     (is (= 2999 (count (:nodes (views/find-in db "x" {})))) "others still work")))
 
 (deftest windows-only-reach-what-is-meant-for-them
-  (is (thrown-with-msg? js/Error #"No such view" (feeds/watch! 1 1 [:events])))
+  (is (thrown-with-msg? js/Error #"No such view" (feeds/watch! 1 1 [:log])))
   (is (not (session/from-windows :command/done)))
   (is (not (session/from-windows :session/start))))
 
@@ -420,7 +429,7 @@
 (deftest filters-on-a-map-are-not-kept
   (let [views  {"window:7@1" 1 "con:94" 1 "frame:1#2" 1 "pane:3" 1 "con:Frame 2/0" 1}
         after  (fn [event]
-                 (reset! db/app-db (assoc session/initial-db :events [] :subviews views :detached #{:desktop :emacs}))
+                 (reset! db/app-db (assoc session/initial-db :log {:latest 0 :earliest 0} :subviews views :detached #{:desktop :emacs}))
                  (rf/dispatch-sync event)
                  (set (keys (:subviews @db/app-db))))]
     (is (= #{"frame:1#2" "pane:3" "con:Frame 2/0"} (after [:panel/attach :desktop])))

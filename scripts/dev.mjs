@@ -53,7 +53,7 @@ function restart(why) {
 
 // stdin is a pipe we never close, or shadow-cljs would stop watching. detached gives it
 // a process group, so that its JVM can be stopped along with it.
-const compiler = spawn(path.join(root, "node_modules/.bin/shadow-cljs"), ["watch", "main", "renderer"], {
+const compiler = spawn(path.join(root, "node_modules/.bin/shadow-cljs"), ["watch", "main", "rebuild", "renderer"], {
   cwd: root,
   stdio: "pipe",
   detached: true,
@@ -64,7 +64,7 @@ function onLine(line) {
   console.log(line);
   const build = line.match(/\[:(\w+)\] Build completed/)?.[1];
   if (build) built.add(build);
-  if (!started && built.size === 2) {
+  if (!started && built.size === 3) {
     started = true;
     say("Starting the app. Save a file to see it change; press Enter to restart.");
     launch();

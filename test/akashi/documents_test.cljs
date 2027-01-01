@@ -20,14 +20,14 @@
     (doseq [[p text] texts :let [p (path/join root p)]]
       (fs/mkdirSync (path/dirname p) #js {:recursive true})
       (fs/writeFileSync p text))
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/emit! :user [[:workspace/root-added {:path root}]])
     (reset! documents/library nil)
     {:dir dir :root root :id #(files/file-id (path/join root %))}))
 
 (defn- finish [{:keys [dir]} done]
   (reset! documents/library nil)
-  (fs/rmSync dir #js {:recursive true :force true})
+  (do (store/close!) (fs/rmSync dir #js {:recursive true :force true}))
   (done))
 
 (deftest documents-know-their-neighbours

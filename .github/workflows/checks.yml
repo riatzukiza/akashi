@@ -62,7 +62,7 @@ jobs:
           key: maven-${{ hashFiles('shadow-cljs.edn', 'package-lock.json') }}
           restore-keys: maven-
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npx shadow-cljs release main renderer --config-merge '{:compiler-options {:warnings-as-errors true}}'
+      - run: npx shadow-cljs release main rebuild renderer --config-merge '{:compiler-options {:warnings-as-errors true}}'
 
   security:
     name: Security

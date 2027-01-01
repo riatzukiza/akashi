@@ -1,11 +1,13 @@
-{:source-paths ["src" "test" "vendor"]
+{:source-paths ["src" "test" "vendor" "node_modules/@eta-mu/clio/src"]
 
  :dependencies [[reagent/reagent "2.0.1"]
                 [re-frame/re-frame "1.4.7"]
                 ;; What DataScript in vendor/ builds on, see vendor/README.md.
                 [org.clojars.tiensonqin/persistent-sorted-set "0.1.2"]
                 [io.github.tonsky/extend-clj "0.1.0"]
-                [metosin/malli "0.20.4"]]
+                [metosin/malli "0.20.4"]
+                ;; what Clio reads with
+                [borkdude/edamame "1.6.42"]]
 
  ;; Debug builds load the page from here: shadow-cljs refuses its hot-reload
  ;; socket to file:// pages.
@@ -16,6 +18,13 @@
              :main             akashi.main.core/main
              :output-to        "app/main.js"
              ;; without these names a release build finds nothing in any query
+             :compiler-options {:infer-externs :auto :externs ["datascript/externs.js"]}}
+
+  ;; what makes the graph anew, in a process of its own
+  :rebuild  {:target           :node-script
+             :main             akashi.main.rebuild/main
+             :output-to        "app/rebuild.js"
+             :devtools         {:enabled false}
              :compiler-options {:infer-externs :auto :externs ["datascript/externs.js"]}}
 
   :renderer {:target           :browser

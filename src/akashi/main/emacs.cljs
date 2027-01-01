@@ -48,7 +48,7 @@
   "The id of a path that is on the graph, or can be: whatever is open in a folder you added
   belongs there."
   [p]
-  (if (= :files (:source (store/resource (files/file-id p))))
+  (if (= :files (store/source-of (files/file-id p)))
     (files/file-id p)
     ;; a link may lead out of the folders you added
     (when-let [real (files/real-path p)]

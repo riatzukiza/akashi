@@ -170,15 +170,12 @@
 (defn- wanted
   "By repository, the commits that something on the graph leads to, like a pull request."
   []
-  (by-repo (for [source [:github :race :discord], {:keys [edges]} (store/resources-from source), [_ to] edges
-                 :when (str/starts-with? to "commit:")]
-             to)))
+  (by-repo (mapcat store/commits-from [:github :race :discord])))
 
 (defn- pinned
   "By submodule, the commits of it that the repositories around it pin."
   []
-  (by-repo (for [{:keys [edges] :resource/keys [kind]} (store/resources-from :git) :when (= :repo kind)
-                 [rel to] edges :when (= "pins" rel)]
+  (by-repo (for [{:keys [edges]} (store/resources-from :git [:repo]), [rel to] edges :when (= "pins" rel)]
              to)))
 
 (defn- fetched-at [repo]
@@ -396,15 +393,13 @@
                   (changed-files (take recent commits))))))))))))
 
 (defn- repos []
-  (->> (store/resources-from :files)
-       (filter #(= :directory (:resource/kind %)))
-       (map #(get-in % [:attrs :file/path]))
+  (->> (files/known :directory)
        (filter #(fs/existsSync (path/join % ".git")))))
 
 (defn- last-known [repo]
-  (->> (store/resources-from :git)
-       (filter #(or (= repo (get-in % [:attrs :git/repo]))
-                    (some->> (get-in % [:attrs :file/path]) (util/inside? repo))))
+  (->> (concat (store/of-repo :git repo)
+               (->> (store/resources-from :git [:file :directory])
+                    (filter #(util/inside? repo (get-in % [:attrs :file/path])))))
        (map #(dissoc % :source))))
 
 (defn poll! []

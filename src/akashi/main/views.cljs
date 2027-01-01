@@ -9,6 +9,7 @@
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.inspectors :as inspectors]
+            [akashi.log :as log]
             [akashi.main.discord :as discord]
             [akashi.main.documents :as documents]
             [akashi.main.index :as index]
@@ -152,26 +153,19 @@
 
 ;; --- app-db ------------------------------------------------------------------
 
-(doseq [k [:events :cursor :status :selected :inspections :drafts :shown :held :linking
+(doseq [k [:log :cursor :status :selected :inspections :drafts :shown :held :linking :growing
            :search :focus :toast :detached :subviews :workspaces :desktop :emacs :documents :discord :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
-(rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
+(rf/reg-sub :earliest :<- [:log] (fn [log _] (:earliest log 0)))
 
 (rf/reg-sub :live? :<- [:cursor] (fn [cursor _] (nil? cursor)))
 
 (rf/reg-sub
  :roots ; nil while the log is loading
- :<- [:events] :<- [:cursor]
- (fn [[events cursor] _]
-   (when events
-     (reduce (fn [roots {:event/keys [type data]}]
-               (case type
-                 :workspace/root-added   (conj roots (:path data))
-                 :workspace/root-removed (disj roots (:path data))
-                 roots))
-             (sorted-set)
-             (if cursor (subvec events 0 cursor) events)))))
+ :<- [:log] :<- [:cursor]
+ (fn [[log cursor] _]
+   (when log (log/roots-at (session/the-log) (or cursor (:latest log))))))
 
 ;; --- workspaces --------------------------------------------------------------
 
@@ -431,10 +425,9 @@
 
 (rf/reg-sub
  :now ; at the moment shown, so that the past looks like it did then
- :<- [:events] :<- [:cursor]
- (fn [[events cursor] _]
-   (let [n (or cursor (count events))]
-     (when (pos? n) (:event/at (nth events (dec n)))))))
+ :<- [:log] :<- [:cursor]
+ (fn [[log cursor] _]
+   (:event/at (log/event-at (session/the-log) (or cursor (:latest log 0))))))
 
 (def ^:private patience "In ms. All windows wait while a query runs." 1000)
 
@@ -724,36 +717,15 @@
   [event]
   (update event :event/data dissoc :attrs :edges))
 
-(defn- mentioned [{:keys [command] :as data}]
-  (concat (vals (select-keys data [:resource/id :about :from :to])) (vals (select-keys command [:resource/id]))))
-
-(defonce ^:private mentions (atom nil)) ; {:events those looked at, :at js/Map of id to positions}
-
-(defn- mentions-in
-  "Where in the log each id is mentioned. The log only grows, so each event is looked at once."
-  ^js [events]
-  (let [{seen :events at :at} @mentions
-        n     (count seen)
-        more? (and (pos? n) (<= n (count events))
-                   (identical? (nth seen 0) (nth events 0)) (identical? (peek seen) (nth events (dec n))))
-        ^js at (if more? at (js/Map.))]
-    (doseq [i (range (if more? n 0) (count events)), id (distinct (mentioned (:event/data (nth events i))))]
-      (if-let [^js found (.get at id)] (.push found i) (.set at id #js [i])))
-    (reset! mentions {:events events :at at})
-    at))
-
 (defn history
-  "The last events about `id` among the first `n`, newest first."
-  [events n id]
-  (->> (some-> (.get (mentions-in events) id) (.slice) (.reverse))
-       (drop-while #(>= % n))
-       (take 30)
-       (mapv #(brief (nth events %)))))
+  "The last events about `id` up to event `n`, newest first."
+  [log n id]
+  (mapv #(brief (log/event-at log %)) (log/mentions log id n 30)))
 
 (rf/reg-sub
  :resource/history
- :<- [:events] :<- [:cursor]
- (fn [[events cursor] [_ id]] (history (or events []) (or cursor (count events)) id)))
+ :<- [:log] :<- [:cursor]
+ (fn [[log cursor] [_ id]] (history (session/the-log) (or cursor (:latest log 0)) id)))
 
 ;; --- panels ------------------------------------------------------------------
 
@@ -773,21 +745,22 @@
 
 (rf/reg-sub
  :problems/groups
- :<- [:problems/by-cause] :<- [:problems/by-folder] :<- [:problems/by-project]
- (fn [[causes folders projects] _]
-   {:cause (vec causes) :folder (vec folders) :project (vec projects)}))
+ :<- [:problems/by-cause] :<- [:problems/by-folder] :<- [:problems/by-project] :<- [:growing]
+ (fn [[causes folders projects growing] _]
+   {:part? (some? growing) :cause (vec causes) :folder (vec folders) :project (vec projects)}))
 
 (rf/reg-sub
  :timeline
- :<- [:events] :<- [:cursor] :<- [:earliest]
- (fn [[events cursor earliest] _]
-   (let [total (count events)
+ :<- [:log] :<- [:cursor] :<- [:earliest] :<- [:growing]
+ (fn [[log cursor earliest growing] _]
+   (let [total (:latest log 0)
          shown (or cursor total)]
-     {:start (max 1 earliest)
+     {:growing growing
+      :start (max 1 earliest)
       :total total
       :shown shown
       :past? (some? cursor)
-      :event (when (pos? shown) (brief (nth events (dec shown))))})))
+      :event (some-> (log/event-at (session/the-log) shown) brief)})))
 
 (rf/reg-sub :inspectors/all (fn [db _] (:inspectors db)))
 

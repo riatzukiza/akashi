@@ -147,35 +147,67 @@
   [db index]
   (reset! state {:db (when index db) :index index :pending (when-not index :all) :versions nil}))
 
-(defn from-rows
-  "The same as `build`, from the rows that disk.cljs keeps. `nodes` and `links` are js iterators
-  of them. `share` gives the text that is in memory already for an equal one, if there is any."
-  [nodes links share]
+(defn- collector
+  "Takes rows one by one: all with :node!, then :linking!, then all with :link!. Then :index
+  gives what `build` does."
+  [share]
   (let [ids    (js/Map.)
         kinds  (js/Map.) ; one object for all that are equal
         one    (fn [s] (when s (or (.get kinds s) (let [k (keyword s)] (.set kinds s k) k))))
         found  (volatile! (transient {}))
-        _      (doseq [^js r (es6-iterator-seq nodes)]
-                 (let [id (share (.-id r))]
-                   (.set ids (.-e r) id)
-                   (when (.-kind r) (vswap! found assoc! id {:id id :kind (one (.-kind r)) :label (share (.-label r)) :state (one (.-state r))}))))
-        nodes  (persistent! @found)
+        nodes  (volatile! nil)
         rels   (js/Map.)
         rel-of (fn [s] (or (.get rels s) (do (.set rels s s) s)))
         edges  (volatile! (transient {}))
         drawn  (volatile! (transient {}))
         needs  (volatile! (transient #{}))]
-    (doseq [^js r (es6-iterator-seq links)]
-      (let [from (.get ids (.-f r)) to (.get ids (.-t r)) rel (rel-of (.-rel r)) origin (one (.-origin r))
-            k    (projection/edge-id origin from rel to)
-            edge {:from from :to to :rel rel :origin origin}]
-        (vswap! edges assoc! k edge)
-        (when (drawn? nodes edge) (vswap! drawn assoc! k edge))
-        (when-let [pair (required edge)] (vswap! needs conj! pair))))
-    {:nodes    (patch/stem nodes)
-     :edges    (persistent! @edges)
-     :drawn    (patch/stem (persistent! @drawn))
-     :requires (persistent! @needs)}))
+    {:node!    (fn [^js r]
+                 (let [id (share (.-id r))]
+                   (.set ids (.-e r) id)
+                   (when (.-kind r) (vswap! found assoc! id {:id id :kind (one (.-kind r)) :label (share (.-label r)) :state (one (.-state r))}))))
+     :linking! (fn [] (vreset! nodes (persistent! @found)))
+     :link!    (fn [^js r]
+                 (let [from (.get ids (.-f r)) to (.get ids (.-t r)) rel (rel-of (.-rel r)) origin (one (.-origin r))
+                       k    (projection/edge-id origin from rel to)
+                       edge {:from from :to to :rel rel :origin origin}]
+                   (vswap! edges assoc! k edge)
+                   (when (drawn? @nodes edge) (vswap! drawn assoc! k edge))
+                   (when-let [pair (required edge)] (vswap! needs conj! pair))))
+     :index    (fn []
+                 {:nodes    (patch/stem @nodes)
+                  :edges    (persistent! @edges)
+                  :drawn    (patch/stem (persistent! @drawn))
+                  :requires (persistent! @needs)})}))
+
+(defn from-rows
+  "The same as `build`, from the rows that disk.cljs keeps. `nodes` and `links` are js iterators
+  of them. `share` gives the text that is in memory already for an equal one, if there is any."
+  [nodes links share]
+  (let [{:keys [node! linking! link! index]} (collector share)]
+    (doseq [r (es6-iterator-seq nodes)] (node! r))
+    (linking!)
+    (doseq [r (es6-iterator-seq links)] (link! r))
+    (index)))
+
+(defn from-rows-slowly
+  "Resolves to that, and leaves the app room to respond in between."
+  [nodes links share]
+  (let [{:keys [node! linking! link! index]} (collector share)
+        each (fn [^js rows f]
+               (js/Promise.
+                (fn [resolve reject]
+                  ((fn step []
+                     (try
+                       (let [until (+ 15 (js/performance.now))]
+                         (loop [n 1]
+                           (let [^js row (.next rows)]
+                             (cond (.-done row) (resolve nil)
+                                   (and (zero? (mod n 100)) (< until (js/performance.now))) (do (f (.-value row)) (js/setTimeout step 5))
+                                   :else (do (f (.-value row)) (recur (inc n)))))))
+                       (catch :default e (reject e))))))))]
+    (-> (each nodes node!)
+        (.then (fn [] (linking!) (each links link!)))
+        (.then index))))
 
 (defn of
   "The index for `db`, which is what the connection holds by now."

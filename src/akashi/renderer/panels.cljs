@@ -125,11 +125,12 @@
                 label]])])]))
 
 (defn- problems []
-  (let [{causes :cause folders :folder projects :project} (<sub [:problems/groups])
+  (let [{causes :cause folders :folder projects :project part? :part?} (<sub [:problems/groups])
         failing  (reduce + (map :failing causes))]
     (when (seq causes)
       [:section.problems
-       [:h2 (if (pos? failing) (str "Problems, " failing " failing now") "Problems")]
+       [:h2 (if (pos? failing) (str "Problems, " failing " failing now") "Problems")
+        (when part? " so far")]
        [:ul (for [g causes] ^{:key (:title g)} [problem-group :cause g])]
        (when (seq folders)
          [:<>
@@ -521,10 +522,24 @@
 
 ;; --- bottom: time ------------------------------------------------------------
 
+(defn- growing
+  "In place of the timeline while only a part of the graph is there."
+  [{:keys [what done of shown]}]
+  [:footer.timeline
+   [:progress (cond-> {:aria-label what} (and done of) (assoc :max of :value done))]
+   [:div.timeline-text
+    [:span.grow what]
+    [:span.count (if (and shown (pos? shown))
+                   (str (.toLocaleString shown "en") " things are here so far")
+                   "The first things will be here soon")]
+    [detach-button :timeline]]])
+
 (defn- timeline []
   (r/with-let [draft (r/atom nil) ; where you are dragging to, ahead of the main process
                settle! #(reset! draft nil)]
-    (when-let [{:keys [start total shown past? event]} (<sub [:timeline])]
+    (when-let [{:keys [start total shown past? event] now :growing} (<sub [:timeline])]
+     (if now
+      [growing now]
       [:footer.timeline {:class (when past? "past")}
        [:input {:type          "range"
                 :min           start
@@ -546,7 +561,7 @@
         [:span.count (str shown " of " total " events")]
         (when past?
           [:button {:on-click #(dispatch! [:timeline/live])} "Return to now"])
-        [detach-button :timeline]]])))
+        [detach-button :timeline]]]))))
 
 ;; --- anywhere ----------------------------------------------------------------
 

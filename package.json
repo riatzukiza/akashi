@@ -6,9 +6,10 @@
   "description": "An event-sourced graph of local resources and what you know about them",
   "main": "app/main.js",
   "scripts": {
+    "postinstall": "node scripts/lock.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "electron .",
-    "build": "node scripts/pdf.mjs && shadow-cljs release main renderer",
+    "build": "node scripts/pdf.mjs && shadow-cljs release main rebuild renderer",
     "test": "shadow-cljs compile test && node out/test.js"
   },
   "dependencies": {
@@ -31,6 +32,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
+    "@eta-mu/clio": "github:open-hax/clio#7eea9df460c4d6effd408c632f222e25e925e174",
     "@lezer/highlight": "^1.2.5",
     "@lezer/markdown": "^1.8.3",
     "@mozilla/readability": "^0.6.0",

@@ -150,26 +150,23 @@
 
 (deftest trimming-never-changes-the-graph
   (dotimes [_ 150]
-    (let [log     (random-log 40)
-          cutoff  (+ 2 (rand-int 38))
-          trimmed (p/trim log cutoff)
+    (let [log    (random-log 40)
+          trim   (fn [log through]
+                   (let [[old recent] (split-with #(<= (:event/seq %) through) log)
+                         stay (p/needed old recent)]
+                     (vec (concat (filter #(.has stay (:event/seq %)) old) recent))))
+          cut    (+ 1 (rand-int 38))
+          later  (min 39 (+ cut 5))
           ;; a second pass over an already trimmed log, later on
-          again   (when trimmed (p/trim trimmed (min 40 (+ cutoff 5))))
-          ;; the graph after each prefix, built one event at a time
-          graphs  (fn [log] (mapv visible (reductions #(p/replay %1 [%2]) p/empty-db log)))
-          full    (graphs log)]
-      (doseq [t (remove nil? [trimmed again])]
-        (event/check (first t))
-        (let [short (graphs t)
-              upto  #(max (:event/seq (t (dec %))) (get-in t [0 :event/data :through]))]
-          (is (every? #(= (short %) (full (upto %))) (range (p/earliest t) (inc (count t))))
-              (pr-str cutoff log)))
+          once   (trim log cut)
+          again  (trim once later)
+          at     (fn [log n] (visible (p/replay p/empty-db (take-while #(<= (:event/seq %) n) log))))]
+      (doseq [[short from] [[once cut] [again later]]]
+        (is (every? #(= (at short %) (at log %)) (range from 41)) (pr-str cut log))
         (is (= (filter #(= :user (:event/source %)) log)
-               (filter #(= :user (:event/source %)) t)))
-        (is (= (count log) (+ (dec (count t)) (get-in t [0 :event/data :dropped]))))))))
+               (filter #(= :user (:event/source %)) short)))))))
 
-(deftest nothing-to-trim
-  (is (nil? (p/trim [] 100)))
-  (is (nil? (p/trim (events (observed "f:a" {} #{})) 9999)) "the newest event stays")
-  (is (= 0 (p/earliest [])))
-  (is (= 1 (p/earliest (events (observed "f:a" {} #{}))))))
+(deftest nothing-superseded-stays
+  (let [log (mapv #(assoc (event/check {:event/seq % :event/at 1 :event/source :files :event/type :resource/observed
+                                        :event/data (second (observed "f:a" {:file/size %} #{}))}) :event/seq %) (range 1 9))]
+    (is (= [8] (vec (js/Array.from (p/needed log [])))))))

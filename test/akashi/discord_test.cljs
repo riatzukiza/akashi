@@ -39,11 +39,11 @@
 
 (defn- in-tmp [f]
   (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (messages/close!)
     (messages/open! (path/join dir "discord" "messages.db"))
     (.finally (.then (js/Promise.resolve) #(f dir))
-              #(do (messages/close!) (fs/rmSync dir #js {:recursive true :force true})))))
+              #(do (messages/close!) (do (store/close!) (fs/rmSync dir #js {:recursive true :force true}))))))
 
 (defn- list! [channels]
   (messages/keep-guild! {:id "1" :name "Home"})

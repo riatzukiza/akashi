@@ -141,23 +141,23 @@
 
 (deftest commits-in-a-clone-are-linked-there
   (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :git [(store/snapshot "commit:/w/n#abc" :commit "abc" {} [])])
     (let [all (described) pr (first (filter #(= :pull-request (:resource/kind %)) all))]
       (is (= ["commit:o/n#def"] (map :resource/id (filter #(= :commit (:resource/kind %)) all))))
       (is (= #{"commit:/w/n#abc" "commit:/w/n#def" "commit:o/n#def"}
              (set (for [[rel to] (:edges pr) :when (= "has commit" rel)] to)))))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest nothing-disappears-while-history-is-read
   (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))
         pr  (fn [n title] (store/snapshot (str "pr:o/n#" n) :pull-request title {:github/repo "o/n"} []))
         all (fn [left] (into #{} (map :resource/label) (github/with-unread "o/n" left [(pr 1 "new")])))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :github [(pr 1 "old") (pr 2 "open") (store/snapshot "pr:x/y#3" :pull-request "elsewhere" {:github/repo "x/y"} [])])
     (is (= #{"new" "open"} (all 5)))
     (is (= #{"new"} (all 0)))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest what-changes-without-an-update-is-laid-over
   (let [thread (fn [id done?] {:id id :isResolved done? :path "a"})]
@@ -185,12 +185,12 @@
         pull (fn [answer] (first (github/describe-pull "o/n" [] {:number 1 :title "t" :state "OPEN"
                                                                  :mergeable answer})))
         flag #(get-in % [:attrs :github/conflicting?])]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (is (nil? (flag (pull "UNKNOWN"))))
     (store/reconcile! :github [(pull "CONFLICTING")])
     (is (true? (flag (pull "UNKNOWN"))))
     (is (nil? (flag (pull "MERGEABLE"))))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest what-a-pull-request-waits-for
   (let [ruled {:checks #{"Test"} :threads? true}]
@@ -348,7 +348,7 @@
                      (reset! @#'github/asked {:repos nil :at 0})
                      (.then (github/poll! (fn [& s] (reset! status s))) #(subvec (store/events) n))))
           gh     (gh-with pulls fails asked)]
-      (store/open! (path/join dir "events.edn"))
+      (store/open! (path/join dir "journal"))
       (conversations/open! (path/join dir "github"))
       (store/reconcile! :git [(store/snapshot "repo:/w/n" :repo "n" {:git/repo "/w/n"} [["hosted at" "github:o/n"]])])
       (set! util/exec (fn ([p args] (gh p args)) ([p args _] (gh p args))))
@@ -390,7 +390,7 @@
           (.finally (fn []
                       (set! util/exec exec)
                       (conversations/open! nil)
-                      (fs/rmSync dir #js {:recursive true})
+                      (do (store/close!) (fs/rmSync dir #js {:recursive true}))
                       (done)))))))
 
 (deftest only-github-pages-are-opened
@@ -409,10 +409,10 @@
         from  (fn [head]
                 (let [pull {:number 1 :title "x" :state "MERGED" :viewerDidAuthor true :headRefName head :baseRefName "main" :headRefOid "abc"}]
                   (set (keep (fn [[rel to]] (when (= "comes from" rel) to)) (:edges (first (github/describe-pull "o/n" ["/w/n" "/w/fork"] pull)))))))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :git (for [[clone sha] [["/w/n" "other"] ["/w/fork" "abc"]]]
                              (store/snapshot (str "branch:" clone "#main") :branch "main" {} [["points to" (str "commit:" clone "#" sha)]])))
     (is (= #{"branch:/w/n#fix" "branch:/w/fork#fix"} (from "fix")))
     (is (= #{"branch:/w/fork#main"} (from "main")) "from a fork, so not any branch of that name")
-    (store/open! (path/join dir "empty.edn"))
-    (fs/rmSync dir #js {:recursive true})))
+    (store/open! (path/join dir "empty"))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))

@@ -202,7 +202,7 @@
                                           (when review [["part of" (review-id review)]]) c)))))))
 
 (defn- in-clone? [clones sha]
-  (some #(= :git (:source (store/resource (str "commit:" % "#" sha)))) clones))
+  (some #(= :git (store/source-of (str "commit:" % "#" sha))) clones))
 
 (defn- lone-commit-id [slug sha] (str "commit:" slug "#" sha))
 
@@ -650,14 +650,13 @@
   []
   (reduce (fn [m [slug dir]] (update m slug (fnil conj []) dir))
           (sorted-map)
-          (sort (for [{:keys [edges attrs]} (store/resources-from :git)
+          (sort (for [{:keys [edges attrs]} (store/resources-from :git [:repo])
                       [rel to] edges
                       :when (= "hosted at" rel)]
                   [(subs to (count "github:")) (:git/repo attrs)]))))
 
 (defn- last-known [slug]
-  (->> (store/resources-from :github)
-       (filter #(= slug (get-in % [:attrs :github/repo])))
+  (->> (store/of-repo :github slug)
        (map #(dissoc % :source))))
 
 (defn with-unread

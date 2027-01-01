@@ -262,6 +262,14 @@
     (run! #(fold! entities %) events)
     (->db entities)))
 
+(defn part
+  "A graph of a part of what there is, which can be added to. Same use of events as `graph`."
+  []
+  (js/Map.))
+
+(defn add! "Folds events into a `part`." [entities events] (run! #(fold! entities %) events))
+(defn part->db [entities] (->db entities))
+
 (def facts-query
   '[:find ?a ?v :in $ ?id :where [?e :resource/id ?id] [?e ?a ?v]])
 
@@ -274,72 +282,31 @@
 
 ;; --- trimming ----------------------------------------------------------------
 
-(defn trim
-  "Drops events from before `cutoff` (ms) that no longer matter, or returns nil if
-  there are none. Everything the user did stays. Of what adapters saw, the latest
-  observation of each resource that still existed stays, and also the last sighting
-  and removal of those the user recorded something about.
-  Replaying the result gives the same graph at the cutoff and at any later point."
-  [events cutoff]
-  (let [marker     (when (= :log/trimmed (:event/type (first events))) (first events))
-        events     (if marker (rest events) events)
-        [old more] (split-with #(< (:event/at %) cutoff) events)
-        ;; the newest event always stays, since numbering continues from it
-        [old more] (if (seq more) [old more] [(butlast old) (take-last 1 old)])
-        user?      #(= :user (:event/source %))
-        known      (into #{}
-                         (comp (filter user?)
-                               (mapcat #(vals (select-keys (:event/data %)
-                                                           [:resource/id :about :from :to]))))
-                         events)
-        needed     (reduce (fn [m {:event/keys [type data] :as e}]
-                             (let [id (:resource/id data)]
-                               (cond
-                                 (user? e)                  m
-                                 (= :resource/observed type) (assoc m id [e])
-                                 (known id)                  (update m id #(conj (vec (take 1 %)) e))
-                                 :else                       (dissoc m id))))
-                           {} old)
-        needed     (into #{} (comp cat (map :event/seq)) (vals needed))
-        kept       (filter #(or (user? %) (needed (:event/seq %))) old)
-        dropped    (- (count old) (count kept))]
-    (when (pos? dropped)
-      (into [{:event/seq    0
-              :event/at     cutoff
-              :event/source :log
-              :event/type   :log/trimmed
-              :event/data   {:through (:event/seq (last old))
-                             :dropped (+ dropped (get-in marker [:event/data :dropped] 0))}}]
-            cat [kept more]))))
-
-(defn position
-  "How many events at the start of the log have a seq up to and including `n`."
-  [events n]
-  (count (take-while #(<= (:event/seq %) n) events)))
-
-(defn earliest
-  "The first position on the timeline where the whole graph is still known."
-  [events]
-  (let [{:event/keys [type data]} (first events)]
-    (if (= :log/trimmed type)
-      (position events (:through data))
-      (min 1 (count events)))))
-
-;; --- what adapters diff against (main) ---------------------------------------
-
-(def empty-known {:roots #{} :resources {}})
-
-(defn track
-  "Main's own, much smaller fold: watched roots and the last snapshot of each
-  live resource. Notes are included so that commands can look them up."
-  [known {:event/keys [type source data]}]
-  (let [id (:resource/id data)]
-    (case type
-      :workspace/root-added   (update known :roots conj (:path data))
-      :workspace/root-removed (update known :roots disj (:path data))
-      :resource/observed      (assoc-in known [:resources id] (assoc data :source source))
-      :knowledge/note-added   (assoc-in known [:resources id]
-                                        {:resource/id id :resource/kind :note :source source})
-      (:resource/removed
-       :knowledge/note-removed) (update known :resources dissoc id)
-      known)))
+(defn needed
+  "The numbers of the events among `old` that have to stay, as a js/Set, when `recent` are those
+  after them. Everything the user did stays. Of what adapters saw, the latest observation of
+  each resource that still existed stays, and also the last sighting and removal of those the
+  user recorded something about.
+  Replaying what is left gives the same graph after the last of `old` and at any later point."
+  [old recent]
+  (let [user?  #(= :user (:event/source %))
+        known  (js/Set.)
+        latest (js/Map.) ; of each id its [observed removed], of which either may be missing
+        stay   (js/Set.)
+        note!  (fn [_ {:event/keys [data] :as e}]
+                 (when (user? e)
+                   (doseq [id (vals (select-keys data [:resource/id :about :from :to]))] (.add known id))))]
+    (reduce note! nil old)
+    (reduce note! nil recent)
+    (reduce (fn [_ {:event/keys [seq type data] :as e}]
+              (let [id (:resource/id data)]
+                (cond
+                  (user? e)                   (.add stay seq)
+                  (= :resource/observed type) (.set latest id [seq])
+                  (nil? id)                   nil
+                  (.has known id)             (.set latest id (conj (vec (take 1 (.get latest id))) seq))
+                  :else                       (.delete latest id))
+                nil))
+            nil old)
+    (.forEach latest (fn [seqs] (doseq [n seqs] (.add stay n))))
+    stay))

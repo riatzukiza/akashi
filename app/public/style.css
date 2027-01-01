@@ -262,7 +262,7 @@ pre {
 
 .timeline { padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
 .timeline.past { background: #2b2415; }
-.timeline input { width: 100%; margin: 0; }
+.timeline input, .timeline progress { width: 100%; margin: 0; }
 .timeline-text { display: flex; align-items: center; gap: 12px; min-height: 28px; }
 
 .banner {

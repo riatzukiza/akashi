@@ -79,7 +79,7 @@
                             (is (= 29 (:cost a)) "as it was changed since")
                             (is (= (dissoc (second found) :cost) (dissoc a :cost)) "and still from when it was added")))))
           (.catch #(is (nil? %)))
-          (.then (fn [] (fs/rmSync dir #js {:recursive true}) (done)))))))
+          (.then (fn [] (do (store/close!) (fs/rmSync dir #js {:recursive true})) (done)))))))
 
 (deftest cases-in-titles
   (is (= "ML018-2" (race/case-in "ML018-2 (v1): improve cost 140 -> 138 [WREN]")))
@@ -182,7 +182,7 @@
         (write! (path/join dir (str n ".txt")) "x") (git! "add" "-A") (git! "commit" "-q" "-m" (str n)))
       (js-delete js/process.env "GIT_COMMITTER_DATE")
       (git! "branch" "old" "HEAD~31")
-      (store/open! (path/join (tmp) "events.edn"))
+      (store/open! (path/join (tmp) "journal"))
       (store/reconcile! :race [(store/snapshot "solution:a" :solution "a" {} [["merged as" (str "commit:" dir "#" (git! "commit-tree" "-p" "main~32" "-m" "loose" "main~31^{tree}"))]
                                                                               ["merged as" (str "commit:" dir "#" (str/join (repeat 40 "0")))]])])
       (-> (git/scan dir)
@@ -196,7 +196,7 @@
                      (is (= #{"main" "old"} (set (map :resource/label (filter #(= :branch (:resource/kind %)) found))))))
                    (store/reconcile! :race [])))
           (.catch #(is (nil? %)))
-          (.then (fn [] (fs/rmSync dir #js {:recursive true}) (done)))))))
+          (.then (fn [] (do (store/close!) (fs/rmSync dir #js {:recursive true})) (done)))))))
 
 (deftest who-is-at-it
   (let [minute 60000 now (* 1000 minute)
@@ -210,25 +210,25 @@
 (deftest github-has-the-last-word
   (let [dir (tmp) id "issue:x#1"
         s   #(store/snapshot id :issue % {} [])]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :race (store/unclaimed :race [(s "old")]))
     (store/reconcile! :github [(s "new")])
     (is (empty? (store/unclaimed :race [(s "old")])))
     (store/reconcile! :race [])
     (is (= "new" (:resource/label (store/resource id))))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest what-was-merged-costs-what-it-says
   (let [dir  (tmp)
         pull (fn [n state] (store/snapshot (str "pr:x#" n) :pull-request "x"
                                            {:github/repo standings/agents :github/branch "b" :github/state state :github/number n}
                                            [["changes" (str "file:/c/submissions/O02/v1/a" n "-35/candidate.sbean")]]))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :github [(pull 1 "open") (pull 2 "merged") (pull 3 "closed")])
     (is (= {"solution:O02/v1/a1-35" 35 "solution:O02/v1/a2-35" nil} (update-vals (@#'race/pulls) :cost))
         "a name will do for a claim, not for a record")
-    (store/open! (path/join dir "empty.edn"))
-    (fs/rmSync dir #js {:recursive true})))
+    (store/open! (path/join dir "empty"))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest the-same-record-everywhere
   (let [all (for [id ["b" "a"]] (solution id 31 :state "merged" :at 1))]
@@ -243,7 +243,7 @@
     (write! (at "notes.md") "- **Method:** beam search\n")
     (is (= [["beam search"] ["metadata.json" "notes.md"]] ((juxt :methods :parts) (read))))
     (@#'race/staged [])
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest only-its-own-site-is-opened
   (is (race/url {:attrs {:race/url "https://racetozero.dev/races/O02/"}}))

@@ -9,6 +9,7 @@
   (:require ["fs" :as fs]
             ["node:sqlite" :refer [DatabaseSync]]
             ["zlib" :as zlib]
+            [akashi.log :as log]
             [akashi.main.index :as index]
             [akashi.projection :as projection]
             [cognitect.transit :as transit]
@@ -58,7 +59,7 @@
         (swap! open assoc-in [:asked sql] s)
         s)))
 
-(defn- write! [sql & args]
+(defn- put! [sql & args]
   (let [^js s (statement sql)] (.apply (.-run s) s (into-array args))))
 
 (defn- ^js one [sql & args]
@@ -99,8 +100,8 @@
   (.forEach waiting
             (fn [^js data addr]
               (if (> addr 1)
-                (write! "insert or replace into pages values (?, ?, ?)" addr (.-inside data) (.-body data))
-                (write! "insert or replace into about values (?, ?)" (str "part " addr) (transit/write writer data))))))
+                (put! "insert or replace into pages values (?, ?, ?)" addr (.-inside data) (.-body data))
+                (put! "insert or replace into about values (?, ?)" (str "part " addr) (transit/write writer data))))))
 
 (defn- in-use
   "A js/Set of the addresses of all pages that the saved graph consists of. Only pages with
@@ -123,7 +124,7 @@
   (let [used (in-use)
         gone (into [] (comp (map (fn [^js row] (.-addr row))) (remove #(.has used %)))
                    (.all (statement "select addr from pages")))]
-    (doseq [addr gone] (write! "delete from pages where addr = ?" addr))
+    (doseq [addr gone] (put! "delete from pages where addr = ?" addr))
     (count gone)))
 
 ;; --- rows --------------------------------------------------------------------
@@ -136,17 +137,17 @@
   [facts e]
   (let [{:resource/keys [id kind label state] :edge/keys [from to rel origin] k :edge/id} facts]
     (if id
-      (write! "insert or replace into nodes values (?, ?, ?, ?, ?)" e id (some-> kind name) label (some-> state name))
-      (write! "delete from nodes where e = ?" e))
+      (put! "insert or replace into nodes values (?, ?, ?, ?, ?)" e id (some-> kind name) label (some-> state name))
+      (put! "delete from nodes where e = ?" e))
     (if k
-      (write! "insert or replace into links values (?, ?, ?, ?, ?)" e from rel to (name origin))
-      (write! "delete from links where e = ?" e))))
+      (put! "insert or replace into links values (?, ?, ?, ?, ?)" e from rel to (name origin))
+      (put! "delete from links where e = ?" e))))
 
 (defn- facts-at [db e] (into {} (map (juxt :a :v)) (d/datoms db :eavt e)))
 
 (defn- put-all-rows! [db]
-  (write! "delete from nodes")
-  (write! "delete from links")
+  (put! "delete from nodes")
+  (put! "delete from links")
   (let [[e facts] (reduce (fn [[at facts] {:keys [e a v]}]
                             (if (= at e)
                               [at (if (told-by a) (assoc! facts a v) facts)]
@@ -170,7 +171,7 @@
 (defn- ours? [db] (and (some? (:storage @open)) (identical? (:storage @open) (d/storage db))))
 
 (defn- about [k] (some-> (one "select v from about where k = ?" k) .-v))
-(defn- about! [k v] (write! "insert or replace into about values (?, ?)" k (str v)))
+(defn- about! [k v] (put! "insert or replace into about values (?, ?)" k (str v)))
 
 (defn- write-all!
   "What is waiting, the rows, and what it is all about."
@@ -189,7 +190,7 @@
       sweep?)))
 
 (defn save!
-  "Has `db` on disk, which is the graph after `event`. What is there already isn't written
+  "Has `db` on disk, which is the graph as of `event`. What is there already isn't written
   again. `sweep?` when no earlier graph is in use any more, whose pages may then go."
   [db event {:keys [sweep?]}]
   (when (and @open
@@ -220,44 +221,44 @@
 ;; --- loading -----------------------------------------------------------------
 
 (defn- position
-  "How many events of the log the saved graph has in it, or nil if it is of another log. Those
-  before it may have been trimmed since."
-  [events]
-  (let [n  (js/Number (or (about "seq") -1))
-        at (js/Number (or (about "at") -1))
-        {:event/keys [type data]} (first events)
-        ;; from the end, as it is mostly near there
-        i  (loop [i (dec (count events))] (if (and (<= 0 i) (< n (:event/seq (nth events i)))) (recur (dec i)) i))
-        e  (when (<= 0 i) (nth events i))]
-    (when (and e (<= 0 n)
-               (if (= n (:event/seq e))
-                 (= at (:event/at e))
-                 (and (= :log/trimmed type) (<= n (:through data)))))
-      (inc i))))
+  "As of which event the saved graph is, or nil if it is of another log, or from so long ago
+  that events after it were dropped since."
+  [log]
+  (let [n (js/Number (or (about "seq") 0))]
+    (when (and (pos? n) (>= n (log/earliest log))
+               (= (js/Number (about "at")) (:event/at (log/event-at log n))))
+      n)))
 
-(defn- shared
-  "Ids and labels read from the disk would each be there twice, as the log has them too."
-  [events]
-  (let [texts (js/Map.)
-        put!  (fn [text] (when (string? text) (.set texts text text)))]
-    (doseq [{{:resource/keys [id label]} :event/data} events] (put! id) (put! label))
-    (fn [text] (or (.get texts text) text))))
+(defn- once-each
+  "Ids and labels are in several of what is read. Here those that are equal are one text."
+  []
+  (let [texts (js/Map.)]
+    (fn [text] (or (.get texts text) (do (.set texts text text) text)))))
 
-(defn saved
-  "The graph that was saved, as {:position :db :index}, or nil when there is none of any use,
-  which one is that lacks more than `near` events."
-  [events near]
+(defn- saved-with [log near from-rows]
   (when (and @open (= made-by (about "made by")))
-    (when-let [n (when-let [n (position events)] (when (<= (- (count events) n) near) n))]
+    (when-let [n (when-let [n (position log)] (when (<= (- (log/latest log) n) near) n))]
       (let [store (new-storage)
             db    (d/restore store)]
         (swap! open assoc :storage store :saved db)
         (reset! rows {:db db :ids #{}})
         {:position n
          :db       db
-         :index    (index/from-rows (.iterate (statement "select e, id, kind, label, state from nodes"))
-                                    (.iterate (statement "select f, rel, t, origin from links"))
-                                    (shared events))}))))
+         :index    (from-rows (.iterate (statement "select e, id, kind, label, state from nodes"))
+                              (.iterate (statement "select f, rel, t, origin from links"))
+                              (once-each))}))))
+
+(defn saved
+  "The graph that was saved, as {:position :db :index}, or nil when there is none of any use,
+  which one is that lacks more than `near` events."
+  [log near]
+  (saved-with log near index/from-rows))
+
+(defn saved-slowly
+  "Resolves to that, and leaves the app room to respond meanwhile. Nothing may be saved until then."
+  [log near]
+  (let [{:keys [index] :as found} (saved-with log near index/from-rows-slowly)]
+    (if found (.then index #(assoc found :index %)) (js/Promise.resolve nil))))
 
 (defn close! []
   (some-> ^js (:db @open) .close)
@@ -283,6 +284,22 @@
   (try (try-open! file)
        (catch :default _ (remove-files! file) (try-open! file)))
   nil)
+
+(defn write!
+  "A graph to a file of its own, which `take!` can take from another process."
+  [file db event]
+  (remove-files! file)
+  (open! file)
+  (save! db event {})
+  (close!))
+
+(defn take!
+  "Goes on with the graph in the file `made`, in place of that in `file`."
+  [file made]
+  (close!)
+  (remove-files! file)
+  (fs/renameSync made file)
+  (open! file))
 
 (defn start-over!
   "For when what was saved turned out to be of no use."

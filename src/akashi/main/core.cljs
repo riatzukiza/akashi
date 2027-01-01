@@ -1,11 +1,14 @@
 (ns akashi.main.core
   (:require ["electron" :refer [app dialog shell]]
+            ["fs" :as fs]
             ["path" :as path]
             ["process" :as process]
             [akashi.desktop :as desktop]
             [akashi.graphs :as graphs]
             [akashi.inspectors :as inspectors]
+            [akashi.log :as log]
             [akashi.main.activity :as activity]
+            [akashi.main.background :as background]
             [akashi.main.commands :as commands]
             [akashi.main.conversations :as conversations]
             [akashi.main.deps :as deps]
@@ -22,6 +25,8 @@
             [akashi.main.i3 :as i3]
             [akashi.main.index :as index]
             [akashi.main.messages :as messages]
+            [akashi.main.old-log :as old-log]
+            [akashi.main.partial :as partial]
             [akashi.main.processes :as processes]
             [akashi.main.race :as race]
             [akashi.main.remote :as remote]
@@ -30,6 +35,8 @@
             [akashi.main.util :as util]
             [akashi.main.windows :as windows]
             [akashi.projection :as projection]
+            [cljs.reader :as reader]
+            [clojure.string :as str]
             [re-frame.core :as rf]
             [re-frame.db :as db]))
 
@@ -241,7 +248,7 @@
     (activity/stop!)
     (files/stop!)
     (windows/listen!)
-    (feeds/restart! #(when (session/outdated?) (rf/dispatch-sync [:graph/replay])))
+    (feeds/restart! #(when (and (not (session/growing?)) (session/outdated?)) (rf/dispatch-sync [:graph/replay])))
     (start-adapters!)
     (start-recording!)))
 
@@ -266,47 +273,140 @@
   "So that the next start goes on from here. Not while you look at the past: what was there
   before is still right, only older."
   []
-  (let [{:keys [events cursor]} @db/app-db]
-    (when (and (seq events) (nil? cursor))
+  (let [{:keys [log cursor]} @db/app-db]
+    (when (and (pos? (:latest log 0)) (nil? cursor) (not (session/growing?)))
       (try
+        (store/seal!)
         (index/of @session/graph) ; while what changed is still in memory
         (session/forget-earlier!)
-        (disk/save! @session/graph (peek events) {:sweep? true})
+        (disk/save! @session/graph (log/event-at (store/log) (:latest log)) {:sweep? true})
         (catch :default e ; the log has it all
           (rf/dispatch [:toast/error (str "The graph can't be saved, so the next start takes longer: " (ex-message e))]))))))
 
+;; A long log takes minutes to take over, or to make a graph of. That happens in another
+;; process, and meanwhile you have a part of the graph to go on with.
+
+(defn- data [file] (path/join (.getPath app "userData") file))
+(defn- grows! [news] (rf/dispatch [:graph/grows news]))
+
+(defonce ^:private part (atom nil)) ; see akashi.main.partial, nil when all of the graph is there
+
+(defn- part! [file] (when-not @part (reset! part (partial/start! file #(session/show-part! %1 %2)))))
+
+(defn- in-background!
+  "Tells how far `job` is as `what`. Calls `f` with anything else it tells."
+  [job args what f]
+  (grows! {:what what :done nil :of nil})
+  (let [last (volatile! 0)]
+    (background/start! job args
+                     (fn [^js message]
+                       (if-not (.-of message)
+                         (f message)
+                         (when (< 300 (- (js/Date.now) @last))
+                           (vreset! last (js/Date.now))
+                           (grows! {:done (.-done message) :of (.-of message)})))))))
+
+(def ^:private long-log "In bytes. What is shorter takes a second or so, and needs no other process." 8000000)
+
+(defn- open-log!
+  "Resolves to the log. First takes over one from before it was a journal, and has what is known
+  go up to its end."
+  []
+  (let [old    (data "events.edn")
+        dir    (data "journal")
+        to-do? (old-log/to-do? old dir)
+        known! (fn [^js message] (when-let [file (.-known message)] (part! file)))]
+    (-> (cond
+          (store/open?) (js/Promise.resolve nil)
+          (and to-do? (< long-log (.-size (fs/statSync old))))
+          (in-background! "take over" [old dir] "Taking over your log, which happens once" known!)
+          to-do? (old-log/take-over! old dir)
+          (store/far-behind? dir)
+          ;; if that fails, opening it does the same
+          (.catch (in-background! "catch up" [dir] "Going through your log" known!) #(js/console.error %))
+          :else (js/Promise.resolve nil))
+        (.then (fn []
+                 ;; before anything here writes to it
+                 (when-let [{:keys [complete!]} @part]
+                   (complete! (str dir "-known.db")))
+                 (old-log/clean-up! dir) ; also what an earlier start left
+                 (when-not (store/open?) (store/open! dir))
+                 (store/log))))))
+
+(defn- make-graph!
+  "Writes the graph to disk and resolves to it. What was made goes from memory first."
+  [log]
+  (let [n (log/latest log)]
+    (disk/start-over!)
+    (disk/save! (projection/graph (log/upto log n)) (log/event-at log n) {})
+    (.then (js/Promise. (fn [resolve] (js/setTimeout resolve 50))) #(disk/saved log session/near))))
+
+(defn- can't-save! [e]
+  (js/console.error "The graph can't be saved" e)
+  (disk/close!)
+  nil)
+
 (defn- saved-graph
   "The graph on disk. If there is none of use it is written first, and then read like any
-  other: a large one and all that is made from it don't fit in memory together. Without a disk
-  that can be written it is made in memory, as the promise then gives nil."
-  [events]
-  (let [load #(disk/saved events session/near)]
-    (-> (js/Promise. (fn [resolve]
-                       (disk/open! (path/join (.getPath app "userData") "graph.db"))
-                       (resolve (try (load) (catch :default e (js/console.error "The saved graph can't be used" e))))))
-        (.then (fn [found]
-                 (or found
-                     (when (seq events)
-                       (disk/start-over!)
-                       (disk/save! (projection/graph events) (peek events) {})
-                       ;; what was made goes from memory once this function is done
-                       (.then (js/Promise. (fn [resolve] (js/setTimeout resolve 50))) load)))))
+  other: a large one and all that is made from it don't fit in memory together. For a long log
+  the promise gives :later, see `complete-graph!`. Without a disk that can be written it is made
+  in memory, as the promise then gives nil."
+  [log]
+  (-> (js/Promise. (fn [resolve]
+                     (disk/open! (data "graph.db"))
+                     (resolve (try (disk/saved log session/near)
+                                   (catch :default e (js/console.error "The saved graph can't be used" e))))))
+      (.then (fn [found]
+               (cond
+                 found (do (when-let [{:keys [stop!]} @part] (stop!) (reset! part nil))
+                           (rf/dispatch-sync [:graph/grown])
+                           found)
+                 (or @part (< long-log (store/size))) :later
+                 (pos? (log/latest log)) (make-graph! log))))
+      (.catch can't-save!)))
+
+(defn- complete-graph!
+  "Has all of the graph made, and then shown in place of a part of it."
+  []
+  (let [dir   (data "journal")
+        file  (data "graph.db")
+        ;; one that outlived its app may still be writing to another
+        made  (str file "." (.-pid process) ".partial")
+        known (str dir "-known.db")]
+    (doseq [left (fs/readdirSync (data "")) :when (and (str/starts-with? left "graph.db.") (str/includes? left ".partial"))]
+      (fs/rmSync (data left) #js {:force true}))
+    (part! known)
+    ((:complete! @part) known)
+    (-> (in-background! "graph" [dir made] "Making your graph. The timeline comes with it"
+                        (fn [^js message]
+                          (when-let [text (.-written message)] ((:written! @part) (reader/read-string text)))))
+        (.then (fn []
+                 (disk/take! file made)
+                 ;; however much has happened since
+                 (disk/saved-slowly (store/log) ##Inf)))
+        (.then (fn [found] (or found (throw (js/Error. "It doesn't belong to this log")))))
         (.catch (fn [e]
-                  (js/console.error "The graph can't be saved" e)
-                  (disk/close!)
-                  nil)))))
+                  (js/console.error "The graph can't be made in another process" e)
+                  (disk/open! file)
+                  (make-graph! (store/log))))
+        (.then (fn [found]
+                 ((:stop! @part))
+                 (session/complete! found disk/note!)))
+        (.then (fn [] (reset! part nil) (save-graph!))))))
 
 (def ^:private save-every "Five minutes. Writing what changed can take a second or two." (* 5 60 1000))
 
 (defn- start! []
   (try
-    (session/on-change! ::disk #(disk/note! %))
+    ;; a part of the graph is not what is on disk
+    (session/on-change! ::disk #(when-not (session/growing?) (disk/note! %)))
     (windows/listen!)
-    (-> (let [page   (windows/open! :main)
-              read!  (fn []
-                       (when-not (store/open?) (store/open! (path/join (.getPath app "userData") "events.edn")))
-                       (store/events))
-              loaded (session/load! read! saved-graph page)] ; which first resets the session
+    (.on app "will-quit" (fn []
+                           (background/stop!) ; nothing it has done so far is needed
+                           (save-graph!)
+                           (disk/close!)
+                           (store/close!)))
+    (-> (let [loaded (session/load! open-log! saved-graph (windows/open! :main))] ; which first resets the session
           (keep! :graphs graphs/valid? "graph views")
           (keep! :inspectors inspectors/valid? "inspectors")
           (keep! :workspaces desktop/valid? "workspaces")
@@ -314,12 +414,18 @@
           loaded)
         (.then (fn []
                  (js/setInterval #(save-graph!) save-every)
-                 (.on app "will-quit" (fn [] (save-graph!) (disk/close!)))
                  (store/listen! (fn [events]
+                                  (when-let [{:keys [take!]} @part] (take! events))
                                   (rf/dispatch [:events/recorded events])
                                   (activity/graph-news! events)))
                  (start-adapters!)
-                 (start-recording!)))
+                 (start-recording!)
+                 (when (session/growing?)
+                   (.catch (complete-graph!)
+                           (fn [e]
+                             (js/console.error e)
+                             (grows! {:what "Only a part of your graph is here" :done 0 :of 1})
+                             (rf/dispatch [:toast/error (str "Only a part of your graph is here, as the rest can't be made: " (ex-message e))]))))))
         (.catch fail!))
     (catch :default e (fail! e))))
 
