@@ -73,9 +73,16 @@ exec --no-startup-id "systemctl --user import-environment DISPLAY XAUTHORITY && 
   the last three of them. A new one restarts the service if it runs.
 - It also links the skills in `.claude/skills` into `~/.claude/skills`, so that agents find them
   whatever they work on.
-- It starts with an empty graph. To go on from that of the development app, copy `journal` and
-  `github` from `.dev` to the new home before the first start. From then on they are apart: a
-  folder, note or tag added in one is not in the other.
+- It starts with an empty graph. To go on from that of the development app, copy `github`, then the
+  databases, and the log last, before the first start. From then on they are apart: a folder, note or
+  tag added in one is not in the other.
+
+  ```sh
+  from=.dev to=~/.local/share/akashi/home
+  cp -a $from/github $to/
+  for db in graph journal-known; do sqlite3 "file:$from/$db.db?mode=ro" ".backup $to/$db.db"; done
+  cp -a $from/journal $to/
+  ```
 - Both look at the same machine, so that is done twice, and both use up the same GitHub limit.
 - Chromium's sandbox needs a helper that belongs to root. `npm run stable` uses the one of this
   checkout if it is [set up](#run-it), and otherwise says how to make one for all releases.

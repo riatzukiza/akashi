@@ -180,7 +180,7 @@ switch (what) {
   case "schema": console.log(await send("GET", "/schema")); break;
   case "status":
     console.log(`${service}: ${active() ? "running" : "not running"}, release ${inUse() ?? "none"}`);
-    await ask("{status {home event at complete live things links folders sources {name state detail}}}");
+    await ask("{status {home event at complete progress {what done total} live things links folders sources {name state detail}}}");
     break;
   case "open":
     // it finds the one that runs, which opens the window, and ends

@@ -37,8 +37,8 @@
     {:db db :index (index/build db) :log (log/in-memory events) :position (count events) :now now
      :home "/home" :complete? true :live? true :sources {:git {:state :ok} [:root "x"] {:state :ok}}}))
 
-(defn- ask [query & [variables]]
-  (js->clj (js/JSON.parse (js/JSON.stringify (api/answer about query (clj->js variables)))) :keywordize-keys true))
+(defn- ask [query & [variables more]]
+  (js->clj (js/JSON.parse (js/JSON.stringify (api/answer (merge about more) query (clj->js variables)))) :keywordize-keys true))
 
 (defn- data [query & [variables]]
   (let [{:keys [data errors]} (ask query variables)] (is (nil? errors)) data))
@@ -100,6 +100,8 @@
 (deftest status-and-vocabulary
   (is (= {:home "/home" :event 609 :complete true :live true :sources [{:name "git" :state "ok"}]}
          (:status (data "{status {home event complete live sources {name state}}}"))))
+  (is (= {:progress {:what "Making your graph" :done 5 :total 9}}
+         (get-in (ask "{status {progress {what done total}}}" nil {:growing {:what "Making your graph" :done 5 :of 9}}) [:data :status])))
   (let [{:keys [kinds relations rules attributes examples]}
         (:vocabulary (data "{vocabulary {kinds {name count} relations {name count} rules attributes {name} examples {where}}}"))]
     (is (= {:name "file" :count 602} (first kinds)))

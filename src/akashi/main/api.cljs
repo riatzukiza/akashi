@@ -50,6 +50,8 @@ type Status {
   at: Time
   \"False while only a part of the graph is there, as after a first start. Then things may be missing.\"
   complete: Boolean!
+  \"What it is doing meanwhile, and how far that is.\"
+  progress: Progress
   \"False while its window shows an earlier moment: what happened since is then not in the answers.\"
   live: Boolean!
   things: Int!
@@ -58,6 +60,7 @@ type Status {
   folders: [String!]!
   sources: [Source!]!
 }
+type Progress { what: String! done: Int total: Int }
 type Source { name: String! state: String! detail: String }
 
 type Vocabulary {
@@ -303,8 +306,9 @@ type Event {
          "rules"      (fn [] (into-array (distinct (map (comp pr-str first) graphs/vocabulary))))
          "examples"   (fn [] (into-array (for [[title _ query] graphs/examples] #js {"title" title "where" query})))}))
 
-(defn- status [{:keys [home index position log now complete? live? sources]}]
+(defn- status [{:keys [home index position log now complete? live? sources growing]}]
   #js {"home" home "event" position "at" (iso now) "complete" complete? "live" live?
+       "progress" (when growing #js {"what" (or (:what growing) "Starting") "done" (:done growing) "total" (:of growing)})
        "things" (count (:nodes index)) "links" (count (:drawn index))
        "folders" (fn [] (into-array (log/roots-at log position)))
        "sources" (fn [] (into-array (for [[k {:keys [state detail]}] (sort-by (comp str key) sources) :when (keyword? k)]
@@ -331,7 +335,7 @@ type Event {
 
 (defn answer
   "What a request gets, as GraphQL has it: #js {:data :errors}. `about` has the :db and its :index, the
-  :log and the :position in it, the time :now, and for the status :home, :complete?, :live? and :sources."
+  :log and the :position in it, the time :now, and for the status :home, :complete?, :live?, :sources and what is :growing."
   [{:keys [db index] :as about} query variables]
   (let [ctx (assoc about :left (volatile! most) :problems (delay (problems-in db index)))]
     (try
@@ -347,7 +351,7 @@ type Event {
         log (session/the-log)
         db  @db/app-db]
     (assoc present :log log :home home :now (:event/at (log/event-at log position))
-           :complete? (not (session/growing?)) :live? (nil? (:cursor db)) :sources (:status db))))
+           :complete? (not (session/growing?)) :growing (:growing db) :live? (nil? (:cursor db)) :sources (:status db))))
 
 ;; --- the socket ---------------------------------------------------------------
 
