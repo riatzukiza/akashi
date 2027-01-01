@@ -25,13 +25,16 @@
   (doseq [[id p] (wire/read-text (wire/write patches))]
     (swap! shown update-in [window id] patch/patch p)))
 
-;; core registers the real ones, which need Electron
-(rf/reg-fx :resource/look-up
-           (fn [{:keys [id on-result]}] (rf/dispatch (conj on-result {:text (str "live " id)}))))
-(rf/reg-fx :window/open (fn [_]))
-(rf/reg-fx :command/execute (fn [_]))
+(defn- stand-in!
+  "For what core registers, which needs Electron. Each time, as other tests have theirs."
+  []
+  (rf/reg-fx :resource/look-up
+             (fn [{:keys [id on-result]}] (rf/dispatch (conj on-result {:text (str "live " id)}))))
+  (rf/reg-fx :window/open (fn [_]))
+  (rf/reg-fx :command/execute (fn [_])))
 
 (defn- start! [events]
+  (stand-in!)
   (rp/connect! session/conn)
   (reset! shown {})
   (reset! messages [])
