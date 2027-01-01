@@ -99,3 +99,17 @@
     (let-go)
     (sample :without (gc)))
   (expect (<= (- (median :with :heap-mb) (median :without :heap-mb)) 115)))
+
+(defaction send-others "Sends so many things to a window that weren't sent before, `times` over." [n times]
+  (dotimes [t times]
+    (wire/write! {:nodes (into {} (for [i (range n)] (let [id (str "file:/home/someone/" t "/" i)] [id {:id id :kind :file}])))} identity)))
+
+(deftrial what-sending-leaves
+  "What was sent to a window is not kept for that."
+  {:level :integration :tags #{:windows :memory}}
+  (perform
+    (send-others 20000 1)
+    (sample :before (gc))
+    (send-others 20000 10)
+    (sample :after (gc)))
+  (expect (<= (- (median :after :heap-mb) (median :before :heap-mb)) 2)))

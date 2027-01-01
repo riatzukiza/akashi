@@ -19,9 +19,14 @@
 
 (def ^:private most "How many entries of a map go in one text." 20000)
 
-(def ^:private writer
-  (transit/writer :json {:handlers {:default others
-                                    Sent     (transit/write-handler (constantly "sent") (fn [^js x] (.-n x)))}}))
+(def ^:private handlers
+  {:default others
+   Sent     (transit/write-handler (constantly "sent") (fn [^js x] (.-n x)))})
+
+(defn- text
+  "By a writer of its own: one keeps every key it ever wrote, and with it all that was ever sent."
+  [x]
+  (transit/write (transit/writer :json {:handlers handlers}) x))
 
 (defn- without-large
   "`x` with each large map in it replaced by what `put-aside` gives for it. Looks inside small
@@ -39,14 +44,13 @@
 (defn write!
   "Gives `send!` one text after the other, which a `receiver` makes the same message of, a map."
   [message send!]
-  (send! (transit/write writer
-                        (without-large message
-                                       (fn [m]
-                                         (let [n (swap! numbers inc)]
-                                           (doseq [part (partition-all most m)]
-                                             (send! (transit/write writer [n (into {} part)])))
-                                           (Sent. n)))
-                                       6))))
+  (send! (text (without-large message
+                              (fn [m]
+                                (let [n (swap! numbers inc)]
+                                  (doseq [part (partition-all most m)]
+                                    (send! (text [n (into {} part)])))
+                                  (Sent. n)))
+                              6))))
 
 (defn receiver
   "A function that takes these texts, and returns the message once it is complete, else nil."
