@@ -11,7 +11,7 @@ Read the skill `akashi-graph` first: it says how to ask, and what not to trust.
 
 ```sh
 akashi status
-akashi ask '{problems {cause failing total resources(first: 5) {id label}}}'
+akashi ask '{problems {cause failing total}}'      # then resources(first: 5) {id label} of those that matter
 ```
 
 Akashi groups by cause: many things with one cause are one problem. `failing` is broken now, and
@@ -39,14 +39,18 @@ list doesn't mean that all is well.
 
 `reach` with `direction: in` and the relations `requires`, `uses macros from`, `depends on` and `develops with`
 gives all that needs a namespace, project or package, the nearest first. For a file, go by `links` to what it
-defines and which pull requests change it. Report the total, and the kinds.
+defines and which pull requests change it. Files that Akashi didn't take in are missing, so compare those
+next to it with grep. Report the total as "at least", and the kinds.
 
 ## Pull requests
 
 - `github/waits-for` is what one waits for first, `github/waits-also` what else. Yours and open:
-  `[?node :github/yours? true] [?node :github/state "open"] [?node :github/waits-for ?what]`
-- `(held-up-by ?selected ?node)` finds those that can't be merged before the selected one. Start with
-  the one that holds up most.
+  `[?node :github/yours? true] [?node :github/state "open"] [?node :github/waits-for ?what] [(not= ?what "nobody")]`
+- One that waits for `another pull request` is stacked on it. GitHub may still call it clean: merging it would
+  only bring it into the branch below. This isn't in `problems`, and is often the commonest reason.
+- To find what holds up most, take the open ones that wait for something else and ask for
+  `links(relation: "stacked on", direction: in) {total}` of each. For the few that have any,
+  `(held-up-by ?selected ?node)` with `selected` counts all that wait, all the way up.
 - Before starting on something, look whether it is being done: `search` for its name among the kinds
   `issue`, `pull-request` and `branch`, and `(same-work ?selected ?node)`.
 

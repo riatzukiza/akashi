@@ -116,11 +116,12 @@
          (:status (data "{status {home event complete live sources {name state}}}"))))
   (is (= {:progress {:what "Making your graph" :done 5 :total 9}}
          (get-in (ask "{status {progress {what done total}}}" nil {:growing {:what "Making your graph" :done 5 :of 9}}) [:data :status])))
-  (let [{:keys [kinds relations rules attributes examples]}
-        (:vocabulary (data "{vocabulary {kinds {name count} relations {name count} rules attributes {name} examples {where}}}"))]
-    (is (= {:name "file" :count 602} (first kinds)))
-    (is (some #{{:name "changes" :count 1}} relations))
-    (is (some #{{:name "file/size"}} attributes))
+  (let [{:keys [kinds rules attributes examples]}
+        (:vocabulary (data "{vocabulary {kinds {name count attributes relations {relation direction}} rules attributes {name example kinds} examples {where}}}"))]
+    (is (= {:name "file" :count 602 :attributes ["file/modified" "file/size"]
+            :relations [{:relation "changes" :direction "in"} {:relation "in" :direction "out"}]}
+           (first kinds)))
+    (is (= {:name "file/size" :kinds ["file"]} (select-keys (some #(when (= "file/size" (:name %)) %) attributes) [:name :kinds])))
     (is (some #{"(close ?a ?b)"} rules))
     (is (= (count graphs/examples) (count examples)))))
 
