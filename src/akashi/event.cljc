@@ -23,6 +23,7 @@
    :command :shortcut ; that you use
    :site :page ; on the web
    :server :channel :message :attachment :member ; of Discord
+   :session ; of an agent
    :note])
 
 (def Snapshot
@@ -79,7 +80,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :discord :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :discord :sessions :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

@@ -24,6 +24,9 @@ akashi schema                                   what there is to ask
 akashi status                                   whether it runs, and what of the graph is there
 akashi open                                     open its window
 akashi read <file>                              open a document in its window, if it is in a folder you added
+akashi follow [session|off]                     open what an agent works on, on the i3 workspace "agents"; without a
+                                                session, whichever works
+akashi hooks on|off                             have Claude Code tell Akashi at once when something happens in a session
 akashi install [commit]                         build that commit of this checkout, and run it from now on
 akashi rollback                                 go back to the release before
 
@@ -78,6 +81,46 @@ async function openDocument(name) {
   if (!data.status.folders.some((folder) => file === folder || file.startsWith(path.join(folder, path.sep))))
     fail(`${file} is in none of the folders you added to Akashi:\n${data.status.folders.join("\n")}`);
   open(`--read=${file}`);
+}
+
+// --- hooks of Claude Code -----------------------------------------------------------
+
+// Runs beside a session. So it says nothing, never fails, and ends soon, whatever happens.
+async function hook() {
+  setTimeout(() => process.exit(0), 1000).unref();
+  try {
+    const { session_id: session, hook_event_name: event } = JSON.parse(readFileSync(0, "utf8"));
+    await new Promise((done) => {
+      const req = request({ socketPath: path.join(home, "api.sock"), method: "POST", path: "/hook" }, (res) => { res.resume(); res.on("end", done); });
+      req.on("error", done);
+      req.end(JSON.stringify({ session, event })); // what was said stays there
+    });
+  } catch { /* no Akashi runs, or this isn't from a hook */ }
+  process.exit(0);
+}
+
+const told = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SubagentStop", "SessionEnd"];
+
+function hooks(way) {
+  if (!["on", "off"].includes(way)) fail(help);
+  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), "settings.json");
+  const before = existsSync(file) ? readFileSync(file, "utf8") : "{}";
+  const settings = JSON.parse(before);
+  const command = `${path.join(homedir(), ".local/bin/akashi")} hook`;
+  const all = settings.hooks ?? {};
+  for (const event of told) {
+    // only ours: others may share a group with it
+    const others = (all[event] ?? []).map((group) => ({ ...group, hooks: (group.hooks ?? []).filter((h) => h.command !== command) }))
+      .filter((group) => group.hooks.length);
+    if (way === "on") others.push({ hooks: [{ type: "command", command, async: true, timeout: 5 }] });
+    if (others.length) all[event] = others; else delete all[event];
+  }
+  if (Object.keys(all).length) settings.hooks = all; else delete settings.hooks;
+  const real = existsSync(file) ? realpathSync(file) : file;
+  if (existsSync(file)) writeFileSync(`${real}.before-akashi`, before, { mode: 0o600 });
+  writeFileSync(`${real}.next`, `${JSON.stringify(settings, null, 2)}\n`, { mode: existsSync(file) ? statSync(real).mode & 0o777 : 0o600 });
+  renameSync(`${real}.next`, real);
+  console.log(`Hooks are ${way} in ${file}. It was as in ${real}.before-akashi`);
 }
 
 // --- installing ----------------------------------------------------------------
@@ -205,6 +248,9 @@ switch (what) {
     await ask("{status {home event at complete progress {what done total} live things links folders sources {name state detail}}}");
     break;
   case "open": open(); break;
+  case "hook": await hook(); break;
+  case "hooks": hooks(rest[0]); break;
+  case "follow": await send("GET", "/schema"); open(`--follow=${rest[0] ?? "all"}`); break;
   case "read": await openDocument(rest[0]); break;
   case "install": install(rest[0]); break;
   case "rollback": rollback(); break;

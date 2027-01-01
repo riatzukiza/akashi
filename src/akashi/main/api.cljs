@@ -447,9 +447,24 @@ type Event {
 
 (defn- loaded? [] (and (store/open?) (some? (:log @db/app-db))))
 
+(defonce ^:private on-hook (atom nil))
+
+(defn listen-to-hooks! "`f` gets the id of a session and the name of an event." [f] (reset! on-hook f))
+
+(defn- hook!
+  "From `akashi hook`. It changes nothing but when sessions are looked at, and whether one waits."
+  [body]
+  (let [asked (when body (try (js/JSON.parse body) (catch :default _ nil)))
+        [session event] (when asked [(unchecked-get asked "session") (unchecked-get asked "event")])]
+    (when (and (string? session) (re-matches #"[\w-]{1,100}" session) (string? event) (re-matches #"\w{1,40}" event) @on-hook)
+      (@on-hook session event)
+      true)))
+
 (defn- respond! [home ^js req res]
   (case (str (.-method req) " " (.-url req))
     "GET /schema"   (reply! res 200 "text/plain; charset=utf-8" sdl)
+    "POST /hook"    (.then (take-in req) #(if (hook! %) (json! res 200 #js {}) (refuse! res 400 "Send JSON with a `session` and an `event`"))
+                           (fn [_]))
     "POST /graphql"
     (-> (take-in req)
         (.then (fn [body]
@@ -461,7 +476,7 @@ type Event {
                      (not (loaded?))       (refuse! res 503 "Akashi is still opening its log. Try again in a moment")
                      :else (json! res 200 (answer (about-now home) query (unchecked-get asked "variables")))))))
         (.catch (fn [e] (when-not (.-headersSent ^js res) (refuse! res 500 (or (ex-message e) (str e)))))))
-    (refuse! res 404 "There is POST /graphql and GET /schema")))
+    (refuse! res 404 "There is POST /graphql, GET /schema and POST /hook")))
 
 (defonce ^:private warming (atom nil)) ; the timer
 

@@ -526,6 +526,23 @@ that is behind.
   changed although it isn't. Files changed inside a submodule count there, not in the repository around it.
 - What you tell Akashi to do, such as a commit, runs hooks and filters as in a terminal.
 
+## Agent sessions
+
+Sessions of Claude Code, OpenCode and Antigravity are on the graph, past and running, with the folder they work
+in, the files they edited, read or ran a command on, their pull requests, and the helpers they started.
+"Only agents" shows them by themselves.
+
+- It reads the files that these programs keep anyway, every two seconds, and only what was added.
+- What was said is never in the log: titles, paths, branches and times are. The inspector reads the last
+  messages from those files when you look.
+- "Ran a command on" is a guess: the command names a file that is there. It may have read or changed it.
+- A file in a worktree outside your folders counts as "a copy of" the one in the checkout it was made from.
+- Of one session 300 to 400 files are kept, those it edited first.
+- "Follow it" in the inspector, or `akashi follow`, opens the session and the last three files it touched in windows
+  on the i3 workspace `agents`, and changes them as it goes on. Close one and there is one less.
+- `akashi hooks on` has Claude Code tell Akashi at once when something happens, and when it waits for a permission. A
+  hook passes on the id of the session and the name of the event, and nothing else. `akashi hooks off` removes them.
+
 ## GitHub
 
 Repositories with a remote on github.com also show their issues, pull requests,

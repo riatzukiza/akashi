@@ -182,6 +182,8 @@
    ["All inside the selection" :only
     "(or [(ground ?selected) ?node]\n    (inside ?node ?selected))"]
    ["Files changed in the last day" :color "(recent ?node :file/modified 24)"]
+   ["Files that agents edited" :color "[?session :resource/kind :session]\n(or (link ?edge ?session \"edited\" ?node)\n    (link ?edge ?session \"edited a copy of\" ?node))"]
+   ["Agents that work, or wait for you" :light "[?node :session/state]"]
    ["Files over 100 KB" :color "[?node :file/size ?size]\n[(> ?size 100000)]"]
    ["Files that Markdown files link to" :color "(link ?edge ?from \"links to\" ?node)"]
    ["Web pages that files link to" :color "[?node :resource/kind :page]"]

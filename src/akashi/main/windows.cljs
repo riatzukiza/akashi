@@ -56,6 +56,9 @@
   []
   (or (.getFocusedWindow BrowserWindow) (:main @windows)))
 
+(defn xid "The X window of a panel, or nil." [k]
+  (when-let [^js w (@windows k)] (when-not (.isDestroyed w) (.readUInt32LE (.getNativeWindowHandle w) 0))))
+
 (defn panel-of
   "Which of ours an X window is."
   [xid]
@@ -107,14 +110,15 @@
 (defn open!
   "Opens a window, or brings the one there is to the front. Returns a promise for a new one,
   which resolves once its page is there. A page that is asked for just before this process is
-  busy for long never comes."
-  [k]
+  busy for long never comes. `aside?` leaves the focus where it is."
+  [k & [{:keys [aside?]}]]
   (if-let [^js w (@windows k)]
     (do (when (.isMinimized w) (.restore w))
         (.focus w))
     (let [w (BrowserWindow.
              (clj->js (assoc (update (shape k) :title str/replace-first "Akashi" app-name)
                              :backgroundColor "#12161c"
+                             :show            (not aside?)
                              :webPreferences {:preload          (path/join js/__dirname "preload.js")
                                               :contextIsolation true
                                               :sandbox          true
@@ -122,6 +126,7 @@
           contents (.-webContents w)
           id       (.-id contents)]
       (swap! windows assoc k w)
+      (when aside? (.showInactive w))
       (when (= :main k) (.on w "close" #(keep-drafts! w %)))
       (.on w "closed" #(closed! k))
       (.on w "page-title-updated" (fn [^js e] (.preventDefault e)))

@@ -254,6 +254,37 @@
               (rf/dispatch [:panel/detach :inspector]))
          #(is (= #{:inspector-2 :reader} (get-in @shown [1 5])) "a removed one can't be opened")]))))
 
+(deftest following-an-agent
+  (async done
+    (let [opened (atom []) closed (atom [])
+          on!    (fn [& event] (rf/dispatch-sync (vec event)))
+          files  (fn [] (keep #(when-not (:session? %) (:shows %)) (get-in @db/app-db [:following :panels])))]
+      (.then (start! [(note 1 "x")])
+             (fn []
+               (rf/reg-fx :window/open-aside #(swap! opened into %))
+               (rf/reg-fx :window/close #(swap! closed into %))
+               (rf/reg-fx :session/look-at (fn [_]))
+               (on! :session/touched "session:a" [["file:/a" nil]])
+               (is (= [] @opened) "nobody is followed")
+               (on! :session/follow "session:a")
+               (on! :session/touched "session:a" [])
+               (on! :session/touched "session:b" [["file:/z" nil]])
+               (on! :session/touched "session:a" [["file:/a" nil] ["file:/b" "/copy/b"]])
+               (is (= [:inspector-2 :inspector-3 :inspector-4] @opened) "one with the session, and one for each file")
+               (on! :session/touched "session:a" [["file:/c" nil] ["file:/a" nil] ["file:/d" nil]])
+               (is (= ["file:/c" "file:/a" "file:/d"] (files)) "b was left alone longest")
+               (is (= 4 (count @opened)))
+               (on! :resource/select "note:1" nil)
+               (is (= "note:1" (get-in @db/app-db [:shown 1])))
+               (is (= ["file:/c" "file:/a" "file:/d"] (files)) "they keep to the agent")
+               (on! :panel/attach :inspector-4)
+               (is (= 4 (count (:inspectors @db/app-db))) "a window that is closed is gone")
+               (on! :session/follow nil)
+               (is (= 1 (count (:inspectors @db/app-db))))
+               (is (= 3 (count @closed)))
+               (is (nil? (:following @db/app-db)))
+               (done))))))
+
 (deftest the-whole-graph-is-sent-once
   (async done
     (let [part #(get-in @shown [1 1])

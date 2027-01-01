@@ -36,6 +36,7 @@
     :emacs/summary :emacs/map :emacs/contents
     :documents/view :documents/remote :documents/found :documents/picture :documents/pdf :documents/kinds
     :discord/view :discord/messages :discord/kinds
+    :following
     :recording :activity :activity/chains :activity/hot :usage
     :race/board :race/totals})
 
@@ -152,7 +153,7 @@
 
 ;; --- app-db ------------------------------------------------------------------
 
-(doseq [k [:log :cursor :status :selected :inspections :drafts :shown :held :linking :growing
+(doseq [k [:following :log :cursor :status :selected :inspections :drafts :shown :held :linking :growing
            :search :focus :toast :detached :subviews :workspaces :desktop :emacs :documents :discord :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 

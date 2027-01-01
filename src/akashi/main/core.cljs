@@ -32,6 +32,7 @@
             [akashi.main.race :as race]
             [akashi.main.remote :as remote]
             [akashi.main.session :as session]
+            [akashi.main.sessions :as sessions]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [akashi.main.windows :as windows]
@@ -113,6 +114,25 @@
           #(rf/dispatch (conj on-result (into {} (remove nil?) %))))))
 
 (rf/reg-fx :window/open windows/open!)
+(def ^:private agents-workspace "agents")
+
+(rf/reg-fx
+ :window/open-aside ; on a workspace of their own, so that what an agent does is not in your way
+ (fn [panels]
+   (doseq [k panels]
+     (windows/open! k {:aside? true})
+     ;; i3 has it a moment after it is shown
+     (doseq [ms [150 600]]
+       (js/setTimeout #(when-let [x (when (i3/running?) (windows/xid k))]
+                         (.catch (i3/send! [(str "[id=" x "] move container to workspace " agents-workspace)]) (constantly nil)))
+                      ms)))))
+
+(rf/reg-fx
+ :session/look-at ; a file in a worktree, shown where the one it is a copy of would be
+ (fn [{:keys [path on-result]}]
+   (-> (js/Promise.resolve) (.then #(sessions/look-at path)) (.catch (fn [e] {:error (ex-message e)}))
+       (.then #(rf/dispatch (conj on-result %))))))
+
 (rf/reg-fx :window/close (fn [panels] (run! windows/close! panels)))
 
 (defn- or-toast! [promise]
@@ -192,6 +212,8 @@
   (conversations/open! (path/join (.getPath app "userData") "github"))
   (try (messages/open! (path/join (.getPath app "userData") "discord" "messages.db"))
        (catch :default e (rf/dispatch [:toast/error (str "What was read from Discord can't be opened: " (ex-message e))])))
+  (sessions/open! (.getPath app "userData"))
+  (api/listen-to-hooks! (fn [session event] (sessions/hooked! session event) (poke! :sessions)))
   (sync-roots!)
   (reset! pollers
           {:processes (util/poller 4000
@@ -222,6 +244,7 @@
                                                                  detail (assoc :detail detail)))))))
            ;; apart from reading, as the graph takes longer to take it in
            :messages  (util/poller 10000 discord/record!)
+           :sessions  (util/poller 2000 #(sessions/poll! (fn [touched] (doseq [[id files] touched] (rf/dispatch [:session/touched id files])))))
            :race      (util/poller 30000
                                    #(-> (race/poll!)
                                         (.then (fn [] (set-status! :race {:state :ok})))
@@ -276,7 +299,8 @@
     (add-watch db/app-db [::keep k]
                (fn [_ _ old new]
                  (when-not (identical? (k old) (k new))
-                   (try (saved/save! file (k new))
+                   ;; an inspector that is tied to nothing was opened to follow an agent
+                   (try (saved/save! file (cond->> (k new) (= :inspectors k) (filterv #(not= #{} (:from %)))))
                         (catch :default e
                           (rf/dispatch [:toast/error (str "Your " what " can't be saved: " (ex-message e))]))))))))
 
@@ -414,6 +438,7 @@
     (windows/listen!)
     (.on app "will-quit" (fn []
                            (api/stop!)
+                           (sessions/save!)
                            (background/stop!) ; nothing it has done so far is needed
                            (session/stop-filling!)
                            (save-graph!)
@@ -448,12 +473,16 @@
   [args]
   (some #(second (re-matches #"--read=(/[\s\S]*)" %)) args))
 
+(defn- to-follow [args] (some #(second (re-matches #"--follow=(.+)" %)) args))
+
 (defn- open-again!
-  "Somebody started Akashi while it runs: for its window, or for a document."
+  "Somebody started Akashi while it runs: for its window, a document, or to follow an agent."
   [_ args]
-  (if-let [file (to-read args)]
-    (rf/dispatch [:document/open (files/file-id file)])
-    (windows/open! :main)))
+  (let [file (to-read args) who (to-follow args)]
+    (cond
+      file (rf/dispatch [:document/open (files/file-id file)])
+      who  (rf/dispatch [:session/follow (case who "all" :all "off" nil who)])
+      :else (windows/open! :main))))
 
 (defn main []
   (when-let [home (.. process -env -AKASHI_HOME)]

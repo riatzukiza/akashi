@@ -165,6 +165,15 @@
           (.then (fn [[[code text] [bare] [long] [unknown]]]
                    (is (= [200 api/sdl] [code text]))
                    (is (= [400 413 404] [bare long unknown]))
-                   (api/stop!)))
+                   (let [told (atom [])]
+                     (api/listen-to-hooks! #(swap! told conj [%1 %2]))
+                     (-> (js/Promise.all (into-array (for [body ["{\"session\":\"a-1\",\"event\":\"Stop\"}" "{\"session\":\"../a\",\"event\":\"Stop\"}"
+                                                                 "{\"session\":\"a\",\"event\":{}}" "junk"]]
+                                                       (request file "POST" "/hook" body))))
+                         (.then (fn [answers]
+                                  (is (= [200 400 400 400] (map first answers)))
+                                  (is (= [["a-1" "Stop"]] @told))
+                                  (api/listen-to-hooks! nil)))))))
+          (.then (fn [] (api/stop!)))
           (.catch #(is (nil? %)))
           (.then (fn [] (fs/rmSync home #js {:recursive true}) (done)))))))

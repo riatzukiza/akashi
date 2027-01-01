@@ -84,6 +84,15 @@
   [{:keys [pid start]}]
   (str "process:" pid "@" start))
 
+(defn running?
+  "Whether the process that began with `start`, in clock ticks since boot, still has this pid."
+  [pid start]
+  (boolean (when (and linux? (int? pid))
+             (when-let [stat (slurp (str "/proc/" pid "/stat"))] (= (str start) (:start (parse-stat stat)))))))
+
+(defn id-of "The id of what has this pid now, or nil." [pid]
+  (when linux? (some-> (read-linux pid) process-id)))
+
 (def ^:private min-age-s 30)
 
 (defn settled

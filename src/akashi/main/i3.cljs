@@ -187,6 +187,8 @@
   (or (desktop/find-window (:live @state) id)
       (throw (js/Error. "That window is no longer open"))))
 
+(defn running? [] (some? (:i3 @state)))
+
 (defn find-x
   "The window with this X id, or nil."
   [xid]

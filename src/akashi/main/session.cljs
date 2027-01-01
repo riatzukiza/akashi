@@ -60,6 +60,7 @@
     :emacs/go :emacs/show :emacs/split :emacs/unsplit
     :discord/show :discord/go :discord/choose
     :document/open :document/choose :document/step :document/edit
+    :session/follow
     :activity/record})
 
 (def ^:private stride 1000)
@@ -225,6 +226,7 @@
    :held         #{}     ; ids of the inspectors that keep what they show
    :inspections  {}      ; {id live detail} of what is selected or in an inspector
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
+   :following    nil     ; {:who id of an agent session or :all, :panels [{:id inspector :shows id :session?}]}, those used last at the end
    :linking      nil     ; {:from id :rel text} while picking a target
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
    :subviews     {}      ; {id graph view}, those on the map of workspaces that were changed
@@ -301,10 +303,13 @@
   [id]
   (str/starts-with? id "con:"))
 
+(declare lose-follower)
+
 (rf/reg-event-db
  :panel/attach
  (fn [db [_ panel]]
    (-> db
+       (lose-follower (inspectors/panel->id panel))
        (update :detached disj panel)
        (cond-> (= :documents panel) (assoc-in [:documents :editing?] false))
        ;; filters set on a map are for as long as that is open
@@ -765,6 +770,64 @@
                         (update :workspaces (partial mapv #(desktop/without-panel % panel)))
                         tidy)}
          ((:detached db) panel) (assoc :window/close [panel]))))))
+
+;; --- following an agent --------------------------------------------------------
+
+(def ^:private most-followed "Windows with files. One more has the session." 3)
+
+(defn- lose-follower
+  "Without an inspector that was opened to follow, as when its window was closed. With the last, that ends."
+  [db id]
+  (if (some #(= id (:id %)) (get-in db [:following :panels]))
+    (let [db (-> db
+                 (update-in [:following :panels] (partial filterv #(not= id (:id %))))
+                 (update :inspectors (partial filterv #(not= id (:id %))))
+                 (update :shown dissoc id)
+                 (update :held disj id)
+                 tidy)]
+      (cond-> db (empty? (get-in db [:following :panels])) (assoc :following nil)))
+    db))
+
+(defn- show-aside
+  "[db panel-to-open] with `id` in a window that follows: the one that has it, another one, or that which
+  was used longest ago."
+  [db id session?]
+  (let [panels (get-in db [:following :panels])
+        alike  (filter #(= (boolean session?) (:session? %)) panels)
+        there  (some #(when (= id (:shows %)) %) alike)
+        new?   (and (nil? there) (< (count alike) (if session? 1 most-followed)))
+        n      (cond there (:id there) new? (inc (reduce max 0 (map :id (:inspectors db)))) :else (:id (first alike)))]
+    [(-> db
+         (assoc-in [:following :panels] (conj (filterv #(not= n (:id %)) panels) {:id n :shows id :session? (boolean session?)}))
+         (cond-> new? (-> (update :inspectors (fnil conj []) {:id n :from #{}})
+                          (update :detached conj (inspectors/panel n))))
+         (assoc-in [:shown n] id)
+         (update :held conj n) ; or what is clicked nowhere in particular would end up in it
+         tidy)
+     (when new? (inspectors/panel n))]))
+
+(rf/reg-event-fx
+ :session/follow ; the id of a session, :all for whichever works, or nil to stop
+ (fn [{:keys [db]} [_ who]]
+   (let [ids (map :id (get-in db [:following :panels]))]
+     {:db (-> (reduce lose-follower db ids)
+              (assoc :following (when (or (= :all who) (string? who)) {:who who :panels []})))
+      :fx [[:window/close (mapv inspectors/panel ids)]
+           (when (string? who) [:dispatch [:session/touched who []]])]})))
+
+(rf/reg-event-fx
+ :session/touched ; `files` are [id path], with a path if it is a copy that is elsewhere
+ (fn [{:keys [db]} [_ session files]]
+   (let [{:keys [who]} (:following db)]
+     (when (and who (nil? (:cursor db)) (or (= :all who) (= session who)))
+       (let [[db opened] (reduce (fn [[db opened] [id session?]]
+                                   (let [[db panel] (show-aside db id session?)] [db (cond-> opened panel (conj panel))]))
+                                 [db []]
+                                 (cons [session true] (map (fn [[id]] [id false]) (take-last most-followed files))))]
+         {:db db
+          :fx (concat [[:window/open-aside opened] [:dispatch [:resource/inspect session]]]
+                      (for [[id path] files]
+                        (if path [:session/look-at {:id id :path path :on-result [:resource/inspected id]}] [:dispatch [:resource/inspect id]])))})))))
 
 ;; --- shared by all graph views -----------------------------------------------
 

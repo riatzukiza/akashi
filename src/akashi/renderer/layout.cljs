@@ -43,6 +43,7 @@
    :channel      [[:out "in"]]
    :message      [[:out "in"]]
    :attachment   [[:out "attached to"]]
+   :session      [[:out "started by"] [:out "works in"]]
    :note         [[:out "about"]]})
 
 (def ^:private peers
