@@ -21,7 +21,7 @@ Built on the branch `stable-daemon`, and not yet reviewed. What is ticked was se
 
 ## Acceptance criteria
 
-- [ ] An agent that was told nothing else finds why a pull request can't be merged, and which process works in a given folder.
+- [x] An agent that was told nothing else finds why a pull request can't be merged, and which process works in a given folder.
 - [ ] When the service is down, the agent says so and goes on without it.
 
 ## Dependencies
@@ -40,4 +40,4 @@ Built on the branch `stable-daemon`, and not yet reviewed. What is ticked was se
 ## Tasks
 
 - [x] Write the skills.
-- [ ] Try each with an agent that doesn't know Akashi, and keep what it got wrong.
+- [x] Try each with an agent that doesn't know Akashi, and keep what it got wrong.
