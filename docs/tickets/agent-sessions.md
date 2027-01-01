@@ -21,11 +21,17 @@ As an [orchestrator](../user-journeys/akashi-personas.md#orchestrator), I want e
 
 - [ ] With two sessions in two worktrees and one helper session, the graph has three, linked to the right folders and to each other.
 - [ ] One that waits for an answer is told apart from one that works.
-- [ ] A search of the whole journal finds no text from a session.
+- [x] A search of the whole journal finds no text from a session.
 
-## Blockers
+## What they write
 
-Which agents come first is the owner's choice. Where each keeps its sessions, and how steady that format is, has not been looked at.
+| Program | Where | What |
+|---|---|---|
+| Claude Code | `~/.claude/projects/*/*.jsonl`, helpers in `*/subagents/`, `~/.claude/sessions/<pid>.json` while one runs | a line for each message and tool, added as it goes |
+| OpenCode | `~/.local/share/opencode/opencode.db`, tables `session_v2` and `session_message` | tools are in the JSON of a message |
+| Antigravity | `~/.gemini/antigravity*/conversation_summaries.db` and `brain/<id>/.system_generated/logs/transcript.jsonl` | the values of a tool are JSON in JSON |
+
+None of this is a documented format, so an update of one of them can end it.
 
 ## Constraints
 
@@ -44,7 +50,9 @@ Begin with files that an agent writes anyway. Asking agents to report themselves
 
 ## Tasks
 
-- [ ] Find out what the first agent writes, and write that down here.
-- [ ] Kinds `:session`, and an adapter.
-- [ ] Links to processes, folders and commits.
-- [ ] A filter "Only agents", and an example rule.
+- [x] Find out what the first agent writes, and write that down here.
+- [x] Kinds `:session`, and an adapter.
+- [x] Links to processes, folders, files and pull requests.
+- [ ] Links to the commits a session made.
+- [ ] Tell a command that changed a file from one that read it.
+- [x] A filter "Only agents", and an example rule.
