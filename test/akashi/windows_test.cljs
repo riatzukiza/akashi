@@ -95,22 +95,25 @@
         db   (projection/replay projection/empty-db
                                 [(seen 1 "a" #{["in" "b"] ["in" "never seen"]})
                                  (seen 2 "b" #{["in" "a"]})
-                                 (seen 3 "c" #{["in" "b"]})
+                                 (seen 3 "c" #{["in" "b"] ["in" "a"] ["requires" "never seen"]})
                                  {:event/type :resource/removed :event/data {:resource/id "b"}}
                                  (update (note 5 "n") :event/data assoc :about "c")])
-        {:keys [nodes edges drawn]} (index/build db)]
+        {:keys [nodes drawn needs]} (index/build db)]
     (is (= 3 (count nodes)))
     (is (= (d/q '[:find ?id ?kind ?label ?state
                   :where [?e :resource/kind ?kind] [?e :resource/id ?id]
                          [?e :resource/label ?label] [?e :resource/state ?state]] db)
            (set (map (juxt :id :kind :label :state) (vals nodes)))))
-    (is (= 4 (count edges)))
+    (is (= 2 (count drawn)) "only those with something at both ends")
     (is (= (d/q '[:find ?key ?from ?to ?rel ?origin
                   :where [?e :edge/id ?key]
-                         [?e :edge/from ?a] [?a :resource/id ?from]
-                         [?e :edge/to ?b] [?b :resource/id ?to]
+                         [?e :edge/from ?a] [?a :resource/id ?from] [?a :resource/kind]
+                         [?e :edge/to ?b] [?b :resource/id ?to] [?b :resource/kind]
                          [?e :edge/rel ?rel] [?e :edge/origin ?origin]] db)
-           (set (map (fn [[k {:keys [from to rel origin]}]] [k from to rel origin]) edges))))))
+           (set (map (fn [[k {:keys [from to rel origin]}]] [k from to rel origin]) drawn))))
+    (is (= [["c" "never seen"]] (vals needs)) "even of something unknown")
+    (is (= #{[true "in" "a"] [false "about" "note:5"]}
+           (set (map (juxt :out? :rel (comp :id :other)) (views/links db (index/build db) "c")))))))
 
 (deftest resolved-threads-are-settled-with-their-comments
   (let [seen (fn [n id state edges]

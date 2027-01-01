@@ -91,17 +91,20 @@
                                                   0 {:file/size (rnd 3)}
                                                   1 {:github/state (pick ["resolved" "open"]) :github/failing? (pick [true false]) :docker/id "d" :process/zombie? true}
                                                   {:race/race "r" :race/pr (inc (rnd 2)) :race/state (pick ["open" "merged"]) :race/by (pick ["a" "b"]) :race/superseded? true}))
-                                :edges (set (repeatedly (rnd 3) #(vector (pick ["in" "on" "written by" "same problem as"]) (pick ids))))}}))
+                                :edges (set (repeatedly (rnd 3) #(vector (pick ["in" "on" "written by" "same problem as" "requires"]) (pick ids))))}}))
         views {:settled views/settled :suspects views/suspects :race (juxt views/race-facts views/claims)}
         found (fn [db] (update-vals views #(% db)))
         spared (atom 0)]
-    (loop [n 0 db projection/empty-db before (found projection/empty-db)]
+    (loop [n 0 db projection/empty-db before (found projection/empty-db) index (index/build projection/empty-db)]
       (when (< n 1500)
         (let [{:keys [db-after tx-data]} (d/with db (projection/tx (repeatedly (inc (rnd 2)) event)))
-              about (:about (index/touched index/untouched db-after tx-data))
+              touched (index/touched index/untouched db-after tx-data)
+              about (:about touched)
+              new   (index/refresh index db-after touched)
               after (found db-after)]
           (doseq [k (keys views) :when (not (about k))]
             (swap! spared inc)
             (when (not= (before k) (after k)) (is (= (before k) (after k)) (str k " at step " n))))
-          (recur (inc n) db-after after))))
+          (when (not= (index/build db-after) new) (is (= (index/build db-after) new) (str "index at step " n)))
+          (recur (inc n) db-after after new))))
     (is (< 500 @spared))))

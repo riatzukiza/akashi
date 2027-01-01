@@ -72,3 +72,30 @@
   (given [message (scene 6000)])
   (perform (sample :sent {:times 8 :warmup 2} (send-over message)))
   (expect (<= (median :sent :wall-ms) 80)))
+
+(defonce ^:private held (atom nil))
+(defaction hold-index
+  "Keeps the index of so many links, as read from the disk at a start. A third of them lead to
+  something nobody has seen, as the files of repositories that aren't here do." [n]
+  (let [things (quot n 3)
+        id     #(str "file:/home/someone/projects/one/src/part/file" % ".cljs")]
+    (reset! held (index/from-rows
+                  (.values (into-array (for [i (range things)]
+                                         #js {:e i :id (id i) :label (str "file" i ".cljs") :state "present"
+                                              :kind (when (pos? (mod i 3)) "file")})))
+                  (.values (into-array (for [i (range n)]
+                                         #js {:f (inc (* 3 (mod (quot i 2) (quot things 3)))) :t (mod (* 7 i) things)
+                                              :rel (if (even? i) "changed" "in") :origin "observed"})))
+                  identity))
+    nil))
+(defaction let-go "Keeps it no longer." [] (reset! held nil) nil)
+
+(deftrial what-the-index-holds
+  "All nodes and links are in memory all the time, and there can be millions of them."
+  {:level :integration :tags #{:graph :memory}}
+  (given [_ (hold-index 150000)])
+  (perform
+    (sample :with (gc))
+    (let-go)
+    (sample :without (gc)))
+  (expect (<= (- (median :with :heap-mb) (median :without :heap-mb)) 115)))

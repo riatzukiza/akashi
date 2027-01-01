@@ -39,14 +39,17 @@
   (when (and (= "requires" rel) (= :observed origin)) [from to]))
 
 (defn build
-  "{:nodes {id node} :edges {key edge} :drawn the edges with something at both ends
-  :requires #{[from to]}}."
+  "{:nodes {id node} :drawn {key edge} of the edges with something at both ends
+  :needs {key [from to]} of those that say something is required, :requires #{[from to]}}.
+  Edges with nothing at an end are many, and only in the graph itself, see `edge-of`."
   [db]
-  (let [nodes (all-nodes db) edges (all-edges db)]
+  (let [nodes (all-nodes db)
+        edges (all-edges db)
+        needs (into {} (keep (fn [[k edge]] (when-let [pair (required edge)] [k pair]))) edges)]
     {:nodes    (patch/stem nodes)
-     :edges    edges
      :drawn    (patch/stem (into {} (filter #(drawn? nodes (val %))) edges))
-     :requires (into #{} (keep required) (vals edges))}))
+     :needs    needs
+     :requires (set (vals needs))}))
 
 (defn- value [db e attr] (:v (first (d/datoms db :eavt e attr))))
 
@@ -55,11 +58,12 @@
     (when-let [kind (value db e :resource/kind)]
       {:id id :kind kind :label (value db e :resource/label) :state (value db e :resource/state)})))
 
-(defn- edge-at [db k]
-  (when-let [e (d/entid db [:edge/id k])]
-    (let [id #(when % (value db % :resource/id))]
-      {:from (id (value db e :edge/from)) :to (id (value db e :edge/to))
-       :rel (value db e :edge/rel) :origin (value db e :edge/origin)})))
+(defn edge-of "The edge that is entity `e`." [db e]
+  (let [id #(when % (value db % :resource/id))]
+    {:from (id (value db e :edge/from)) :to (id (value db e :edge/to))
+     :rel (value db e :edge/rel) :origin (value db e :edge/origin)}))
+
+(defn- edge-at [db k] (some->> (d/entid db [:edge/id k]) (edge-of db)))
 
 (defn- put [m k v]
   (cond (nil? v) (dissoc m k) (= v (get m k)) m :else (assoc m k v)))
@@ -113,7 +117,7 @@
 (defn refresh
   "The index for `db`, given an earlier one and all that was touched since. The new :nodes and
   :drawn say what may differ from those before, see patch/from."
-  [{:keys [nodes edges drawn requires]} db {ids :nodes ks :edges}]
+  [{:keys [nodes drawn needs requires]} db {ids :nodes ks :edges}]
   (let [after  (reduce #(put %1 %2 (node-at db %2)) nodes ids)
         ;; the links of what came or went are now drawn, or no longer
         ends   (into ks
@@ -122,14 +126,13 @@
                            (mapcat #(concat (d/datoms db :avet :edge/from %) (d/datoms db :avet :edge/to %)))
                            (map #(value db (:e %) :edge/id)))
                      ids)
-        olds   (keep #(required (get edges %)) ks)
-        edges  (reduce #(put %1 %2 (edge-at db %2)) edges ks)
-        now    (reduce (fn [m k] (let [edge (get edges k)] (put m k (when (and edge (drawn? after edge)) edge))))
-                       drawn ends)]
+        found  (into {} (map (fn [k] [k (edge-at db k)])) ends)
+        now    (reduce (fn [m [k edge]] (put m k (when (and edge (drawn? after edge)) edge))) drawn found)
+        now-by (reduce #(put %1 %2 (some-> (get found %2) required)) needs ks)]
     {:nodes    (if (identical? after nodes) nodes (patch/from after nodes ids))
-     :edges    edges
      :drawn    (if (identical? now drawn) drawn (patch/from now drawn ends))
-     :requires (into (reduce disj requires olds) (keep #(required (get edges %))) ks)}))
+     :needs    now-by
+     :requires (into (reduce disj requires (keep needs ks)) (keep now-by) ks)}))
 
 ;; --- of the live graph -------------------------------------------------------
 
@@ -158,9 +161,8 @@
         nodes  (volatile! nil)
         rels   (js/Map.)
         rel-of (fn [s] (or (.get rels s) (do (.set rels s s) s)))
-        edges  (volatile! (transient {}))
         drawn  (volatile! (transient {}))
-        needs  (volatile! (transient #{}))]
+        needs  (volatile! (transient {}))]
     {:node!    (fn [^js r]
                  (let [id (share (.-id r))]
                    (.set ids (.-e r) id)
@@ -168,16 +170,19 @@
      :linking! (fn [] (vreset! nodes (persistent! @found)))
      :link!    (fn [^js r]
                  (let [from (.get ids (.-f r)) to (.get ids (.-t r)) rel (rel-of (.-rel r)) origin (one (.-origin r))
-                       k    (projection/edge-id origin from rel to)
-                       edge {:from from :to to :rel rel :origin origin}]
-                   (vswap! edges assoc! k edge)
-                   (when (drawn? @nodes edge) (vswap! drawn assoc! k edge))
-                   (when-let [pair (required edge)] (vswap! needs conj! pair))))
+                       edge {:from from :to to :rel rel :origin origin}
+                       pair (required edge)
+                       ends? (drawn? @nodes edge)]
+                   (when (or ends? pair)
+                     (let [k (projection/edge-id origin from rel to)]
+                       (when ends? (vswap! drawn assoc! k edge))
+                       (when pair (vswap! needs assoc! k pair))))))
      :index    (fn []
-                 {:nodes    (patch/stem @nodes)
-                  :edges    (persistent! @edges)
-                  :drawn    (patch/stem (persistent! @drawn))
-                  :requires (persistent! @needs)})}))
+                 (let [needs (persistent! @needs)]
+                   {:nodes    (patch/stem @nodes)
+                    :drawn    (patch/stem (persistent! @drawn))
+                    :needs    needs
+                    :requires (set (vals needs))}))}))
 
 (defn from-rows
   "The same as `build`, from the rows that disk.cljs keeps. `nodes` and `links` are js iterators

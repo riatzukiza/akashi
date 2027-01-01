@@ -142,7 +142,7 @@
           (.then (fn []
                    (is (not (session/growing?)))
                    (is (= (facts (all-of-it)) (facts @session/graph)) "each event is in it once")
-                   (is (= (index/build @session/graph) (select-keys (index/of @session/graph) [:nodes :edges :drawn :requires])))
+                   (is (= (index/build @session/graph) (select-keys (index/of @session/graph) [:nodes :drawn :needs :requires])))
                    (is (= "file:/f5" (:selected @db/app-db)) "you still look at the same")
                    (is (false? (fs/existsSync (in "graph.db.partial"))))
                    ;; and it goes on from there, on disk as well

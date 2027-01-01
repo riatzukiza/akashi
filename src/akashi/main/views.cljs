@@ -83,7 +83,6 @@
 
 (session/on-change! ::index index/note!)
 (rf/reg-sub-raw :nodes-by-id (fn [_ _] (reaction (:nodes (index/of @session/graph)))))
-(rf/reg-sub-raw :graph/edges (fn [_ _] (reaction (:edges (index/of @session/graph))))) ; {key edge}
 (rf/reg-sub-raw :graph/drawn (fn [_ _] (reaction (:drawn (index/of @session/graph))))) ; those with both ends there
 
 ;; From the index, and not as queries: one that asks for every attribute of what it finds
@@ -689,11 +688,11 @@
 
 (defn links
   "Of one resource, those you made first."
-  [db {:keys [edges nodes]} id]
+  [db {:keys [nodes]} id]
   (when-let [e (d/entid db [:resource/id id])]
     (->> (for [[attr out?] [[:edge/from true] [:edge/to false]]
                datom (d/datoms db :avet attr e)
-               :let [{:keys [from to rel origin]} (get edges (:v (first (d/datoms db :eavt (:e datom) :edge/id))))
+               :let [{:keys [from to rel origin]} (index/edge-of db (:e datom))
                      other (nodes (if out? to from))]
                ;; one to itself is only shown on its way out
                :when (and other (or out? (not= from to)))]
