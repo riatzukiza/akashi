@@ -80,7 +80,22 @@
                    (ask!)))
           (.then (fn [_]
                    (is (= [4 5] (last @asked)))
-                   (is (= "2026-03-02" (get-in (conversations/of-repo "o/n") [:issues 4 :updatedAt])))))
+                   (is (= "2026-03-02" (get-in (conversations/of-repo "o/n") [:issues 4 :updatedAt])))
+                   (swap! issues into {1 "2026-04-01" 2 "2026-04-02" 4 "2026-04-03" 5 "2026-04-04" 6 "2026-04-05"})
+                   ;; the first is changed again while it is read, and then it fails
+                   (ask! #(do (when (= [1] %) (swap! issues assoc 1 "2026-05-01")) (or (next %) (= [2] %))))))
+          (.then (fn [_] (is false "should tell that it failed")) (fn [_] (ask!)))
+          (.then (fn [_]
+                   (is (= @issues (update-vals (:issues (conversations/of-repo "o/n")) :updatedAt)) "those listed below it are read too")
+                   (ask!)))
+          (.then (fn [_]
+                   (is (= [:list] @asked))
+                   (swap! issues #(-> % (dissoc 7) (assoc 10 "2026-05-02")))
+                   (ask!)))
+          (.then (fn [_]
+                   (is (= (sort (keys @issues)) (known)) "one gone and one new is no change in how many there are")
+                   (ask!)))
+          (.then (fn [_] (is (= [:list] @asked))))
           (.catch #(is (nil? %)))
           (.finally (fn []
                       (conversations/open! nil)

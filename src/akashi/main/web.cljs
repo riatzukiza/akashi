@@ -4,8 +4,12 @@
   network it is in, as whoever wrote a link could otherwise have us talk to those."
   (:require ["@mozilla/readability" :refer [Readability]]
             ["dns" :as dns]
+            ["http" :as http]
+            ["https" :as https]
             ["linkedom" :refer [parseHTML]]
             ["net" :as net]
+            ["stream" :as stream]
+            ["zlib" :as zlib]
             [clojure.string :as str]))
 
 (def ^:private inward
@@ -118,31 +122,65 @@
 (def ^:private pdf-patience-ms "For all of it, once it is known to be one." 90000)
 
 (defn outward
-  "Resolves if `host` is out on the internet, and rejects otherwise."
+  "Throws if `host` by its name isn't out on the internet. Where the name leads is for `guarded`."
   [host]
-  (if (inward-name? host)
-    (js/Promise.reject (js/Error. (str host " is on this machine or its network. Such pages only open in your browser.")))
-    (.then (.lookup (.-promises dns) (str/replace host #"^\[|\]$" "") #js {:all true})
-           (fn [found]
-             (when (some #(inward-ip? (.-address ^js %)) found)
-               (throw (js/Error. (str host " leads to this machine or its network. Such pages only open in your browser.")))))
-           (fn [_] (throw (js/Error. (str host " can't be found. Is there a connection?")))))))
+  (when (inward-name? host)
+    (throw (js/Error. (str host " is on this machine or its network. Such pages only open in your browser.")))))
+
+(defn guarded
+  "Looks up names for a connection, like dns.lookup, which is `look-up` but for tests. The answer
+  is what gets connected to. Asked any earlier, a name could lead elsewhere by then."
+  [look-up]
+  (fn [host options done]
+    (look-up host options
+             (fn [e found family]
+               (let [ips (if (array? found) (map #(.-address ^js %) found) [found])]
+                 (cond
+                   e                     (done (js/Error. (str host " can't be found. Is there a connection?")))
+                   (some inward-ip? ips) (done (js/Error. (str host " leads to this machine or its network. Such pages only open in your browser.")))
+                   :else                 (done nil found family)))))))
+
+(defn- unpacked
+  "The body of an answer, which may be compressed."
+  ^js [^js response]
+  (let [lenient #js {:flush (.. zlib -constants -Z_SYNC_FLUSH) :finishFlush (.. zlib -constants -Z_SYNC_FLUSH)}
+        unpack  (case (str/lower-case (or (aget (.-headers response) "content-encoding") ""))
+                  ("gzip" "x-gzip" "deflate") (zlib/createUnzip lenient)
+                  "br"                        (zlib/createBrotliDecompress)
+                  nil)]
+    ;; what goes wrong with the one ends the other, whose reader is told
+    (if unpack (stream/pipeline response unpack (fn [_])) response)))
 
 (defn- bytes-of
   "Resolves to the body, unless there is more of it than `most`."
-  [^js response most]
-  (if-let [^js reader (some-> (.-body response) .getReader)]
-    ((fn step [parts size]
-       (.then (.read reader)
-              (fn [^js part]
-                (if (.-done part)
-                  (js/Buffer.concat (into-array parts))
-                  (let [size (+ size (.-length (.-value part)))]
-                    (if (< most size)
-                      (do (.cancel reader) (throw (js/Error. "This is too large to show here. Your browser can open it.")))
-                      (step (conj parts (.-value part)) size)))))))
-     [] 0)
-    (js/Promise.resolve (js/Buffer.alloc 0))))
+  [response most]
+  (js/Promise.
+   (fn [resolve reject]
+     (let [body (unpacked response) parts #js [] size (volatile! 0)]
+       (doto body
+         (.on "data" (fn [part]
+                       (.push parts part)
+                       (when (< most (vswap! size + (.-length part)))
+                         (reject (js/Error. "This is too large to show here. Your browser can open it."))
+                         (.destroy response)
+                         (.destroy body))))
+         (.on "end" #(resolve (js/Buffer.concat parts)))
+         (.on "error" reject))))))
+
+(defn- request
+  "Resolves to the answer as soon as its headers are in. Not `js/fetch`, which doesn't let us say
+  what may be connected to. Certificates are checked as always."
+  [url look-up signal]
+  (js/Promise.
+   (fn [resolve reject]
+     (doto (.get (if (str/starts-with? url "https:") https http)
+                 url
+                 #js {:agent false :lookup (guarded look-up) :signal signal
+                      ;; says nothing about you or this program
+                      :headers #js {"User-Agent" "Mozilla/5.0 (compatible; reader)" "Accept" "text/html,application/pdf,text/*;q=0.9,*/*;q=0.5"
+                                    "Accept-Language" "en,*;q=0.5" "Accept-Encoding" "gzip, deflate, br"}}
+                 resolve)
+       (.on "error" reject)))))
 
 (defn- text-in [^js bytes type]
   (let [charset (or (second (re-find #"(?i)charset=\"?([\w-]+)" type))
@@ -169,50 +207,49 @@
       :else (throw (js/Error. (str "This is not a page but " (if (= "" kind) "something unknown" kind) ". Your browser may know what to do with it."))))))
 
 (defn fetch
-  "Resolves to {:look} or {:text}, with what it is :about. `allowed` says which hosts, also of
-  each place it is sent on to."
-  ([url] (fetch url outward))
-  ([url allowed]
-   (letfn [(ask [url hops]
-             (let [host    (.-hostname (js/URL. url))
-                   control (js/AbortController.)
-                   late!   #(.abort control (js/DOMException. "late" "TimeoutError"))
-                   timer   (atom nil)]
-               (.then (allowed host)
-                      (fn [_]
-                        (reset! timer (js/setTimeout late! patience-ms))
-                        (.then (js/fetch url #js {:redirect "manual" :signal (.-signal control) :credentials "omit"
-                                                  ;; says nothing about you or this program
-                                                  :headers  #js {"User-Agent" "Mozilla/5.0 (compatible; reader)" "Accept" "text/html,application/pdf,text/*;q=0.9,*/*;q=0.5"
-                                                                 "Accept-Language" "en,*;q=0.5"}})
-                               (fn [^js response]
-                                 (let [status (.-status response) to (.get (.-headers response) "location")]
-                                   (cond
-                                     (and to (<= 300 status 399))
-                                     (let [next (js/URL. to url)]
-                                       (js/clearTimeout @timer)
-                                       (some-> (.-body response) .cancel)
-                                       (when (or (zero? hops) (not (#{"http:" "https:"} (.-protocol next))))
-                                         (throw (js/Error. (str host " keeps sending us elsewhere."))))
-                                       (ask (.-href next) (dec hops)))
-                                     (not (.-ok response))
-                                     (do (js/clearTimeout @timer)
-                                         (some-> (.-body response) .cancel)
-                                         (throw (js/Error. (str host (case status
-                                                                       (401 402 403 429) " doesn't let programs like this read the page"
-                                                                       (404 410)         " has no such page"
-                                                                       " couldn't answer") " (" status "). Try your browser."))))
-                                     :else
-                                     (let [type (or (.get (.-headers response) "content-type") "")
-                                           pdf? (or (re-find #"(?i)pdf|octet-stream" type) (re-find #"(?i)\.pdf$" (.-pathname (js/URL. url))))]
-                                       (when pdf?
-                                         (js/clearTimeout @timer)
-                                         (reset! timer (js/setTimeout late! pdf-patience-ms)))
-                                       (-> (bytes-of response (if pdf? most-pdf most-bytes))
-                                           (.then #(described % type url)
-                                                  (fn [e] (throw (if (= "TimeoutError" (.-name e)) (js/Error. (str host " takes too long to send it.")) e))))
-                                           (.finally #(js/clearTimeout @timer)))))))
-                               (fn [e]
-                                 (js/clearTimeout @timer)
-                                 (throw (js/Error. (if (= "TimeoutError" (.-name e)) (str host " takes too long to answer.") (str host " can't be reached.")))))))))) ]
+  "Resolves to {:look} or {:text}, with what it is :about. `allowed` throws for hosts that are
+  not, also of each place it is sent on to."
+  ([url] (fetch url outward dns/lookup))
+  ([url allowed look-up]
+   (let [ask (fn ask [url hops]
+               (let [host    (.-hostname (js/URL. url))
+                     control (js/AbortController.)
+                     late?   (volatile! false)
+                     wait    (fn [ms] (js/setTimeout #(do (vreset! late? true) (.abort control)) ms))
+                     timer   (volatile! nil)]
+                 (-> (js/Promise.resolve)
+                     (.then (fn []
+                              (allowed host)
+                              (vreset! timer (wait patience-ms))
+                              (request url look-up (.-signal control))))
+                     (.then (fn [^js response]
+                              (let [status (.-statusCode response) headers (.-headers response) to (aget headers "location")]
+                                (cond
+                                  (and to (<= 300 status 399))
+                                  (let [next (js/URL. to url)]
+                                    (.destroy response)
+                                    (when (or (zero? hops) (not (#{"http:" "https:"} (.-protocol next))))
+                                      (throw (js/Error. (str host " keeps sending us elsewhere."))))
+                                    (js/clearTimeout @timer)
+                                    (ask (.-href next) (dec hops)))
+
+                                  (not (<= 200 status 299))
+                                  (do (.destroy response)
+                                      (throw (js/Error. (str host (case status
+                                                                    (401 402 403 429) " doesn't let programs like this read the page"
+                                                                    (404 410)         " has no such page"
+                                                                    " couldn't answer") " (" status "). Try your browser."))))
+
+                                  :else
+                                  (let [type (or (aget headers "content-type") "")
+                                        pdf? (or (re-find #"(?i)pdf|octet-stream" type) (re-find #"(?i)\.pdf$" (.-pathname (js/URL. url))))]
+                                    (when pdf?
+                                      (js/clearTimeout @timer)
+                                      (vreset! timer (wait pdf-patience-ms)))
+                                    (.then (bytes-of response (if pdf? most-pdf most-bytes)) #(described % type url)))))))
+                     (.catch (fn [e]
+                               (throw (cond @late?     (js/Error. (str host " takes too long to answer."))
+                                            (.-code e) (js/Error. (str host " can't be reached."))
+                                            :else      e))))
+                     (.finally #(js/clearTimeout @timer)))))]
      (ask url 5))))

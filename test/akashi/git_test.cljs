@@ -258,3 +258,20 @@
           (.then (fn [] (git! dir "fetch" "-q" "origin" "refs/pull/1/head") (git/scan dir)))
           (.then #(is (seen %) "though no branch changed"))
           (finish root done)))))
+
+(deftest one-that-cannot-be-read-leaves-the-others
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "events.edn"))
+          [from] (source! root)
+          dir  (clone! root from "clone")
+          lock (path/join dir ".git")
+          error js/console.error]
+      (store/reconcile! :files (for [d [dir from]] (store/snapshot (str "file:" d) :directory d {:file/path d} [])))
+      (fs/chmodSync lock 0)
+      (set! js/console.error (fn []))
+      (-> (js/Promise.resolve)
+          (.then git/poll!)
+          (.then #(is (= #{"One" "Two" "Three"} (subjects (store/resources-from :git)))))
+          (.finally (fn [] (set! js/console.error error) (fs/chmodSync lock 0700)))
+          (finish root done)))))

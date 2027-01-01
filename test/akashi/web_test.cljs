@@ -1,6 +1,7 @@
 (ns akashi.web-test
   "Web pages, from a server of our own."
   (:require ["http" :as http]
+            ["zlib" :as zlib]
             [akashi.main.remote :as remote]
             [akashi.main.web :as web]
             [cljs.test :refer [async deftest is]]
@@ -50,6 +51,12 @@
                         "/loop"  (answer 302 {"location" "/loop"} "")
                         "/in"    (answer 302 {"location" "http://localhost/secret"} "")
                         "/file"  (answer 302 {"location" "file:///etc/passwd"} "")
+                        "/gzip"  (answer 200 {"content-type" "text/plain" "content-encoding" "gzip"} (zlib/gzipSync "packed"))
+                        "/br"    (answer 200 {"content-type" "text/plain" "content-encoding" "br"} (zlib/brotliCompressSync "packed"))
+                        "/bomb"  (answer 200 {"content-type" "text/plain" "content-encoding" "gzip"} (zlib/gzipSync (js/Buffer.alloc (* 6 1024 1024))))
+                        "/bad"   (answer 200 {"content-type" "text/plain" "content-encoding" "gzip"} "not that")
+                        "/cut"   (do (.writeHead res 200 #js {"content-length" "100"}) (.write res "x") (js/setTimeout #(.destroy (.-socket res)) 20))
+                        "/turn"  (answer 302 {"location" (str "http://turncoat.example.org:" (.-localPort (.-socket req)) "/page")} "")
                         "/a.md"  (answer 200 {"content-type" "text/plain"} "# A\r\nb")
                         "/pdf"   (answer 200 {"content-type" "application/octet-stream"} "%PDF-1.7 x")
                         "/long.pdf" (answer 200 {"content-type" "application/pdf"} (js/Buffer.concat #js [(js/Buffer.from "%PDF-") (js/Buffer.alloc (* 6 1024 1024))]))
@@ -60,7 +67,12 @@
       (.listen server 0 "127.0.0.1"
                (fn []
                  (let [base  (str "http://127.0.0.1:" (.-port (.address server)))
-                       ask   #(web/fetch (str base %) (fn [host] (if (= "127.0.0.1" host) (js/Promise.resolve) (web/outward host))))
+                       asked (atom [])
+                       ;; a name that leads to this machine, whatever it did before
+                       look-up (fn [host ^js options done]
+                                 (swap! asked conj host)
+                                 (if (.-all options) (done nil #js [#js {:address "93.184.216.34" :family 4} #js {:address "127.0.0.1" :family 4}]) (done nil "127.0.0.1" 4)))
+                       ask   #(web/fetch (str base %) (fn [host] (when-not (= "127.0.0.1" host) (web/outward host))) look-up)
                        fails (fn [p re] (.then (ask p) #(is false (str p " should fail")) #(is (re-find re (ex-message %)) p)))]
                    (-> (ask "/hop")
                        (.then (fn [{:keys [look about]}]
@@ -80,6 +92,22 @@
                        (.then #(fails "/not.pdf" #"application/pdf"))
                        (.then #(fails "/large" #"too large"))
                        (.then #(fails "/none" #"no such page"))
+                       (.then #(ask "/gzip")) (.then #(is (= "packed" (:text %))))
+                       (.then #(ask "/br")) (.then #(is (= "packed" (:text %))))
+                       (.then #(fails "/bomb" #"too large"))
+                       (.then #(fails "/bad" #"can't be reached"))
+                       (.then #(fails "/cut" #"can't be reached"))
+                       (.then (fn [] (reset! seen []) (fails "/turn" #"leads to this machine")))
+                       (.then (fn [] (is (= [1 ["turncoat.example.org"]] [(count @seen) @asked]) "it was never connected to")))
                        (.then (fn [_] (.then (web/fetch (str base "/page")) #(is false) #(is (re-find #"on this machine" (ex-message %))))))
                        (.catch #(is (nil? %)))
                        (.finally (fn [] (.closeAllConnections server) (.close server) (done))))))))))
+
+(deftest names-lead-where-they-may
+  (let [ask (fn [e & found] (let [told (atom nil)]
+                              ((web/guarded (fn [_ _ done] (apply done e found))) "x.org" #js {} (fn [& answer] (reset! told answer)))
+                              (if-let [e (first @told)] (ex-message e) (vec (rest @told)))))]
+    (is (= ["93.184.216.34" 4] (ask nil "93.184.216.34" 4)))
+    (is (= 1 (count (first (ask nil #js [#js {:address "93.184.216.34" :family 4}])))))
+    (is (re-find #"leads to this machine" (ask nil "::ffff:10.0.0.1" 6)))
+    (is (re-find #"can't be found" (ask (js/Error. "ENOTFOUND"))))))

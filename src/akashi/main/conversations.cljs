@@ -105,7 +105,7 @@
 
 (defonce ^:private folder (atom nil))
 (defonce ^:private known (atom {}))    ; {slug {:issues {number node} :pulls {number node}}}
-(defonce ^:private complete-at (atom {})) ; {[slug kind] how many GitHub counted when nothing was left to read}
+(defonce ^:private complete-at (atom {})) ; {[slug kind] how many more GitHub counted than there are, when nothing was left to read}
 
 (defn open!
   "Keeps the files in `dir`. The same one again, as after a hot reload, changes nothing:
@@ -152,7 +152,8 @@
 (defn- news
   "What has to be read, the one changed longest ago first, and the numbers that are gone.
   Those changed last are listed first, and what is read is always the oldest of what is
-  left. So below one that didn't change nothing did, unless some were never read."
+  left. So below one that didn't change nothing did, unless some were never read or are gone,
+  which shows in how many there are."
   [graphql slug k]
   (let [[owner repo] (str/split slug #"/")
         before (k (of-repo slug))
@@ -167,7 +168,7 @@
                          (if (or end?
                                  (>= (count found) most)
                                  (and (some same? nodes)
-                                      (or (= n totalCount) (>= n most) (= totalCount (@complete-at [slug k])))))
+                                      (or (= n totalCount) (>= n most) (= (- totalCount n) (@complete-at [slug k])))))
                            {:total totalCount
                             :stale (sort-by (juxt :updatedAt :number) (vals (by-number (remove same? found))))
                             :gone  (when end? (remove (into #{} (map :number) found) (keys before)))}
@@ -182,15 +183,19 @@
          (.then (news graphql slug k)
                 (fn [{:keys [total stale gone]}]
                   (when (seq gone) (swap! known update-in [slug k] #(apply dissoc % gone)))
-                  (let [now   (take at-once stale)
+                  (let [listed (into {} (map (juxt :number :updatedAt)) stale)
+                        ;; one that changed since the list was made counts as not read yet: it would be
+                        ;; listed above others that weren't, and hide them
+                        as-of (fn [{:keys [number] :as node}] (assoc node :updatedAt (listed number (:updatedAt node))))
+                        now   (take at-once stale)
                         later (- (count stale) (count now))]
                     (.then (one-by-one (fn [_ some-of]
                                          (read-all! graphql (kinds k)
-                                                    #(swap! known update-in [slug k] into (by-number %))
+                                                    #(swap! known update-in [slug k] into (by-number (map as-of %)))
                                                     (map :id some-of)))
                                        nil (partition-all in-one-go now))
                            (fn []
-                             (when (zero? later) (swap! complete-at assoc [slug k] total))
+                             (when (zero? later) (swap! complete-at assoc [slug k] (- total (count (k (of-repo slug))))))
                              (when (or (seq now) (seq gone)) (save! slug))
                              (+ left later)))))))
        0 [:issues :pulls])

@@ -74,6 +74,11 @@
             dir))))
     (catch :default _ nil)))
 
+(defn- modified
+  "When a file was last written, or nil if it isn't there or may not be looked at."
+  [& parts]
+  (try (some-> (fs/statSync (apply path/join parts) #js {:throwIfNoEntry false}) .-mtimeMs) (catch :default _ nil)))
+
 (defn- shallow?
   "Whether it was cloned without all of its history, so that counting commits makes no sense."
   [repo]
@@ -177,7 +182,7 @@
              to)))
 
 (defn- fetched-at [repo]
-  (some-> (git-dir repo) (path/join "FETCH_HEAD") (fs/statSync #js {:throwIfNoEntry false}) .-mtimeMs))
+  (some-> (git-dir repo) (modified "FETCH_HEAD")))
 
 (defn- commits
   "Snapshots of those with these `shas`, whichever branch they are on. A commit never changes,
@@ -226,9 +231,8 @@
   "When the settings that decide what a repository's remotes are were last written, or nil
   when it isn't known where they are."
   [repo]
-  (let [at (fn [& parts] (some-> (fs/statSync (apply path/join parts) #js {:throwIfNoEntry false}) .-mtimeMs))]
-    (when-let [dir (git-dir repo)]
-      [(at dir "config") (at (os/homedir) ".gitconfig") (at (os/homedir) ".config" "git" "config")])))
+  (when-let [dir (git-dir repo)]
+    [(modified dir "config") (modified (os/homedir) ".gitconfig") (modified (os/homedir) ".config" "git" "config")]))
 
 (defonce ^:private listed (atom {})) ; {repo {:written :at :text}}
 
@@ -408,7 +412,7 @@
         (util/in-turns 3
                        (fn [repo]
                          ;; one unreadable repo must not look like a deleted one
-                         (.catch (scan repo (get wanted repo) (get pinned repo))
+                         (.catch (.then (js/Promise.resolve) #(scan repo (get wanted repo) (get pinned repo)))
                                  (fn [e]
                                    (js/console.error "git:" repo (.-message e))
                                    (last-known repo))))

@@ -52,11 +52,22 @@
   [text]
   (re-find #"^---\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)" text))
 
+(defn- unmarked
+  "A heading without what makes it one. Not by a pattern for what it ends in: that takes very
+  long if there are many spaces inside."
+  [text]
+  (let [text  (.trimEnd (str/replace text #"^#+\s*" ""))
+        line  (.lastIndexOf text "\n")
+        under (when (<= 0 line) (subs text (inc line)))]
+    (if (and under (re-find #"^[=-]+$" under))
+      (subs text 0 line)
+      (loop [end (count text)]
+        (if (and (pos? end) (= "#" (.charAt text (dec end)))) (recur (dec end)) (subs text 0 end))))))
+
 (defn plain
   "The text of a heading without most of its markup."
   [text]
-  (-> text
-      (str/replace #"^#+\s*|\s*#*\s*$|\n[=-]+\s*$" "")
+  (-> (unmarked text)
       (str/replace #"!?\[([^\[\]]*)\]\([^()]*\)" "$1")
       (str/replace #"[*`]|\[\[|\]\]" "")
       str/trim))

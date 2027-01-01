@@ -630,6 +630,13 @@
         "the macros needing b is no circle")
     (rm dir)))
 
+(deftest headings-in-plain-text
+  (doseq [[text wanted] {"# A *b* [c](d) ##  " "A b c" "### " "" "A\n===  " "A" "A\nb\n--" "A\nb" "A = b" "A = b" "## a # b" "a # b"}]
+    (is (= wanted (reading/plain text))))
+  (let [from (js/Date.now)]
+    (reading/plain (str "# a" (str/join (repeat 200000 " ")) "b"))
+    (is (> 1000 (- (js/Date.now) from)) "all windows wait for it")))
+
 (deftest links-in-markdown-are-read
   (is (= ["b.md" "x y.png" "s.svg" "c.md" "ref.md#x" "a_(b).md" "d(.md"]
          (:urls (reading/links (str "[a](b.md \"title\") ![i](<x y.png>) [![s](s.svg)](c.md) `[n](no.md)`\n\n"
