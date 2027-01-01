@@ -66,7 +66,7 @@ type Progress { what: String! done: Int total: Int }
 type Source { name: String! state: String! detail: String }
 
 type Vocabulary {
-  \"What is known of each kind is from looking at 200 things of it, so what is rare may be missing.\"
+  \"What is known of each kind is from looking at 40 things of it, so what is rare may be missing.\"
   kinds: [Kind!]!
   attributes: [AttributeUse!]!
   \"Rules that `find` can use besides all of DataScript, by how they are called.\"
@@ -332,22 +332,34 @@ type Event {
                         (for [[link out? e] found]
                           #js {"relation" (value db link :edge/rel) "direction" (if out? "out" "in") "resource" (->resource ctx e)}))))))
 
-(def ^:private looked-at "Things of each kind, and links of each of those, to tell what a kind has." 200)
+(def ^:private looked-at "Things of each kind, to tell what a kind has." 40)
+(def ^:private links-looked-at "Of each of those, in either direction." 10)
 
-(defn- uses
-  "[kind count {attribute example} #{[relation out?]}] of each kind, the commonest first. All there is
-  takes too long to go through."
-  [{:keys [db index]}]
-  (for [[kind nodes] (sort-by (comp - count val) (group-by :kind (vals (:nodes index))))
-        :let [es (keep #(d/entid db [:resource/id (:id %)]) (take looked-at nodes))]]
-    [kind (count nodes)
-     (into {} (comp (mapcat #(d/datoms db :eavt %)) (remove #(= "resource" (namespace (:a %)))) (map (juxt :a :v))) es)
-     (into #{} (mapcat (fn [e] (for [out? [true false], {link :e} (take looked-at (d/datoms db :avet (if out? :edge/from :edge/to) e))]
+(defonce ^:private known-uses (atom {})) ; {kind [when attributes relations]}, as it hardly changes
+
+(defn- uses-of
+  "[{attribute example} #{[relation out?]}] of these things. They are all over the disk."
+  [db nodes]
+  (let [es (into [] (comp (take looked-at) (keep #(d/entid db [:resource/id (:id %)]))) nodes)]
+    [(into {} (comp (mapcat #(d/datoms db :eavt %)) (remove #(= "resource" (namespace (:a %)))) (map (juxt :a :v))) es)
+     (into #{} (mapcat (fn [e] (for [out? [true false]
+                                     {link :e} (take links-looked-at (d/datoms db :avet (if out? :edge/from :edge/to) e))]
                                  [(value db link :edge/rel) out?])))
            es)]))
 
+(defn- uses
+  "[kind count attributes relations] of each kind, the commonest first, from a few things of each: all
+  there is takes too long to go through. What was found is kept for ten minutes."
+  [{:keys [db index]}]
+  (let [now (js/Date.now)]
+    (vec (for [[kind nodes] (sort-by (comp - count val) (group-by :kind (vals (:nodes index))))]
+           (let [[at & found] (get @known-uses kind)
+                 found        (if (and at (< (- now at) 600000)) found (uses-of db nodes))]
+             (when-not (and at (< (- now at) 600000)) (swap! known-uses assoc kind (cons now found)))
+             (into [kind (count nodes)] found))))))
+
 (defn- vocabulary [ctx]
-  (let [all (delay (vec (uses ctx)))]
+  (let [all (delay (uses ctx))]
     #js {"kinds"      (fn [] (array-of (map (fn [[kind n attrs rels]]
                                               #js {"name" (text kind) "count" n "attributes" (into-array (sort (map text (keys attrs))))
                                                    "relations" (array-of (map (fn [[rel out?]] #js {"relation" rel "direction" (if out? "out" "in")}))
