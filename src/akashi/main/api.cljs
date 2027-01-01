@@ -66,15 +66,16 @@ type Progress { what: String! done: Int total: Int }
 type Source { name: String! state: String! detail: String }
 
 type Vocabulary {
-  kinds: [Count!]!
+  \"What is known of each kind is from looking at 200 things of it, so what is rare may be missing.\"
+  kinds: [Kind!]!
   attributes: [AttributeUse!]!
-  relations: [Count!]!
   \"Rules that `find` can use besides all of DataScript, by how they are called.\"
   rules: [String!]!
   examples: [Example!]!
 }
-type Count { name: String! count: Int! }
-type AttributeUse { name: String! count: Int! example: String! }
+type Kind { name: String! count: Int! attributes: [String!]! relations: [RelationUse!]! }
+type RelationUse { relation: String! direction: Direction! }
+type AttributeUse { name: String! example: String! kinds: [String!]! }
 type Example { title: String! where: String! }
 
 enum Severity { failing stopped }
@@ -331,14 +332,32 @@ type Event {
                         (for [[link out? e] found]
                           #js {"relation" (value db link :edge/rel) "direction" (if out? "out" "in") "resource" (->resource ctx e)}))))))
 
-(defn- counts [m] (into-array (for [[k n] (sort-by (juxt (comp - val) (comp text key)) m)] #js {"name" (text k) "count" n})))
+(def ^:private looked-at "Things of each kind, and links of each of those, to tell what a kind has." 200)
 
-(defn- vocabulary [{:keys [db index]}]
-  (let [all (delay (views/vocabulary db))]
-    #js {"kinds"      (fn [] (counts (frequencies (map :kind (vals (:nodes index))))))
-         "attributes" (fn [] (into-array (for [{:keys [attr count example]} (:attrs @all)]
-                                           #js {"name" (text attr) "count" count "example" example})))
-         "relations"  (fn [] (counts (into {} (:relations @all))))
+(defn- uses
+  "[kind count {attribute example} #{[relation out?]}] of each kind, the commonest first. All there is
+  takes too long to go through."
+  [{:keys [db index]}]
+  (for [[kind nodes] (sort-by (comp - count val) (group-by :kind (vals (:nodes index))))
+        :let [es (keep #(d/entid db [:resource/id (:id %)]) (take looked-at nodes))]]
+    [kind (count nodes)
+     (into {} (comp (mapcat #(d/datoms db :eavt %)) (remove #(= "resource" (namespace (:a %)))) (map (juxt :a :v))) es)
+     (into #{} (mapcat (fn [e] (for [out? [true false], {link :e} (take looked-at (d/datoms db :avet (if out? :edge/from :edge/to) e))]
+                                 [(value db link :edge/rel) out?])))
+           es)]))
+
+(defn- vocabulary [ctx]
+  (let [all (delay (vec (uses ctx)))]
+    #js {"kinds"      (fn [] (array-of (map (fn [[kind n attrs rels]]
+                                              #js {"name" (text kind) "count" n "attributes" (into-array (sort (map text (keys attrs))))
+                                                   "relations" (array-of (map (fn [[rel out?]] #js {"relation" rel "direction" (if out? "out" "in")}))
+                                                                         (sort rels))}))
+                                       @all))
+         "attributes" (fn [] (let [found (for [[kind _ attrs] @all, [attr v] attrs] [attr kind v])]
+                               (into-array (for [[attr group] (sort-by (comp text key) (group-by first found))
+                                                 :let [example (pr-str (peek (first group)))]]
+                                             #js {"name" (text attr) "example" (subs example 0 (min 60 (count example)))
+                                                  "kinds" (array-of (map (comp text second)) group)}))))
          "rules"      (fn [] (into-array (distinct (map (comp pr-str first) graphs/vocabulary))))
          "examples"   (fn [] (into-array (for [[title _ query] graphs/examples] #js {"title" title "where" query})))}))
 
