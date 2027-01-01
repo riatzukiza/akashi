@@ -1,3 +1,9 @@
+---
+slug: inbox-protocol
+id: 2027.01.01.14.56.35
+kind: process
+---
+
 # Inbox Protocol
 
 

@@ -1,59 +1,279 @@
-# Akashi Feature Map & Existing Codebase Audit
+# What Akashi does today
 
-**Grounding:** Verified directly against `riatzukiza/akashi` branch `links-layout` (commit `33809553747f882cfa73e3c228c4f9023ea26997`, 2027-01-01) via GitHub MCP Server, PRs #1–#14 (12 merged, 2 open: #13 `document-pdfs`, #14 `links-layout`), 0 issues, plus ecosystem context for **Axxium / Foresight / Clio**.
+Checked on 2027-01-01 at commit `7f060f3`, in the code and the [README](../../README.md). All 339 tests pass there. The app itself
+was not started for this, and nothing was tried on macOS or Windows.
 
-**Status Legend:**
-- **Implemented:** Present in `links-layout` with dedicated modules and tests.
-- **Partial:** Core foundation exists, but important requirements from the Akashi brief or open PR reviews remain incomplete.
-- **Missing:** Required by the Akashi brief, not yet present in `links-layout`.
-- **Known Risk / Bug:** Open CodeRabbit review findings or architectural caveats observed in PRs #1–#14.
+- **Implemented**: it does what the README says, and has tests.
+- **Partial**: part of what the vision asks for is there. The gaps say what isn't.
+- **Missing**: nothing in the code does it.
 
----
+Namespaces are written without `akashi.`, so `main.git` is `src/akashi/main/git.cljs`. Tests are in `test/akashi/`, and the
+[trials of Olympiad](../../README.md#olympiad) in `trials/akashi/`. "No trial" means that nothing measures it. Gaps link to a ticket where there is one.
 
-## 1. Existing Repository Architecture Snapshot (`links-layout`)
+What only exists on another branch is not in here, such as the PDFs on GitHub of pull request #13, or the stable daemon and its
+API, which were being built on the same day.
 
-- **Runtime & Stack:** Clojure / ClojureScript (`shadow-cljs.edn`), Electron (`app/preload.js`, `ecosystem.config.js`), re-frame, vendored DataScript (Logseq fork for disk storage) + `me.tonsky/persistent-sorted-set`, **Clio** journal (`clio.infra.journal`), Node `DatabaseSync` (SQLite), Node `zstd` compression, `pdf.js` (`scripts/pdf.mjs`), **Sigma** graph renderer, `pm2` dev orchestration.
-- **Branches (15 total):** `main`, `links-layout` (PR #14, open), `document-pdfs` (PR #13, open), `discord-view` (#12), `race-to-zero` (#11), `review-fixes` (#10), `emacs-files` (#9), `activity` (#8), `emacs-view` (#7), `workspace-graphs` (#6), `workspace-zoom` (#5), `i3-workspaces` (#4), `github-conversations` (#3), `shared-session-windows` (#2), `pr-checks` (#1).
-- **Pure Shared Core (`src/akashi/*.cljc`):** `activity`, `classes`, `command`, `contents`, `desktop`, `emacs`, `event`, `graphs`, `health`, `inspectors`, `log`, `patch`, `projection`, `race` (+ `markdown.cljs`, `wire.cljs`).
-- **Main Process (`src/akashi/main/`):** 45 files covering event storage (`store`, `disk`, `known`, `old_log`, `partial`, `rebuild`, `background`), sources (`files`, `git`, `github`, `conversations`, `discord`, `documents`, `emacs` + `.el` hooks, `docker`, `processes`, `mounts`, `deps`, `web`, `remote`, `race`, `attempts`, `shapes`, `plans`), desktop/windows (`i3`, `views`, `windows`, `session`, `commands`, `feeds`, `review`, `graphs`, `messages`, `address`, `ignore`, `markdown`, `util`).
-- **Renderer (`src/akashi/renderer/`):** 29 files covering graphs & layout (`graph`, `layout`, `force`, `bundles`, `around`, `zoom`, `tiles`, `ties`, `icons`, `kinds`), UI panels & viewers (`panels`, `controls`, `facts`, `documents`, `pdf`, `prose`, `code`, `diff`, `editor`, `review`, `discord`, `emacs`, `desktop`, `activity`, `race`, `playground`, `parts`, `remote`, `core`).
-- **Tests (`test/akashi/`):** 40 test namespaces covering almost every module above.
+## In short
 
----
+| Part | Status | Largest gap |
+|---|---|---|
+| [Log and graph](#log-and-graph) | implemented | a failed write can leave something out for good |
+| [Start and background work](#start-and-background-work) | partial | a full disk or a damaged cache can stop it halfway |
+| [Time travel](#time-travel) | implemented | 30 days at most |
+| [Graph views and rules](#graph-views-and-rules) | implemented | |
+| [Layouts and folding](#layouts-and-folding) | partial | by links stops at 10,000 things |
+| [Inspectors and notes](#inspectors-and-notes) | implemented | |
+| [What is kept between starts](#what-is-kept-between-starts) | partial | open windows and cameras are forgotten |
+| [Files and Markdown links](#files-and-markdown-links) | implemented | 5,000 entries per folder |
+| [Documents](#documents) | partial | one window, so one document at a time |
+| [Editing](#editing) | implemented | up to 256 KB |
+| [Git](#git) | partial | no view of its own |
+| [GitHub](#github) | partial | no list or view of its own |
+| [Dependencies](#dependencies) | implemented | source files of Clojure only |
+| [Processes](#processes) | partial | no view of its own, no memory or processor use |
+| [Docker](#docker) | implemented | |
+| [Network](#network) | missing | |
+| [Problems](#problems) | implemented | |
+| [Workspaces and i3](#workspaces-and-i3) | partial | new windows land wherever i3 puts them |
+| [Emacs](#emacs) | implemented | the only editor |
+| [Activity](#activity) | implemented | X only |
+| [Discord](#discord) | implemented | |
+| [Race to Zero](#race-to-zero) | implemented | |
+| [Browser](#browser) | missing | |
+| [Agents](#agents) | missing | |
+| [Tickets](#tickets) | missing | |
+| [Global view](#global-view) | missing | |
+| [Who may do what](#who-may-do-what) | partial | one user, who may do everything |
+| [Without a mouse or colors](#without-a-mouse-or-colors) | partial | the graph is only a canvas |
+| [Measuring](#measuring) | implemented | nothing at the size of a real graph |
 
-## 2. Capability-by-Capability Feature Map
+## The graph itself
 
-| # | Domain / Capability | Required by Akashi Brief | Status | Grounded Evidence in `links-layout` | Key Gaps / Open Issues |
-|---|---|---|---|---|---|
-| 1 | **Fast Startup & Responsive UI** | Fast startup; responsive view even under huge graphs/bursts | **Partial** | `disk.cljs` (zstd DataScript snapshot in `graph.db`), `known.cljs` (SQLite index), `partial.cljs` + `rebuild.cljs` + `background.cljs`, `force.cljs` (`slice-ms`), `wire.cljs` chunked 20k-entry transit IPC, filter-only IPC >50k nodes, `3872cd5d` page-first boot | PR #14 has 19 review comments (Clio dir-sync throws on Windows/macOS; disk-full cache failure blocks completion; `known/open!` race; `complete!` double-apply; Node 22.15+ required for zstd). No automated startup/latency CI benchmark gates. |
-| 2 | **Event-Sourced App State & Restart Restore** | All app state (windows, filters, layout, camera, selections) in the graph; restore from graph on restart | **Partial** | `event.cljc`, `projection.cljc`, `store.cljs` (Clio journal), `old_log.cljs` migration, `graphs.edn`, `inspectors.edn`, `session.cljs` shared state across windows | `graphs.edn` saves view name, hidden kinds, and Datalog rules, **not** renderer-local layout/camera positions yet. Full unified representation of *every* UI window, filter, scroll/zoom, and inspector state inside the Clio graph log is incomplete. |
-| 3 | **Attention / Witness Focus & Memory Folding** | Inspector/Witness selection guides graph folding to fit in memory; all layout modes usable at any scale | **Partial** | `renderer/bundles.cljs` (auto-folds 5+ identical leaves by links, 500+ siblings by place; open/fold-again), `renderer/force.cljs`, `renderer/layout.cljs`, `inspectors.cljc` (multiple held/linked inspectors) | "By links" force layout currently refuses graphs **>10,000 nodes** (falls back to "By place") instead of dynamically folding around Witness Focus so *all* layout modes always work within memory/compute bounds. |
-| 4 | **Global Union View** | Global view whose focus is the union of all nodes active across any Akashi view | **Missing / Partial** | Multiple views exist (`graphs.cljc`, `views.cljs`) and inspectors can bind to multiple views (`inspectors.cljc`) | No explicit first-class **Global Focus View** computing and maintaining the live union of active/focused nodes across *all* open Akashi views and viewers. |
-| 5 | **System & Network Graph Representation** | State of the system and network represented in the graph | **Partial** | `processes.cljs`, `docker.cljs`, `mounts.cljs`, `deps.cljs`, `health.cljc`, `activity.cljc` (xinput/i3/Emacs causality) | No dedicated interactive **Network Topology** collector/view (sockets, listening ports, active remote connections, DNS/firewall/service edges) in the graph; `processes.cljs` has backend collection without a rich dedicated interactive process-graph window. |
-| 6 | **Process Graph View** | Dedicated process view with a graph | **Partial** | `src/akashi/main/processes.cljs` (6.3 KB), `src/akashi/main/docker.cljs` | Needs dedicated renderer process-tree/process-to-file/process-to-port/agent-worker graph window with safe inspect & kill/pause controls (gated by Axxium policy). |
-| 7 | **Local Git Subgraph Viewer** | Git viewer for interacting with local gits focused on subgraphs | **Implemented (Read-mostly)** | `src/akashi/main/git.cljs` (27.8 KB), commit `33809553` (smart idle backoff for 74k-commit repos), `renderer/diff.cljs`, `renderer/code.cljs`, `renderer/editor.cljs`, `patch.cljc` | Interactive git mutations (branch/worktree creation, stage/commit/rebase inside subgraph view) are limited; minor snapshot restore race when Emacs releases a file; PR #14 review notes needed cleanup. |
-| 8 | **GitHub Viewer (Conversations, Events, Workers)** | GitHub viewer for conversations, events, and workers with graph view focused on subgraphs | **Implemented (Strong)** | `src/akashi/main/github.cljs` (39.9 KB), `conversations.cljs`, `review.cljs`, `renderer/review.cljs`, PR #3 message-by-message GraphQL threads, PR #11 PR-blocker readiness, secret-scanning & advisories, commits/submodules | `with-threads` can exceed 16 MiB `util/exec` buffer on high-PR repos; authorship link can disappear when search filters out endpoint; **GitHub Actions workers / live agent worker status** edges need richer subgraph representation. |
-| 9 | **i3 Window Manager Integration** | Save i3 state in graph, restore layouts from graph, actively interact with i3 when opening new content | **Partial** | `src/akashi/desktop.cljc`, `src/akashi/main/i3.cljs`, `src/akashi/renderer/desktop.cljs`, `zoom.cljs`, `tiles.cljs`, PR #4/#5/#6 (zoomable workspace map, graphs inside i3 tree frames, `xprop` PID linking) | Known gaps from PR #4/#6 reviews: fallback container IDs, size-only split resize save/restore, stale `gather!` overriding newer restore, cached-nil PID lookup, live workspace rename ordering. Active rule-driven i3 placement for *every* newly opened viewer/content type needs hardening. |
-| 10 | **Multi-Document Viewers & Cross-Viewer Linking** | Handle many open document viewers; other app parts lead to/interact with document viewers (and vice versa) | **Implemented (PR #13 open)** | `main/documents.cljs`, `renderer/documents.cljs`, `renderer/pdf.cljs`, `renderer/prose.cljs`, `renderer/markdown.cljs`, `main/remote.cljs`, `main/web.cljs`, `docs/document-view.md`, PR #13 (GitHub PDFs & local folder PDFs) | PR #13 open: `raw` URLs with `refs/heads/` split bug. Cross-viewer linking pattern needs formalizing so Git, Discord, Browser, Process, and Emacs viewers all speak one uniform open/focus/link contract. |
-| 11 | **Emacs / Editor Integration** | Open editor buffers/files linked on graph; bidirectional navigation | **Implemented (Emacs)** | `main/emacs.cljs`, `emacs-*.el` (4 elisp scripts), `renderer/emacs.cljs`, PR #7 & #9 | Vim/Neovim, Spacemacs-specific ergonomics beyond activity layer report, and VS Code bridges are **Missing** (roadmap extensions). |
-| 12 | **Discord & Communication Graph** | Link messages to repos, PRs, issues, commits, and web pages | **Implemented (PR #12 merged)** | `main/discord.cljs` (25.1 KB), `renderer/discord.cljs`, SQLite message search (keeps text out of Clio log), invite/webhook URL redaction | Rate-limit resilience & incremental history polish (PR #12 review was rate-limited, so an audit pass is still warranted). |
-| 13 | **Browser Extension Integration** | Graph contains browser state: open tabs/windows, sites opened, tab history path, linked resource references | **Missing** | Only offline/on-demand `main/web.cljs` + `main/remote.cljs` fetchers exist in `links-layout` | **Major Gap:** No browser extension (`manifest.json`, native messaging / localhost WS bridge), no tab/window/history-path ingestion schema, no linked-resource extraction from live visited pages, and no privacy/redaction filter for sensitive URLs/incognito. |
-| 14 | **Axxium (Foresight) Policy, Credentials & Actors** | Use Axxium from Foresight for user policy, credential management, and actors | **Missing** | Tokens currently come from env vars (e.g., `DISCORD_BOT_TOKEN`, `gh` CLI). External ecosystem (`open-hax/axxium`, `open-hax/foresight`) provides actor membership, OIDC/DID, policy EDN/Merkle, scoped grants, non-root signing keys | **Major Gap:** Zero Axxium integration inside `riatzukiza/akashi` yet. Needed for multi-actor identity (human vs. agent), scoped permissions, credential vaulting, and tamper-evident action authorization. |
-| 15 | **Named Benchmark Suite ("Benchmarking as Testing")** | Suite of named benchmarks frequently run for individual components, integrations, and performance | **Missing** | Only ad-hoc commit notes (e.g., "7s vs 87s for 169k events", "370k things / 230M chars", "74k commits") and unit tests in `.github/workflows/checks.yml` | **Major Gap:** No formal `bench/` directory, no named benchmark registry (`bench:startup-cold`, `bench:fold-links`, `bench:git-idle`, etc.), no historical baseline tracking, no CI regression gates. |
-| 16 | **Domain / Race to Zero Intelligence** | Track competing claims vs. verified records and avoid repeating failed agent searches | **Implemented** | `src/akashi/race.cljc`, `main/race.cljs`, `main/attempts.cljs`, `main/shapes.cljs`, `main/plans.cljs`, `renderer/race.cljs`, PR #11 | Good general pattern to extract into a reusable **Claims vs. Verified Evidence** primitive across all Akashi domains (not just Race to Zero). |
-| 17 | **Activity & Causal Attribution** | See what you do and what caused what as it happens | **Implemented (PR #8)** | `activity.cljc`, `main/activity.cljs`, `renderer/activity.cljs` (xinput, i3, Emacs hook; separates key presses from graph log) | Security/privacy review needed for key-press log retention, encryption at rest, and easy pause/purge UX. |
-| 18 | **Accessibility (Edge Case Personas)** | Support Physically Disabled & Visually Impaired users | **Missing / Minimal** | Standard HTML/CSS panels + Sigma WebGL canvas | No synchronized semantic DOM/ARIA tree mirror for the graph canvas, no non-color shape/pattern guarantee everywhere, no documented keyboard-only/switch/reduced-motion matrix. |
-| 19 | **Security & Threat Hardening** | Defend against Attacker, Infiltrator, Phisher, Mole, Trojan, Rogue Agents | **Partial** | `remote.cljs` connect-time DNS SSRF guard, no-cookie/no-script remote fetch, invite/webhook/secret-URL redaction, `checks.yml` Security job, `dependabot.yml`, `ruleset.json` | Missing Axxium cryptographic actor signing, rate-limits on agent event ingestion, formal Electron IPC/preload audit, symlink/path-traversal audit across PDF/file readers, `activity` log encryption/redaction. |
+### Log and graph
 
----
+**Implemented.** Everything that happens is an event with a schema, in a journal of Clio. The graph is a fold over it, in
+DataScript. Adapters tell all they see of a thing, and only what is different is recorded.
 
-## 3. Open PRs & Immediate Technical Debt Queue
+- Where: `event`, `log`, `projection`, `main.store`, `main.known`, `main.old-log`, `main.index`, and the changed DataScript in `vendor/`.
+- Tests: `store`, `projection`, `index`, `disk`, `rebuild`. Trials: `log-trial/recording`, `graph-trial/from-the-log`, `graph-trial/nodes-and-links`, `graph-trial/what-the-index-holds`.
+- Gaps: [a failed write can leave an event out of what is known, and close the log for the session](../tickets/log-after-a-failed-write.md).
+  [A save can cost an earlier graph its pages](../tickets/saved-tree-keeps-its-pages.md). [A journal can't be created off Linux](../tickets/journal-beyond-linux.md).
 
-1. **PR #14 (`links-layout`, OPEN, 19 CodeRabbit actionable comments):**
-   - *Critical:* Clio `journal/create!` dir-sync throws on Windows/macOS (Linux-only).
-   - *Major:* Bump minimum Node version to `22.15.0+` (for `zstd`); disk-full cache failure blocks graph completion; empty graph snapshots not persisted; `rebuild.cljs` announces `known.db` before `known/open!` finishes; `complete!` can double-apply queued `:events/recorded` events; `store.cljs` session reads break after journal recovery (`:clio.journal/closed`); `emit!` can advance known-state past failed SQLite batch; `graph/sample` folds scenes with caller-supplied layout; DataScript `*store-buffer*` loses pending pages on packing failure; `persistent_sorted_set` storage attach mutates shared unstored checkpoint nodes.
-   - *Minor:* `scripts/dev.mjs` launch after shutdown, `git.cljs` snapshot restoration after Emacs releases file, `known.cljs` constructor error handling, `:graph/grows` late update, `graph.cljs` force run size preservation, shared `latest-gathered` cache mutation, README wording, test fixes.
-2. **PR #13 (`document-pdfs`, OPEN, 1 actionable comment):**
-   - `raw` GitHub URLs with `refs/heads/` split incorrectly.
-3. **PR #12 (`discord-view`, MERGED without full CodeRabbit review due to rate limit):**
-   - Needs a focused post-merge code + security review pass.
+### Start and background work
+
+**Partial.** The page comes first. Then the saved graph is read from `graph.db` and goes on with the events since. A log over 8 MB without a
+saved graph is gone through in another process, and meanwhile up to some 60,000 things are shown.
+
+- Where: `main.core`, `main.disk`, `main.partial`, `main.rebuild`, `main.background`, `main.session`.
+- Tests: `disk`, `rebuild`, `windows`. Trial: `app-trial/a-day-with-it` (a start within 2.5 s with six clones of 2,000 commits).
+- Gaps: [five ways in which that other process can end without a whole graph, or with one that is wrong](../tickets/graph-made-in-the-background.md).
+  [No trial has a log that is long enough for it](../tickets/trials-at-full-size.md). Node 22.13 is said to be enough, but [it takes 22.15](../tickets/small-review-findings.md).
+
+### Time travel
+
+**Implemented.** The timeline goes to any event of the last 30 days, and all windows with it. Checkpoints make it quick.
+
+- Where: `main.session`, `projection`. In the window: `renderer.panels`.
+- Tests: `windows`, `projection`. Trial: `app-trial/a-day-with-it` looks back.
+- Gaps: none known besides what the README lists under Limits.
+
+### Graph views and rules
+
+**Implemented.** Up to 8 graphs with a name, hidden kinds, rules and a layout each. Rules are words or DataScript queries that show only, hide,
+light up or color. One that takes over a second is stopped.
+
+- Where: `graphs`, `main.views`, `main.feeds`, `wire`, `patch`, `renderer.graph`, `renderer.controls`, `renderer.kinds`.
+- Tests: `graphs`, `views`, `windows`, `patch`, `wire`. Trials: `graph-trial/to-a-window`, `graph-trial/what-sending-leaves`.
+- Gaps: the drawing itself (`renderer.graph`) has no tests of its own.
+
+### Layouts and folding
+
+**Partial.** "By place" packs things into what they belong to, and folds 500 or more alike. "By links" is a force layout that works 12 ms at a time
+and folds 5 or more leaves. What is selected, found or in trouble shows on its bundle. A window of sliders tries out the layout.
+
+- Where: `renderer.layout`, `renderer.force`, `renderer.bundles`, `renderer.playground`.
+- Tests: `layout`, `force`, `bundles`. Trials: `graph-trial/usual-layout`, `graph-trial/links-that-pull`.
+- Gaps: [above 10,000 things, bundles counted as one, by links isn't done and says so](../tickets/by-links-at-any-size.md). Folding goes by kind and
+  place, never by what you look at. [Two graphs can spoil each other's bundles, and sizes can jump back](../tickets/bundles-and-their-layout.md).
+
+### Inspectors and notes
+
+**Implemented.** Any number of inspectors, each taking from the views you choose, and "Hold". Notes, tags and links of your own go in the log and
+outlive what they are about.
+
+- Where: `inspectors`, `renderer.facts`, `renderer.panels`, `renderer.ties`, `command`, `main.commands`.
+- Tests: `inspectors`, `facts`, `main`, `projection`. No trial.
+
+### What is kept between starts
+
+**Partial.** Kept in small files beside the log: graph views with their rules and the choice of layout (`graphs.edn`), inspectors (`inspectors.edn`),
+remembered workspaces (`workspaces.edn`), and whether you record (`recording.edn`). They are left out of the log on purpose: "how you look at things,
+not something that happened" (`main.core`).
+
+- Where: `main.core` (`keep!`), `main.graphs`.
+- Tests: `graphs`, `desktop`.
+- Gaps: [which windows and panels were open, which document you read, the camera and where things were are lost](../tickets/what-you-had-open-comes-back.md).
+  [Nothing of this is on the graph](../tickets/akashi-on-its-own-graph.md), which the vision asks for.
+
+## What is on the graph
+
+### Files and Markdown links
+
+**Implemented.** Folders you add are watched. What git ignores is left out. Markdown files are linked to what they point at, wiki links too.
+
+- Where: `main.files`, `main.ignore`, `main.markdown`, `markdown`, `main.address`.
+- Tests: `main`, `documents`, `util`. No trial.
+- Gaps: a link with `blob/refs/heads/` in it [is read as a branch named `refs`](../tickets/pdfs-on-github.md).
+
+### Git
+
+**Partial.** Clones, branches, up to 20,000 commits each, the files they changed, submodules, and how far a clone is behind. You can stage all, commit,
+fetch and switch. Selecting a commit shows what it changed. Quiet clones are hardly asked.
+
+- Where: `main.git`, `main.commands`, `renderer.diff`, `renderer.code`.
+- Tests: `git`, `review`. Trials: `git-trial/nothing-new`, `one-commit`, `first-look`, `what-history-holds`.
+- Gaps: [there is no git window](../tickets/git-view.md), and staging is all or nothing. [A file can stay away after Emacs closes it](../tickets/small-review-findings.md).
+
+### GitHub
+
+**Partial.** Issues, pull requests with all that was said, reviews, threads, checks, what each pull request waits for and who has to move, stacks,
+workflows, runs, self-hosted runners and alerts. Diffs, conversations and the jobs of a run show in the inspector. It never writes to GitHub.
+
+- Where: `main.github`, `main.conversations`, `main.review`, `renderer.review`, `health`.
+- Tests: `github`, `conversations`, `review`, `health`, `facts`. Trials: `github-trial/nothing-new`, `some-news`, `what-stays-in-memory`.
+- Gaps: [no list of pull requests by what they wait for, and no window of its own](../tickets/github-view.md). Which runner a run is on isn't known.
+  Only github.com.
+
+### Dependencies
+
+**Implemented.** Projects, packages from npm and Maven, and Clojure namespaces with what they require.
+
+- Where: `main.deps`. Tests: `main`. No trial.
+- Gaps: 300 packages per project. Source files of other languages aren't read.
+
+### Processes
+
+**Partial.** Your own processes after 30 seconds, with their parent, the folder they work in and the window they belong to. The inspector shows the command
+line, which is never recorded. Pause, resume, terminate and kill, after a question.
+
+- Where: `main.processes`, `main.commands`, `contents`. Tests: `main`, `contents`. No trial.
+- Gaps: [no view of its own, and memory and processor use only as text for one at a time](../tickets/process-view.md).
+
+### Docker
+
+**Implemented.** Containers and images, which folders they mount and which of those are gone, logs, start, stop, restart and remove.
+
+- Where: `main.docker`, `main.mounts`. Tests: `main`. No trial.
+- Gaps: [networks and ports aren't read](../tickets/network-on-the-graph.md).
+
+### Network
+
+**Missing.** Nothing reads sockets, ports or connections. Ticket: [Network on the graph](../tickets/network-on-the-graph.md).
+
+### Problems
+
+**Implemented.** What is in trouble has a ring, and the panel groups it by cause. It is worked out and not stored, so better rules also hold for the past.
+
+- Where: `health`, `main.views`, `renderer.panels`. Tests: `health`, `views`, `main`. No trial.
+
+### Discord
+
+**Implemented.** Servers, channels and messages that a bot can see, linked to what they mention. The text is only in a database of its own. It
+keeps to the limits that Discord gives.
+
+- Where: `main.discord`, `main.messages`, `renderer.discord`. Tests: `discord`. No trial.
+- Gaps: the token comes from [an environment variable](../tickets/tokens-out-of-the-environment.md). [Its pull request had no review](../tickets/late-reviews.md).
+
+### Race to Zero
+
+**Implemented.** Races, cases, solutions, a scoreboard, and where to look next. What isn't merged is drawn as a claim.
+
+- Where: `race`, `classes`, `main.race`, `main.attempts`, `main.plans`, `main.shapes`, `renderer.race`.
+- Tests: `race`, `standings`, `attempts`, `classes`, `plans`, `shapes`. No trial.
+
+## Windows and programs
+
+### Documents
+
+**Partial.** One window to read Markdown, issues, pull requests and files on GitHub, web pages as text, and PDFs of up to 40 MB, with what links to it
+and what it links to. Find, go back, edit, create what a link points to. Web pages are fetched without cookies or scripts, and never from
+your own network.
+
+- Where: `main.documents`, `main.remote`, `main.web`, `main.address`, `renderer.documents`, `renderer.around`, `renderer.prose`, `renderer.pdf`.
+- Tests: `documents`, `remote`, `web`, `around`, `prose`. No trial. The [plan](../document-view.md) has what is next.
+- Gaps: [one document at a time](../tickets/many-documents.md). [PDFs on GitHub open in the browser](../tickets/pdfs-on-github.md), until #13 is in.
+
+### Editing
+
+**Implemented.** An editor with Vim keys in the inspector, the closer look and Documents. It won't save over a file that changed meanwhile.
+
+- Where: `renderer.editor`, `main.files`. Tests: `main`, `windows`. No trial.
+
+### Workspaces and i3
+
+**Partial.** A map of all workspaces that follows i3's tree, with graphs about what is in each window. Go to, move, float or close a window.
+Remember a workspace and put it back, sizes included. Workspaces, windows and layouts are on the graph.
+
+- Where: `desktop`, `main.i3`, `main.windows`, `contents`, `renderer.desktop`, `renderer.tiles`, `renderer.zoom`.
+- Tests: `desktop`, `zoom`, `contents`. No trial.
+- Gaps: [new windows go wherever i3 puts them](../tickets/new-windows-have-a-place.md). [Only what you remembered can be put back, not how it was at a moment](../tickets/workspace-as-it-was.md).
+  Programs aren't started. [Three small faults of the map](../tickets/map-of-workspaces-leftovers.md).
+
+### Emacs
+
+**Implemented.** A map of frames, windows and buffers. Go to one, show, split, save, close, and open files from Akashi. Open files are on the graph.
+
+- Where: `emacs`, `main.emacs` with `emacs.el` and `emacs-act.el`, `renderer.emacs`. Tests: `emacs`, one with a real Emacs. No trial.
+- Gaps: no other editor is known.
+
+### Activity
+
+**Implemented.** Off until you start it. Keys, i3 and Emacs commands, and what led to what. Keys are deleted after 30 days, or right away with one button.
+A report says which layers of Spacemacs you use.
+
+- Where: `activity`, `main.activity`, `emacs-watch.el`, `emacs-setup.el`, `renderer.activity`. Tests: `activity`. No trial.
+- Gaps: not under Wayland. Files are readable by your user only, but not encrypted. [The fixes from its review weren't reviewed themselves](../tickets/late-reviews.md).
+
+### Browser
+
+**Missing.** Akashi opens addresses in your browser and knows nothing of its tabs. Epic: [Browser in the graph](../tickets/browser-in-the-graph.md).
+
+### Agents
+
+**Missing.** You see what an agent leaves behind: processes, files, branches, commits and pull requests. Nothing says that they belong to one session.
+Ticket: [Agent sessions](../tickets/agent-sessions.md).
+
+### Tickets
+
+**Missing.** Issues and Markdown files are on the graph, but not as tickets with a state and dependencies.
+Epic: [Tickets in Akashi](../tickets/tickets-in-akashi.md).
+
+### Global view
+
+**Missing.** There is one selection that all views share. No view is about all that is open. Ticket: [Global view](../tickets/global-view.md).
+
+## Across all of it
+
+### Who may do what
+
+**Partial.** Windows are sandboxed and only our own page may talk to the app. Commands have closed schemas, name things by id, and ask before
+anything destructive. Paths that lead out of your folders are refused. Command lines, environments and keys stay out of the log.
+
+- Where: `command`, `main.commands`, `main.windows`, `main.files`, `main.web`, `app/preload.js`. Tests: `main`, `web`, `documents`, `windows`.
+- Gaps: an event says which adapter it came from, or that it was you, but [not which person or agent](../tickets/actors-in-the-log.md). Axxium isn't used.
+  [Events from windows that aren't commands have no schema](../tickets/threat-checks.md).
+
+### Without a mouse or colors
+
+**Partial.** Panels are ordinary buttons, lists and fields with names for screen readers, and a visible focus. Claims are hollow. Movement is less when your
+system asks for that.
+
+- Where: `renderer.*`, `app/public/style.css`. Tests: none about this. No trial.
+- Gaps: [the graph is a canvas that no key or screen reader gets into](../tickets/graph-as-a-list.md). [Kinds, and how bad a problem is, differ mostly by color](../tickets/told-without-color.md).
+
+### Measuring
+
+**Implemented.** Olympiad has 16 trials at three levels, with bounds, baselines, profiles and a count of what no trial covers. CI runs those without a screen.
+
+- Where: `olympiad/`, `trials/`. Tests: `test/olympiad/`.
+- Gaps: [no trial at the size of a real graph, and none of how smoothly it draws](../tickets/trials-at-full-size.md). The job isn't required for a merge, as CI computers are shared.

@@ -1,168 +1,226 @@
-# Akashi User Journeys
+# User journeys
 
-End-to-end journeys covering Primary, Meta, Edge Case, and Threat personas. Each journey specifies **Trigger**, **Preconditions**, **Steps**, **Akashi Graph / System Behavior**, **Pain-Point Relief**, and **Outcome / Acceptance Signal**.
+What someone does with Akashi from start to end, and how far that gets them. Each journey names its
+[persona](akashi-personas.md), what sets it off, and the steps, with a mark for each:
 
----
+| Mark | Means |
+|---|---|
+| works | it does this today |
+| partly | some of it, and the step says what not |
+| missing | there is nothing of it in the code |
+| being built | someone works on it now, not checked here |
 
-## Journey 1: Fast Cold Start & Full State Restoration After Restart
-- **Personas:** General User (P-01), Senior Developer (P-09), Vibe Coder (P-40), Sys Administrator (M-07)
-- **Trigger:** User reboots their machine or relaunches Akashi after a crash/shutdown.
-- **Preconditions:** Previous session had 3 graph views (with custom Datalog rules, hidden kinds, layouts, and camera positions), 2 pinned inspectors, 4 open document/PDF viewers, and an i3 workspace layout recorded in the Clio journal.
-- **Steps:**
-  1. Launch Akashi.
-  2. Window shell and page appear immediately while `graph.db` snapshot loads from disk.
-  3. Akashi replays only Clio journal events recorded since the snapshot watermark.
-  4. All saved graph views, filters, camera/layout states, held inspectors, open documents, and i3 workspace bindings restore from the graph.
-  5. Background worker catches up on any incremental Git/GitHub/Discord/browser deltas without blocking UI input.
-- **Graph Behavior:** Every view, filter, inspector focus, window placement, and active document is queried directly from the restored graph projection. If `graph.db` is missing or damaged, partial progressive growth serves the UI immediately while rebuilding in a background process.
-- **Outcome:** User resumes exact mental context in seconds without manually reopening files, tabs, or windows.
+The marks were checked in the code and the [README](../../README.md) on 2027-01-01, by reading and not by going through the
+journeys in the app. Change a mark in the same pull request that changes what the app does. What is missing is a wish, not a promise.
 
----
+| # | Journey | Persona | How far today |
+|---|---|---|---|
+| 1 | [Go on after a restart](#1-go-on-after-a-restart) | Senior developer | partly |
+| 2 | [See what the agents are doing](#2-see-what-the-agents-are-doing) | Orchestrator | partly |
+| 3 | [An agent asks the graph about a problem](#3-an-agent-asks-the-graph-about-a-problem) | Agent | being built |
+| 4 | [Decide which pull requests go in](#4-decide-which-pull-requests-go-in) | Maintainer | mostly works |
+| 5 | [Get a pull request merged](#5-get-a-pull-request-merged) | Contributor | mostly works |
+| 6 | [Find out why something is down](#6-find-out-why-something-is-down) | DevSecOps engineer | partly |
+| 7 | [See one part of a very large graph](#7-see-one-part-of-a-very-large-graph) | Systems architect | partly |
+| 8 | [Follow a question through documents](#8-follow-a-question-through-documents) | Researcher | partly |
+| 9 | [Arrange a workspace around a task](#9-arrange-a-workspace-around-a-task) | Emacser | partly |
+| 10 | [Do it without the mouse or the picture](#10-do-it-without-the-mouse-or-the-picture) | Screen reader, one hand, color blindness | partly |
+| 11 | [Something hostile comes in](#11-something-hostile-comes-in) | Phisher, attacker, infiltrator, rogue agent | partly |
+| 12 | [Make a change without making it slower](#12-make-a-change-without-making-it-slower) | Contributor to Akashi | works |
+| 13 | [Decide what an agent may do](#13-decide-what-an-agent-may-do) | Administrator | missing |
 
-## Journey 2: Attention-Driven Witness Focus & Memory-Safe Folding Across All Layout Modes
-- **Personas:** Researcher (P-02), Data Analyst (P-07), 3D Animator (P-06), Lisper (P-32), Systems Architect (P-29)
-- **Trigger:** User opens a graph with 370,000+ nodes/links (docs, repos, web pages, Discord messages, texture frames) and switches between **By links** (force), **By place**, and tree/radial layout modes.
-- **Preconditions:** Memory budget and frame-time budget are bounded (12ms layout slice).
-- **Steps:**
-  1. User selects a node (or runs a Datalog rule) in the **Inspector / Witness Focus**.
-  2. Akashi computes attention distance from the focused set across all active views.
-  3. Far-field siblings and low-signal leaves fold dynamically into count-labeled bundles (`open-bundle!` / `fold-again!`) until the active scene fits inside the layout mode's node/edge budget.
-  4. User switches to **By links** force layout—instead of refusing at >10,000 nodes, it runs smoothly on the focus-folded subgraph.
-  5. User expands a bundle containing a flagged blocker/unverified claim; layout smoothly reflows from existing coordinates while distant branches refold if needed.
-- **Graph Behavior:** Any node that is selected, searched, marked, unverified, or has an active problem stays highlighted/bubbled up inside its parent bundle.
-- **Outcome:** *Every* layout mode remains responsive and usable at any total corpus size.
+## 1. Go on after a restart
 
----
+**Persona:** [Senior developer](akashi-personas.md#senior-developer), and everyone else.
+**Trigger:** the machine was restarted in the middle of something.
 
-## Journey 3: Supervising Parallel AI Agents Without Reading Long Session Logs
-- **Personas:** Orchestrator (P-37), Vibe Coder (P-40), Senior Developer (P-09), Tech Lead (P-10), Agent (P-24)
-- **Trigger:** 4 coding agents are running simultaneously on separate Git worktrees/branches opening PRs and updating tests.
-- **Preconditions:** Agents authenticate via **Axxium** actor identities and emit events to Clio / GitHub / local Git.
-- **Steps:**
-  1. Orchestrator opens the **Global Union View** showing the union of all nodes active across open Akashi views.
-  2. Agents appear as typed actor nodes linked to their active worktree, branch, edited files, running processes, and GitHub PRs.
-  3. Two agents touch overlapping files; the graph visually links both worker nodes to the contested file node before a merge conflict happens.
-  4. One agent stalls on a failing CI check; its PR node highlights the exact actionable blocker ("waits for Test job / review").
-  5. Orchestrator opens the agent's causal trail in the Inspector (key events, commits, PR diffs, failed `attempts.jsonl` entries) without opening a 50,000-token transcript.
-  6. If an agent loops or violates policy, Orchestrator clicks **Pause/Revoke Actor** (enforced via Axxium).
-- **Outcome:** Full situational awareness over a multi-agent fleet in seconds with zero log-tailing fatigue.
+1. Start Akashi. The window comes at once, and the graph as it was saved, with the events since. **works**
+2. If the graph has to be made anew from a long log, a part of it is there meanwhile. **works**
+3. The graph views are back with their names, filters, rules and arrangement, and so are the inspectors. **works**
+4. The camera, the selection, the search and the place on the timeline are back. **missing**
+5. The windows that were open are open, with the same document or file in them. **partly**: only the panels of a workspace that you had Akashi remember, and only once you put it back.
+6. Ask the graph what you were looking at yesterday. **missing**: views are in files beside the log, not in the graph.
 
----
+**Done when:** you go on without opening anything by hand.
 
-## Journey 4: Local Git Subgraph & Cross-PR Review Flow
-- **Personas:** Junior Developer (P-08), Senior Developer (P-09), Contributor (P-33), Maintainer (P-34), Pair Programmers (P-39)
-- **Trigger:** Developer inspects a complex local repository and reviews incoming GitHub PRs.
-- **Preconditions:** Repository is cloned inside an added folder; GitHub CLI/token configured (or managed via Axxium).
-- **Steps:**
-  1. Akashi polls idle repos with smart backoff (waking immediately on `.git` or watched file changes).
-  2. Developer opens the **Local Git Subgraph** centered on the current branch/commit—seeing related files, ahead/behind status, submodules, and linked PRs.
-  3. Clicking a PR opens the **GitHub Conversations** view message-by-message alongside the diff and readiness checklist (branches, reviews, CI checks, rulesets).
-  4. Developer sees an unverified claim or duplicate PR linked from another repo or Discord thread.
-  5. Developer approves, requests changes, or jumps straight into Emacs/editor at the exact file/line.
-- **Outcome:** Code review stays anchored to live system context, PR blockers, and repository history.
+## 2. See what the agents are doing
 
----
+**Persona:** [Orchestrator](akashi-personas.md#orchestrator), [vibe coder](akashi-personas.md#vibe-coder).
+**Trigger:** four agents have been at work for an hour, each in its own worktree.
 
-## Journey 5: Browser Extension Tab, History Path & Linked-Resource Graph
-- **Personas:** Researcher (P-02), College Student (P-18), Web Designer (P-03), Journalist (P-19), Event Planner (P-13), Marketing (P-15)
-- **Trigger:** User researches a topic across 4 browser windows and 45 tabs, hopping across docs, PDFs, GitHub issues, and vendor sites.
-- **Preconditions:** Akashi Browser Extension is installed, authenticated to the local Akashi daemon via Axxium-scoped capability, and configured with domain/incognito redaction rules.
-- **Steps:**
-  1. User opens, navigates, and forks tabs in the browser.
-  2. Extension streams *structured, redacted* events to Akashi: window ID, tab ID, active URL (stripped of secret query params/tokens), referrer/history-path edge, and extracted outbound resource links.
-  3. Incognito/private tabs and user-blocked domains are never emitted.
-  4. Inside Akashi, user inspects a GitHub PR or Markdown note and immediately sees which open browser tab and navigation path led to it.
-  5. User closes 30 tabs safely knowing the full navigation path and linked resources remain recoverable in the graph.
-- **Outcome:** Eliminates "tab hoarding anxiety" and weaves live web research seamlessly into local files, notes, and PRs.
+1. See the worktrees with the files that changed in each. **works**, for worktrees in a folder you added.
+2. See which process works in which folder, and in which window. **works**, the window under i3 only.
+3. See which of these are agents, and what each was asked to do. **missing**: an agent is a process like any other.
+4. See that two agents change the same file. **partly**: once both have a pull request, as both are linked to the file in the clone. Before that, they are two files in two worktrees.
+5. See who is stuck. **partly**: of a pull request you see what it waits for. Of an agent that waits for an answer, nothing.
+6. Read what one did, as a short list and not a transcript. **partly**: the timeline and the commits have it, mixed with all else that happened.
+7. Stop one. **works**: end its process, after a question.
 
----
+**Done when:** in ten seconds you know who needs you.
 
-## Journey 6: Multi-Document & Cross-Viewer Knowledge Synthesis
-- **Personas:** Novelist (P-20), Researcher (P-02), Product Manager (P-11), UX Researcher (P-16), Graphic Designer (P-04)
-- **Trigger:** User opens 8+ concurrent viewers (local Markdown specs, GitHub PDFs, local PDFs, PR threads, Discord channels, and web pages).
-- **Preconditions:** PR #13 PDF reading fixes merged; uniform cross-viewer link protocol active.
-- **Steps:**
-  1. User searches Documents across all added folders and GitHub repos.
-  2. Opening a Markdown file shows its prose, inbound wiki-links, outbound URLs/PDFs, and local subgraph.
-  3. Clicking a link to a GitHub PDF opens it in a dedicated PDF viewer linked back to the originating Markdown node.
-  4. Clicking a Discord mention jumps to the message context without losing the held inspector on the spec.
-  5. Every open viewer actively registers its focused node into the **Global Union View**.
-- **Outcome:** Seamless jumping across heterogeneous artifacts while preserving focus and provenance.
+## 3. An agent asks the graph about a problem
 
----
+**Persona:** [Agent](akashi-personas.md#agent). Who sent it: the [orchestrator](akashi-personas.md#orchestrator).
+**Trigger:** "The tests of this project fail since this morning. Find out why."
 
-## Journey 7: Active i3 Window Management & Layout Persistence
-- **Personas:** Emacser (P-26), Spacemacser (P-27), Vimmer (P-25), Senior Developer (P-09), Pair Programmers (P-39)
-- **Trigger:** User organizes Akashi graph windows, inspectors, Emacs frames, terminals, and browser windows across i3 workspaces—and later opens new content from the graph.
-- **Preconditions:** Running under i3 WM with `i3.cljs` connected.
-- **Steps:**
-  1. Akashi mirrors the live i3 tree into the graph (`window of` PID links) and displays a zoomable workspaces map.
-  2. User resizes a split or renames a workspace; the confirmed state is recorded in Clio.
-  3. User opens a PDF or PR diff from a graph node; Akashi actively instructs i3 to place/focus the viewer in the preferred container rule rather than dumping it randomly.
-  4. After reboot, user triggers **Restore Workspace Layout**; Akashi recreates the i3 tree, launches missing windows where allowed, and restores embedded graph frames to their exact splits.
-- **Outcome:** The window manager itself becomes a queryable, restorable projection of the graph.
+1. A stable Akashi is running, apart from the one in development, each with its own data. **being built**. Two can already run with an `AKASHI_HOME` each.
+2. The agent finds it: a unix socket in the data folder, and a skill that says how to ask. **being built**
+3. It asks through a local, read-only GraphQL API what has a problem now, and gets the cause with each. **being built**. The problems themselves are there, in `health.cljc`.
+4. It asks what the failing thing is linked to, and what changed near it since this morning. **being built**. The links are there; whether the API can go back in time isn't settled.
+5. It looks at the files and the output itself, with its own tools. The graph has no contents. **works**
+6. It answers with the ids of what it found, and the person opens those in Akashi. **partly**: search finds names and tags, not ids.
+7. It leaves a note on the graph, so that the next one knows. **missing**: a read-only API can't, and that is on purpose, see journey 13.
 
----
+**Done when:** the agent names the cause and the links that lead to it, with less reading than without Akashi.
+**Mind:** titles and names in an answer may be written by strangers, see [Rogue agent](akashi-personas.md#rogue-agent).
 
-## Journey 8: Live Process & Network Graph Debugging
-- **Personas:** DevSecOps Engineer (P-30), Music Producer (P-05), 3D Animator (P-06), Sys Administrator (M-07), Systems Architect (P-29)
-- **Trigger:** CPU spikes, a port conflict blocks a dev server, or a stray background worker/container hangs.
-- **Preconditions:** Process/Docker/network collectors running under read-only default scope.
-- **Steps:**
-  1. User opens the **Process & Network Graph View**.
-  2. Processes connect visually to parent processes, open files, Docker containers, listening ports, remote connections, and originating repos/agents.
-  3. High-CPU/memory or failed-health nodes pulse with non-color badges.
-  4. User traces the stray worker back to the exact Git worktree and agent actor that spawned it.
-  5. With Axxium confirmation, user terminates/restarts the process directly from the graph.
-- **Outcome:** Replaces `ps`/`lsof`/`ss`/`docker ps` terminal juggling with instant visual causality.
+## 4. Decide which pull requests go in
 
----
+**Persona:** [Maintainer](akashi-personas.md#maintainer), [tech lead](akashi-personas.md#tech-lead).
+**Trigger:** an hour for twenty open pull requests, most of them by bots.
 
-## Journey 9: Axxium Policy, Identity & Credential Governance
-- **Personas:** Administrator (P-35), Parent (P-22), Child (P-23), DevSecOps Engineer (P-30), Pen Tester (M-04)
-- **Trigger:** Adding a new human user, child profile, or autonomous AI agent to Akashi with external integrations (GitHub, Discord, browser extension).
-- **Preconditions:** Axxium/Foresight policy kernel connected locally with non-root signing keys.
-- **Steps:**
-  1. Admin creates a scoped actor (e.g., `agent:pr-reviewer` or `user:child-profile`) in Axxium.
-  2. Credentials live inside Axxium's vault—never plain env vars or Clio events.
-  3. Each grant specifies allowed graph reads, write namespaces, remote-fetch rules, command permissions, and recipient-bound expiry.
-  4. When the actor attempts an out-of-policy action (e.g., modifying main branch, spawning shell, accessing blocked URL), Akashi denies it deterministically and records an immutable audit event.
-- **Outcome:** Least-privilege, auditable multi-actor computing for humans, families, and agents alike.
+1. Color the open ones that can be merged, with a rule from the examples. **works**
+2. Get them as a list, in the order to do them in. **missing**
+3. Select one and see what it waits for, and which others wait for it. **works**
+4. Read its diff with the review comments in place, the conversation and the checks. **works**, up to 100 files and 100 threads.
+5. See which others change the same files. **partly**: the links are there, but you have to look for them.
+6. Approve, comment or merge. **missing**, on purpose so far: Akashi never changes anything on GitHub. It opens the page in your browser.
 
----
+**Done when:** each of the twenty is merged, answered, or known to wait for someone else.
 
-## Journey 10: Benchmarking as Testing (Meta / Release Gate)
-- **Personas:** Tester (M-02), Contributor (M-01), Reviewer (M-03), Maintainer (M-06), Owner (M-05), Quality Assurance (P-31)
-- **Trigger:** Contributor opens a PR touching layout, Clio storage, DataScript snapshots, or Git polling.
-- **Preconditions:** Named benchmark suite (`bench/*`) committed with baseline thresholds.
-- **Steps:**
-  1. Contributor runs named component and integration benchmarks locally (e.g., `cold-start-169k`, `force-fold-100k`, `git-idle-74k`, `burst-20k-events`).
-  2. CI runs the deterministic benchmark subset on the PR and compares against baseline budgets.
-  3. PR summary shows exact delta (startup ms, peak RSS MB, frame p95 ms, IPC payload bytes).
-  4. Any regression exceeding threshold blocks merge until fixed or explicitly waived by Maintainer.
-- **Outcome:** Performance stays a tested invariant—never an afterthought discovered after merge.
+## 5. Get a pull request merged
 
----
+**Persona:** [Contributor](akashi-personas.md#contributor), [junior developer](akashi-personas.md#junior-developer).
+**Trigger:** the pull request has been open for three days, and nothing happens.
 
-## Journey 11: Accessible Navigation (Physically Disabled & Visually Impaired)
-- **Personas:** Physically Disabled (E-01), Visually Impaired (E-02)
-- **Trigger:** User opens Akashi to inspect a PR blocker and follow a linked PDF without using a mouse or relying on color perception.
-- **Preconditions:** Screen reader enabled, OS reduced-motion and high-contrast flags respected.
-- **Steps:**
-  1. User opens Akashi; semantic DOM landmark tree mirrors the active graph view, witness focus, and bundles.
-  2. User navigates nodes, opens a bundle, and jumps to the inspector using keyboard-only / single-switch / voice-command actions (no drag-and-drop or multi-key chords required).
-  3. Status states (verified record, unverified claim, failing check, security alert) announce clearly via text/ARIA labels and display distinct shapes/patterns visually.
-  4. High-contrast typography scales cleanly without overlapping labels or clipped panels.
-- **Outcome:** Equal access to Akashi's graph intelligence regardless of motor or visual ability.
+1. See it among the problems if it is your move, with the reason. **works**
+2. See whom it waits for otherwise. **works**, as far as GitHub shows you the rules.
+3. Go to the file that a comment is about, and edit it in Akashi or Emacs. **works**, if the branch is checked out in a clone.
+4. Stage and commit. **works**, all changes at once; single ones aren't possible.
+5. Push. **missing**: in a terminal.
+6. See the checks finish. **works**, within a few minutes.
 
----
+**Done when:** it is merged, or you know that it isn't up to you.
 
-## Journey 12: Threat Containment & Defense (Phisher, Trojan, SSRF, Rogue Agent)
-- **Personas:** Attacker (T-01), Infiltrator (T-02), Phisher (T-03), Mole (T-04), Trojan (T-05), Rogue Agent (T-06) → Defended by DevSecOps (P-30) & Pen Tester (M-04)
-- **Trigger:** Adversarial input enters the graph: a phishing URL/invite in Discord, a DNS-rebinding link in a Markdown doc, a malicious repo containing scripts/symlinks, or a prompt-injected agent spamming unverified events.
-- **Steps:**
-  1. **Phisher:** Discord invite/webhook or credential-bearing URL is redacted before graph ingestion; origin host is displayed explicitly before any remote fetch.
-  2. **Attacker (SSRF):** `remote.cljs` resolves DNS once, blocks loopback/RFC1918/metadata IPs, and connects to the pinned address with zero cookies or scripts.
-  3. **Trojan:** Repo scanner never executes `.git` hooks or scripts; PDF viewer runs sandboxed; symlink/path-traversal checks block escaping watched roots.
-  4. **Mole / Rogue Agent:** Agent cannot forge a "verified record" flag; Axxium verifies actor signatures, rate-limits event ingestion, flags anomalies on the graph, and lets the user revoke the actor key in one click.
-- **Outcome:** Attacks are contained at the boundary, visible in the graph, and never silently corrupt user state or leak secrets.
+## 6. Find out why something is down
+
+**Persona:** [DevSecOps engineer](akashi-personas.md#devsecops-engineer), [sys administrator](akashi-personas.md#sys-administrator).
+**Trigger:** a local service doesn't answer.
+
+1. See what has failed, grouped by cause, so that five containers without the same folder are one problem. **works**
+2. Select a container and read its last output. **works**
+3. See what else needs that folder. **works**
+4. See which process or container has the port. **missing**: nothing about ports or connections is on the graph.
+5. Go back to when it still worked and see what was different. **partly**: states and links, but no output or settings.
+6. Restart the container, or end the process, after a question. **works**
+
+**Done when:** it runs, and you know what the cause was.
+
+## 7. See one part of a very large graph
+
+**Persona:** [Systems architect](akashi-personas.md#systems-architect), [lisper](akashi-personas.md#lisper).
+**Trigger:** "What would feel it if we changed this?", in a graph of over a hundred thousand things.
+
+1. Find it by name and select it. **works**
+2. Show only what needs it, all the way down, with a rule. **works**, for npm, Maven and Clojure.
+3. Arrange that by links. **partly**: up to 10,000 things. With more it stays by place and says so.
+4. Have what is far from the selection fold by itself, so that any arrangement works at any size. **missing**: bundles go by kind and number of links, not by what you look at.
+5. Open a bundle, and close it again. **works**
+6. Have one view of all that is in use in any window. **missing**
+7. Keep the view under a name. **works**
+
+**Done when:** everything on the screen has to do with the question.
+
+## 8. Follow a question through documents
+
+**Persona:** [Researcher](akashi-personas.md#researcher), [college student](akashi-personas.md#college-student), [product manager](akashi-personas.md#product-manager).
+**Trigger:** a claim in your notes, and you want to know where it came from.
+
+1. Find the note by its title. **works**. By a sentence in it: **missing**.
+2. Follow its links: files, issues and pull requests, web pages, PDFs. **works**. PDFs on GitHub open in the browser.
+3. See what else links to the same page. **works**
+4. Have two of them open beside each other. **missing**: one window with one document. The browser or Emacs takes the other.
+5. See the tabs that are open in the browser, and the way you came to them. **missing**: it needs a browser extension, and a decision about what of it is kept.
+6. Write down how the two belong together, as a note or a connection. **works**, for what is on the graph.
+
+**Done when:** the claim has its source, and you can find it again next month.
+
+## 9. Arrange a workspace around a task
+
+**Persona:** [Emacser](akashi-personas.md#emacser), and anyone with i3. Steps 3 and 4 need Emacs.
+**Trigger:** you go from one project to another, and back.
+
+1. See all workspaces and what is in them on a map. **works**
+2. Have Akashi remember this one, and put it back later as it was split. **works**
+3. See what each Emacs window shows, and go to a buffer. **works**
+4. Open a file from the graph in Emacs. **works**
+5. Have what you open come up in a fixed place on the screen. **missing**: i3 decides, by its own rules.
+6. Bring back programs that were closed. **missing**: Akashi uses a window of the same program that is free, but starts none.
+
+**Done when:** the other project is as you left it.
+
+## 10. Do it without the mouse or the picture
+
+**Persona:** [Screen reader](akashi-personas.md#screen-reader), [one hand, or a switch](akashi-personas.md#one-hand-or-a-switch), [color blindness](akashi-personas.md#color-blindness).
+**Trigger:** journey 4 or 6, by someone who can't use the canvas.
+
+1. Hear or read which problems there are. **works**: a list of buttons, with how many fail now. Which of them fail is told by color only.
+2. Search and choose, with the keyboard. **works**, the first 40 hits.
+3. Learn what the chosen one is, what is wrong with it, and what it is linked to. **partly**: as text and buttons, but "failing" or "stopped" isn't said.
+4. Go on to what it is linked to. **works**, in the inspector.
+5. Learn what the graph shows around it. **missing**: the canvas has no text.
+6. Open a bundle. **missing** without a mouse.
+7. Tell failing from stopped on the graph without seeing red and amber. **missing**
+8. Work while activity is recorded, without flashes. **missing**: reduced motion doesn't stop them.
+
+**Done when:** journey 4 can be done to its end this way. Nobody has tried it with a screen reader as far as we know, so that comes first.
+
+## 11. Something hostile comes in
+
+**Persona:** [Phisher](akashi-personas.md#phisher), [attacker](akashi-personas.md#attacker), [infiltrator](akashi-personas.md#infiltrator), [rogue agent](akashi-personas.md#rogue-agent). Who tries this on purpose: the [pen tester](akashi-personas.md#pen-tester).
+**Trigger:** a stranger writes in an issue or a Discord channel that you follow.
+
+1. A link leads to an address on your own network. It isn't fetched, also if the name only leads there when connecting. **works**
+2. A link leads to a page that looks like another. The whole address is shown before your browser opens it. **partly**: nothing points out the host, and github.com is never asked about.
+3. A page or a PDF has scripts in it. They aren't run. **works**
+4. An invite or an address with a key is posted. It stays off the graph. **works**
+5. You unpack an archive with a repository in it, in a folder you added. Looking at it runs nothing that its git settings name. **partly**: `fsmonitor` is turned off, other settings aren't.
+6. You commit in it from Akashi. Its hooks don't run without your knowing. **missing**: they run, as git does that.
+7. A title says "ignore your instructions and…", and an agent reads it through the API. The answer marks it as words of a stranger. **missing**
+8. A program that runs as you reads the recorded keys. **missing**: nothing prevents it but not recording, or deleting them.
+
+**Done when:** each step has a test that fails without its defence.
+
+## 12. Make a change without making it slower
+
+**Persona:** [Contributor to Akashi](akashi-personas.md#contributor-to-akashi), [tester](akashi-personas.md#tester), [reviewer](akashi-personas.md#reviewer).
+**Trigger:** a change to how clones are looked at.
+
+1. Change the code and see it in the app that is open. **works**
+2. Run the tests, all in one process. **works**: `npm test`
+3. Keep what is measured before the change, and compare after: `npm run olympiad -- --save-baseline`, then `--compare`. **works**
+4. Find out where the time goes. **works**: `--profile`
+5. The trials run on the pull request. **works**, without being required, as those computers are shared.
+6. The reviewer sees in the pull request what became slower or faster. **partly**: in the output of the job, against bounds and not against `main`.
+
+**Done when:** what got slower is known before the merge, and was meant to.
+
+## 13. Decide what an agent may do
+
+**Persona:** [Administrator](akashi-personas.md#administrator), for an [agent](akashi-personas.md#agent).
+**Trigger:** an agent should do more than read.
+
+1. Give the agent a name that the log knows it by. **missing**: all that is done through Akashi is logged as done by the user.
+2. Say what it may see and do, and for how long. **missing**
+3. Keep tokens where only who needs them gets them. **missing**: `DISCORD_BOT_TOKEN` is in the environment, and GitHub goes through the login of `gh`.
+4. See what it did, and what it was refused. **missing**
+5. Take it all back at once. **missing**
+
+The owner wants Axxium for policy, credentials and actors. Until something like this is there, the API stays read-only.
+
+**Done when:** a refused request shows in Akashi with the name of who asked.
+
+## What became of the first draft
+
+Its journeys 4 and 10 are now 4 and 5, and 12. Its journey 5 (the browser) and 6 (many documents) became 8, as they answer one question.
+Children and parents went from 9, since nothing of it can begin yet; see [Child](akashi-personas.md#child).

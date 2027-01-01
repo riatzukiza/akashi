@@ -1,3 +1,9 @@
+---
+slug: user-experience-vision
+id: 2027.01.01.14.26.38
+kind: vision
+---
+
 ## About the Akashi user Experience
 
 Akashi is an interface to data and your machine.

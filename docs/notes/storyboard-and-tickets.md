@@ -1,3 +1,9 @@
+---
+slug: storyboard-and-tickets
+id: 2027.01.01.14.27.30
+kind: process
+---
+
 
 ## Story Board
 

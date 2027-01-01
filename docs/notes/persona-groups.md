@@ -1,3 +1,9 @@
+---
+slug: persona-groups
+id: 2027.01.01.14.27.11
+kind: brief
+---
+
 ## Personas
 
 - Primary: Target Personas we are writing stories about

@@ -1,3 +1,9 @@
+---
+slug: objectives-2027-01-01
+id: 2027.01.01.10.08.33
+kind: objectives
+---
+
 ## Current Objectives
 
 - sort through the @docs/inbox/

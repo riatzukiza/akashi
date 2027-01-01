@@ -1,232 +1,98 @@
-# Akashi Story Board: Epics, Stories, Features, Requirements & Tasks
+# Epics and their stories
 
-Structured strictly to the Akashi Story Board schema: **Epics → Stories → Features → Requirements (Definition of Done + Dependencies) → Tasks**. Formatted ready to publish as GitHub issues (`riatzukiza/akashi` currently has `0` issues).
+An index of the tickets in [`docs/tickets/`](../tickets/), drafted on 2027-01-01 at commit `7f060f3`. The tickets say what is wanted, when it is
+done and what holds it up. This only says which there are. What comes when is in the [roadmap](akashi-implementation-roadmap.md), and what
+exists is in the [feature map](akashi-feature-map-and-existing.md). All are drafts until the owner has read them. The state of each is in its file, not here.
 
----
+Epics are in the order of their ids, which says nothing about what comes first.
 
-## E-01: Core Durability, Fast Startup & Graph-Backed State Restoration
-**Epic Story:** *As any Akashi user or operator, I want every piece of app state persisted cleanly in the event graph with fast, crash-safe startup across OSes, so I never lose context or wait on slow rebuilds.*
+## AK-001: [The log and the graph can be trusted](../tickets/sound-foundation.md)
 
-### S-01.1: Stabilize PR #14 (`links-layout`) Storage & Cross-Platform Clio Durability
-- **Story:** As a user on Linux, macOS, or Windows, I want Akashi to open, write, recover, and snapshot its Clio journal and caches without corrupting data or crashing on startup.
-- **Features:**
-  - `F-01.1a` Cross-platform Clio journal directory sync & clean recovery.
-  - `F-01.1b` Resilient SQLite `known.db` & zstd `graph.db` snapshot lifecycle (including empty graphs and disk-full handling).
-  - `F-01.1c` Atomic background rebuild handoff without double-applying queued `:events/recorded` events.
-- **Requirements:**
-  - *DoD:* All 19 PR #14 CodeRabbit review items resolved; `node >= 22.15.0` enforced in `package.json`/README; `npm test` green across Linux + macOS/Windows CI matrix; disk-full simulation falls back gracefully without blocking UI completion.
-  - *Dependencies:* Upstream `open-hax/clio` fix if dir-sync lives in Clio.
-- **Tasks:**
-  - [ ] Fix Clio `journal/create!` dir-sync on non-Linux platforms (or upstream PR to `clio`).
-  - [ ] Gate `rebuild.cljs` completion announcement until `known/open!` finishes.
-  - [ ] Deduplicate queued `:events/recorded` during `complete!`.
-  - [ ] Persist empty-graph snapshots and catch disk-full / SQLite constructor errors cleanly.
-  - [ ] Fix DataScript `*store-buffer*` page loss on pack failure and `persistent_sorted_set` shared checkpoint mutation.
-  - [ ] Fix `store.cljs` session reads after journal recovery (`:clio.journal/closed`) and `emit!` watermark advancement.
-  - [ ] Fix `scripts/dev.mjs` launch-after-shutdown and update README / `engines.node` to `22.15.0+`.
+- AK-018 story: [Akashi starts on macOS and Windows, or says that it won't](../tickets/journal-beyond-linux.md)
+- AK-019 story: [PDFs on GitHub open in Documents](../tickets/pdfs-on-github.md)
+- AK-011 chore: [Nothing is lost after a write that failed halfway](../tickets/log-after-a-failed-write.md)
+- AK-012 chore: [A graph made in the background always ends up whole](../tickets/graph-made-in-the-background.md)
+- AK-013 chore: [Saving never takes pages from an earlier graph](../tickets/saved-tree-keeps-its-pages.md)
+- AK-014 chore: [Bundles keep to their own graph and size](../tickets/bundles-and-their-layout.md)
+- AK-015 chore: [The small findings on pull request 14](../tickets/small-review-findings.md)
+- AK-016 chore: [Three small faults of the map of workspaces](../tickets/map-of-workspaces-leftovers.md)
+- AK-017 chore: [Review what nobody else has looked at](../tickets/late-reviews.md)
 
-### S-01.2: Persist All App State (Views, Layout, Camera, Filters, Inspectors, Windows) in the Graph
-- **Story:** As a General User / Senior Developer, I want Akashi to restore my exact views, camera positions, node layouts, filters, held inspectors, and open viewers on restart directly from the event graph.
-- **Features:**
-  - `F-01.2a` Graph event schemas (Malli/EDN) for view layout, camera pan/zoom, hidden kinds, search queries, and open viewer panels.
-  - `F-01.2b` Deterministic restart hydration replacing split `graphs.edn`/`inspectors.edn` renderer-local gaps.
-- **Requirements:**
-  - *DoD:* Closing and reopening Akashi restores 100% of view names, Datalog rules, filters, camera coordinates, layout modes, pinned inspectors, and open document/PDF viewers; pure `.cljc` round-trip tests pass.
-  - *Dependencies:* S-01.1.
-- **Tasks:**
-  - [ ] Define pure `.cljc` events for view camera/layout, panel geometry, and active viewer focus.
-  - [ ] Emit debounced layout/camera events into the Clio journal projection (avoiding spam on every frame).
-  - [ ] Replay persisted UI state during startup hydration after page-first boot.
-  - [ ] Add migration shim for existing `graphs.edn` and `inspectors.edn`.
+## AK-002: [A stable Akashi that people and agents can ask](../tickets/stable-service.md)
 
----
+- AK-020 story: [A stable Akashi runs from the moment i3 starts](../tickets/stable-beside-dev.md)
+- AK-021 story: [Ask the graph with GraphQL](../tickets/graph-api.md)
+- AK-022 story: [Agents know how to use the graph](../tickets/agent-skills.md)
+- AK-023 chore: [Questions don't hold up the windows](../tickets/api-stays-quick.md)
 
-## E-02: Witness Focus, Dynamic Memory Folding & Universal Layout Modes
-**Epic Story:** *As a user navigating massive multi-system graphs, I want my inspector/witness focus to drive automatic folding so every layout mode stays responsive inside memory limits.*
+## AK-003: [See what agents and programs are doing](../tickets/agents-and-programs-at-work.md)
 
-### S-02.1: Focus-Guided Folding Across All Layout Modes (Remove 10k Force Cap)
-- **Story:** As a Researcher / Systems Architect / 3D Animator, I want to use **By links** (force), **By place**, and future layout modes on a 370k+ node graph without hitting hard refusals.
-- **Features:**
-  - `F-02.1a` Attention-distance scoring centered on Witness Focus / Inspector selection.
-  - `F-02.1b` Dynamic bundle folding budgeter targeting configurable node/edge/RAM caps.
-  - `F-02.1c` Non-destructive cache handling in `bundles.cljs` & scene-aware `graph/sample`.
-- **Requirements:**
-  - *DoD:* Switching to "By links" on a 100k+ synthetic fixture folds far-field nodes automatically and stays responsive (`p95 frame < 16.7ms`, slice `<= 12ms`); expanding a bundle keeps existing layout stable and refolds distant low-attention bundles cleanly.
-  - *Dependencies:* S-01.1.
-- **Tasks:**
-  - [ ] Replace `force/too-much?` hard refusal with iterative attention-weighted folding loop.
-  - [ ] Fix shared `latest-gathered` bundle cache mutation and `graph/sample` layout override bug.
-  - [ ] Preserve force-run node sizes in `graph.cljs` across incremental updates.
-  - [ ] Add user-visible indicator showing how many nodes are folded vs. live and quick "Unfold near focus" / "Fold again" controls.
+- AK-024 story: [Agent sessions on the graph](../tickets/agent-sessions.md)
+- AK-025 story: [See where two agents change the same thing](../tickets/agents-in-each-others-way.md)
+- AK-026 story: [A view of processes](../tickets/process-view.md)
+- AK-027 story: [Ports and connections on the graph](../tickets/network-on-the-graph.md)
 
-### S-02.2: First-Class Global Union View
-- **Story:** As an Orchestrator / Tech Lead / Vibe Coder, I want a single Global View whose focus is always the live union of every node active across *all* open Akashi views and viewers.
-- **Features:**
-  - `F-02.2a` Reactive cross-view active-node aggregator in `projection.cljc` / `session.cljs`.
-  - `F-02.2b` Built-in pinned "Global Focus" view showing cross-view bridges, collisions, and blockers.
-- **Requirements:**
-  - *DoD:* Opening a PDF, selecting a PR, and focusing an Emacs buffer simultaneously populates all three (plus connecting edges) inside the Global View within `< 200ms`. Closing a viewer removes its active focus cleanly.
-  - *Dependencies:* S-01.2, S-02.1.
-- **Tasks:**
-  - [ ] Add `:view/active-focus` contract shared by graph views, document/PDF viewers, Emacs, Discord, Git, and future Browser/Process viewers.
-  - [ ] Compute union subgraph + shortest bridge edges purely in `.cljc`.
-  - [ ] Surface collision badges when two views/agents touch the same node.
+## AK-004: [The graph folds itself around what you look at](../tickets/fold-around-the-focus.md)
 
----
+- AK-028 story: [By links works at any size](../tickets/by-links-at-any-size.md)
+- AK-029 story: [One view of all that is open](../tickets/global-view.md)
+- AK-030 chore: [Trials as large as a real graph](../tickets/trials-at-full-size.md)
 
-## E-03: Browser Extension Integration (Tabs, Windows, History Path & Linked Resources)
-**Epic Story:** *As a Researcher, Web Designer, Student, or General User, I want my browser's live state, tab history paths, and linked resources represented inside Akashi's graph with strong privacy controls.*
+## AK-005: [Akashi comes back as you left it](../tickets/everything-comes-back.md)
 
-### S-03.1: Local-First Akashi Browser Extension & Bridge Protocol
-- **Story:** As a user researching across dozens of tabs, I want Akashi to know which windows/tabs are open, how I navigated to each page, and what resources each page links to.
-- **Features:**
-  - `F-03.1a` WebExtension (Manifest V3 — Chrome/Chromium + Firefox compatible) capturing window/tab lifecycle, navigation referrer/history path, and DOM link extraction.
-  - `F-03.1b` Authenticated local native-messaging or loopback WebSocket bridge with Axxium-compatible token handshake.
-  - `F-03.1c` Privacy/redaction pipeline (exclude incognito, blocklist domains, strip secret/OAuth/token query params, opt-in per-domain resource extraction).
-- **Requirements:**
-  - *DoD:* Open tabs, windows, tab-history DAG edges, and extracted outbound links appear in the Akashi graph within `1s`; incognito tabs and secret query params never enter Clio logs or SQLite; zero unauthenticated local port exposure.
-  - *Dependencies:* E-07 (Axxium grant recommended; local paired secret minimum fallback).
-- **Tasks:**
-  - [ ] Define pure `.cljc` browser event/entity schema (`:browser/window`, `:browser/tab`, `:browser/visit`, `:browser/linked-resource`).
-  - [ ] Build `src/akashi/main/browser.cljs` collector + privacy redactor using `address.cljs`.
-  - [ ] Scaffold `extension/` MV3 extension with background service worker, content-script link extractor, and pause/blocklist popup UI.
-  - [ ] Add renderer tab-path view and cross-viewer click-to-focus tab action.
-  - [ ] Add integration tests verifying redaction and incognito exclusion.
+- AK-031 story: [Windows come back after a restart](../tickets/what-you-had-open-comes-back.md)
+- AK-032 story: [Akashi is on its own graph](../tickets/akashi-on-its-own-graph.md)
+- AK-033 story: [Put a workspace back as it was at a moment](../tickets/workspace-as-it-was.md)
 
----
+## AK-006: [Many viewers open, each in its place](../tickets/viewers-side-by-side.md)
 
-## E-04: Interactive Process, Container & Network Topology Graph
-**Epic Story:** *As a DevSecOps Engineer, Systems Architect, Music Producer, or Orchestrator, I want live processes, containers, ports, and network connections represented visually in the graph.*
+- AK-034 story: [Several documents open at once](../tickets/many-documents.md)
+- AK-035 story: [A view of pull requests and what they wait for](../tickets/github-view.md)
+- AK-036 story: [A view of a clone](../tickets/git-view.md)
+- AK-037 story: [New windows open where they belong](../tickets/new-windows-have-a-place.md)
 
-### S-04.1: Dedicated Process & Network Graph View
-- **Story:** As a user diagnosing runaway processes, port conflicts, or agent workers, I want an interactive graph connecting processes → files → ports → remote hosts → containers → Git repos/agents.
-- **Features:**
-  - `F-04.1a` Network socket/port/connection collector (`src/akashi/main/network.cljs`) linked to PIDs in `processes.cljs` and `docker.cljs`.
-  - `F-04.1b` Dedicated `renderer/processes.cljs` graph window with CPU/RAM/health badges and agent-actor attribution.
-  - `F-04.1c` Safe, confirmation-gated process controls (focus/inspect/SIGTERM/kill) governed by Axxium policy.
-- **Requirements:**
-  - *DoD:* Shows parent/child process tree, open listening ports, active remote endpoints, and Docker container mappings; respects privacy/redaction and requires explicit confirmation for destructive actions.
-  - *Dependencies:* E-07 for policy-gated kill actions.
-- **Tasks:**
-  - [ ] Extend `processes.cljs` with cross-platform PID sampling and delta-only event emission.
-  - [ ] Implement `network.cljs` collector (listening ports, established sockets, host labels).
-  - [ ] Build `renderer/processes.cljs` view wired to shared Inspector & Global Union View.
-  - [ ] Add unit tests with mocked OS process/socket snapshots.
+## AK-007: [Tickets on a board and on the graph](../tickets/tickets-in-akashi.md)
 
----
+- AK-038 story: [Tickets are things on the graph](../tickets/tickets-on-the-graph.md)
+- AK-039 story: [A board of tickets](../tickets/ticket-board.md)
+- AK-040 chore: [CI checks the tickets](../tickets/ticket-check.md)
 
-## E-05: Deep Local Git, GitHub Workers & Active i3 Window Orchestration
-**Epic Story:** *As a Developer, Maintainer, or Emacser, I want Akashi to interact fluidly with local Git subgraphs, GitHub PRs/workers, and the i3 window manager.*
+## AK-008: [The browser in the graph](../tickets/browser-in-the-graph.md)
 
-### S-05.1: Harden GitHub Viewer & Add Live Actions/Worker Subgraph
-- **Story:** As a Maintainer / Orchestrator, I want GitHub PR conversations, reviews, checks, and Actions/agent workers visualized reliably even on large repositories.
-- **Features:**
-  - `F-05.1a` Streaming/chunked GraphQL pagination fixing the 16 MiB `util/exec` buffer limit in `with-threads`.
-  - `F-05.1b` GitHub Actions workflow runs / worker job nodes linked to PRs, commits, and failure logs.
-  - `F-05.1c` Preserved authorship edges even when search filters narrow out endpoints.
-- **Requirements:**
-  - *DoD:* Large repo (70+ PRs with deep threads) syncs without buffer overflow; Actions worker runs appear as live status nodes on PR subgraphs; PR #13 `raw` URL `refs/heads/` bug fixed.
-  - *Dependencies:* None.
-- **Tasks:**
-  - [ ] Fix PR #13 `raw` URL `refs/heads/` parsing bug in `address.cljs`/`github.cljs`.
-  - [ ] Paginate `with-threads` safely under `util/exec` buffer limits.
-  - [ ] Ingest GitHub Actions workflow runs/jobs as linked worker nodes.
-  - [ ] Post-merge audit pass on PR #12 (`discord.cljs` rate limits & error handling).
+- AK-042 story: [Open tabs, and how you got to them](../tickets/browser-tabs.md)
+- AK-043 story: [Pages you visit are linked to what they point at](../tickets/pages-link-to-things.md)
+- AK-041 chore: [How a browser talks to Akashi](../tickets/browser-bridge.md)
 
-### S-05.2: Harden Active i3 Layout Management & Rule-Driven Content Placement
-- **Story:** As an i3 power user, I want Akashi to save/restore exact i3 trees reliably and place newly opened viewers into sensible splits automatically.
-- **Features:**
-  - `F-05.2a` Fix all PR #4/#6 review gaps (unique fallback IDs across workspaces, size-only split resize detection, race-free restore vs. `gather!`, uncached failed `xprop` PID lookups, confirm-before-rename).
-  - `F-05.2b` Declarative placement rules for opening PDFs, diffs, inspectors, and graph views inside i3.
-- **Requirements:**
-  - *DoD:* Renaming/resizing/restoring a multi-monitor/multi-workspace i3 tree round-trips cleanly with zero stale-`gather!` overwrites; opening a document from a graph places it via active rule without hijacking focus unexpectedly.
-  - *Dependencies:* S-01.2.
-- **Tasks:**
-  - [ ] Fix container ID uniqueness, `xprop` negative-cache bug, and resize-only dirty tracking.
-  - [ ] Serialize `gather!` and `restore!` operations monotonically.
-  - [ ] Add declarative placement rules (`:i3/placement-rule`) editable from workspace view.
+## AK-009: [People and agents may do what you allow](../tickets/who-may-do-what.md)
 
-### S-05.3: Multi-Editor Bridge Expansion (Vim/Neovim & VS Code)
-- **Story:** As a Vimmer / VScoder, I want the same live open-file/buffer graph integration that Emacsers enjoy.
-- **Features:**
-  - `F-05.3a` Generalized editor-bridge protocol extracted from `emacs.cljs`.
-  - `F-05.3b` Neovim RPC bridge + lightweight VS Code extension companion.
-- **Requirements:**
-  - *DoD:* Open buffers/tabs appear on the graph with jump-to-file/line support; editor hooks exit cleanly if Akashi stops.
-  - *Dependencies:* None (can run in parallel worktree).
-- **Tasks:**
-  - [ ] Extract shared `:editor/*` event schema from `emacs.cljc`.
-  - [ ] Implement Neovim RPC adapter and VS Code extension skeleton.
+- AK-045 story: [The log says who did it](../tickets/actors-in-the-log.md)
+- AK-046 story: [Tokens are kept safely](../tickets/tokens-out-of-the-environment.md)
+- AK-044 chore: [Find out what Axxium can do for Akashi](../tickets/axxium-fit.md)
+- AK-047 chore: [Tests for what strangers can send in](../tickets/threat-checks.md)
 
----
+## AK-010: [Usable without a mouse, and without seeing colors](../tickets/usable-without-the-picture.md)
 
-## E-06: Named Benchmark Suite ("Benchmarking as Testing")
-**Epic Story:** *As a Maintainer, Tester, or Contributor, I want a named, repeatable benchmark suite treated with the same rigor as automated tests.*
+- AK-048 story: [The graph as a list](../tickets/graph-as-a-list.md)
+- AK-049 story: [Nothing is told by color alone](../tickets/told-without-color.md)
 
-### S-06.1: Benchmark Harness, Registry & CI Regression Gates
-- **Story:** As a Reviewer / Maintainer, I want every PR to report deltas across named component and integration benchmarks so startup and frame-time regressions never slip through silently.
-- **Features:**
-  - `F-06.1a` Named benchmark runner (`bench/`) covering: `startup-cold-169k`, `startup-warm-snapshot`, `event-burst-20k`, `fold-by-links-100k`, `fold-by-place-370k`, `git-poll-idle-74k`, `ipc-chunked-transit`, `pdf-search-index`.
-  - `F-06.1b` JSON/EDN baseline comparator with configurable regression budgets and CI artifact summary.
-- **Requirements:**
-  - *DoD:* `npm run bench` runs deterministic fixtures with reproducible seed, prints median/p95/RSS, and exits non-zero when a gated budget regresses beyond threshold; wired into `.github/workflows/checks.yml`.
-  - *Dependencies:* S-01.1.
-- **Tasks:**
-  - [ ] Create `bench/` directory with deterministic synthetic graph/log generators.
-  - [ ] Implement each named benchmark script and baseline `bench/baselines.edn`.
-  - [ ] Add GitHub Actions workflow job posting benchmark delta table on PRs.
+## Where the first draft went
 
----
+The draft in pull request #15 had eight epics and twelve stories. This is what became of each.
 
-## E-07: Axxium (Foresight) Identity, Policy, Credentials & Multi-Actor Security
-**Epic Story:** *As an Administrator, Parent, DevSecOps Engineer, or Orchestrator, I want Axxium from Foresight governing user policies, credential vaulting, and actor identities (human and agent) inside Akashi.*
+| Then | Now |
+|---|---|
+| S-01.1 storage and platforms | split by cause: [Nothing is lost after a write that failed halfway](../tickets/log-after-a-failed-write.md), [A graph made in the background always ends up whole](../tickets/graph-made-in-the-background.md), [Saving never takes pages from an earlier graph](../tickets/saved-tree-keeps-its-pages.md), [Bundles keep to their own graph and size](../tickets/bundles-and-their-layout.md), [The small findings on pull request 14](../tickets/small-review-findings.md), [Akashi starts on macOS and Windows, or says that it won't](../tickets/journal-beyond-linux.md) |
+| S-01.2 all state in the graph | [Windows come back after a restart](../tickets/what-you-had-open-comes-back.md), which can begin, and [Akashi is on its own graph](../tickets/akashi-on-its-own-graph.md), which waits for a decision |
+| S-02.1 folding by focus | [By links works at any size](../tickets/by-links-at-any-size.md) |
+| S-02.2 global view | [One view of all that is open](../tickets/global-view.md) |
+| S-03.1 browser extension | [How a browser talks to Akashi](../tickets/browser-bridge.md), [Open tabs, and how you got to them](../tickets/browser-tabs.md), [Pages you visit are linked to what they point at](../tickets/pages-link-to-things.md) |
+| S-04.1 processes and network | [A view of processes](../tickets/process-view.md), [Ports and connections on the graph](../tickets/network-on-the-graph.md). Asking before something is ended is there already |
+| S-05.1 GitHub | [A view of pull requests and what they wait for](../tickets/github-view.md). Workflows, runs and runners are on the graph, `with-threads` is gone, and the authorship link was fixed |
+| S-05.2 i3 | [Three small faults of the map of workspaces](../tickets/map-of-workspaces-leftovers.md) for the three faults that are left, [New windows open where they belong](../tickets/new-windows-have-a-place.md), [Put a workspace back as it was at a moment](../tickets/workspace-as-it-was.md) |
+| S-05.3 Neovim and VS Code | dropped, until someone who uses one of them asks |
+| S-06.1 benchmarks | exists as Olympiad. What is left is [Trials as large as a real graph](../tickets/trials-at-full-size.md) |
+| S-07.1 Axxium | [Find out what Axxium can do for Akashi](../tickets/axxium-fit.md) first, then [The log says who did it](../tickets/actors-in-the-log.md) and [Tokens are kept safely](../tickets/tokens-out-of-the-environment.md). No tickets yet for signed records and policy |
+| S-08.1 accessibility | [The graph as a list](../tickets/graph-as-a-list.md), [Nothing is told by color alone](../tickets/told-without-color.md) |
+| S-08.2 threats | [Tests for what strangers can send in](../tickets/threat-checks.md), [Review what nobody else has looked at](../tickets/late-reviews.md). Encrypting recorded keys was dropped: a key on the same account protects little, and deleting them exists |
 
-### S-07.1: Axxium Actor Kernel, Credential Vault & Policy Enforcement
-- **Story:** As a DevSecOps Engineer / User, I want every human, child profile, and AI agent identified by Axxium with least-privilege scoped grants and zero plaintext secrets in logs or env vars.
-- **Features:**
-  - `F-07.1a` Axxium client adapter integrating actor membership, OIDC/DID identity, EDN/Merkle policy evaluation, and non-root signing keys.
-  - `F-07.1b` Credential vault binding for Discord, GitHub, and Browser Extension tokens (replacing raw env vars).
-  - `F-07.1c` Signed provenance distinguishing **Verified Records** from **Unverified Claims** (blocking Rogue Agent self-certification).
-  - `F-07.1d` Rate limiting, actor pause/revoke controls, and tamper-evident audit trails.
-- **Requirements:**
-  - *DoD:* Zero plaintext tokens written to Clio journal or SQLite; denied policy checks produce clear user-visible reason + audit event; agent actors cannot write verified-record flags or invoke privileged shell/i3 actions without explicit grant.
-  - *Dependencies:* Alignment with `open-hax/axxium` contract (`docs/axxium-integration`).
-- **Tasks:**
-  - [ ] Implement `src/akashi/main/axxium.cljs` adapter + policy evaluator interface.
-  - [ ] Migrate Discord/GitHub/Extension token lookups to Axxium vault (with explicit legacy env fallback flag).
-  - [ ] Add actor identity & revoke panel in renderer.
-  - [ ] Add adversarial tests for spoofed claims, expired grants, and event-flood rate limits.
-
----
-
-## E-08: Accessibility (Edge Case Personas) & Threat Hardening
-**Epic Story:** *As a Physically Disabled or Visually Impaired user, I want full non-visual and non-pointer access to Akashi; as any user, I want Akashi hardened against Attacker, Infiltrator, Phisher, Mole, Trojan, and Rogue Agent threats.*
-
-### S-08.1: Accessible Semantic Graph Mirror & Keyboard/Switch Control
-- **Story:** As a Visually Impaired or Physically Disabled user, I want to explore graph views, bundles, inspectors, and viewers using a screen reader, keyboard-only navigation, or switch/voice control.
-- **Features:**
-  - `F-08.1a` Synchronized ARIA tree/outline mirror of the active witness-focused graph and bundles.
-  - `F-08.1b` Non-color visual encodings (shape/pattern/icon/badge) across all health, blocker, and claim statuses.
-  - `F-08.1c` Reduced-motion, high-contrast, configurable hit-target size, and zero-chord keyboard command navigation.
-- **Requirements:**
-  - *DoD:* Complete core journey (open bundle → inspect node → open PR/PDF → restore layout) achievable via keyboard alone with screen-reader announcements and zero WCAG AA contrast failures.
-  - *Dependencies:* S-02.1.
-- **Tasks:**
-  - [ ] Build semantic DOM outline component synced with `renderer/graph.cljs` focus/bundles.
-  - [ ] Audit `icons.cljs`/`kinds.cljs`/`style.css` for non-color cues and high-contrast theme tokens.
-  - [ ] Add keyboard/command-palette actions for every mouse-only graph operation.
-
-### S-08.2: Threat-Model Hardening & Security Verification Suite
-- **Story:** As a Pen Tester / DevSecOps Engineer, I want automated checks verifying Akashi resists SSRF, IPC escalation, symlink traversal, phishing leaks, and rogue-agent floods.
-- **Features:**
-  - `F-08.2a` Hardened Electron `preload.js` IPC schema validation & strict CSP audit.
-  - `F-08.2b` Symlink/path-traversal guard across `files.cljs`, `documents.cljs`, and `pdf.cljs`.
-  - `F-08.2c` Encryption-at-rest + instant pause/purge controls for `activity` key-press logs.
-- **Requirements:**
-  - *DoD:* Automated pen-test fixture suite covers SSRF DNS-rebinding, malicious PDF/HTML scripts, webhook/invite URL redaction, symlink escape, and IPC fuzzing; all pass in CI Security job.
-  - *Dependencies:* E-07 for signed-event integrity checks.
-- **Tasks:**
-  - [ ] Add IPC message schema validator at Electron main boundary.
-  - [ ] Add canonical-path containment helper shared by `files`, `documents`, and `pdf`.
-  - [ ] Add `activity` log encryption/purge UI and retention policy control.
-  - [ ] Create `test/akashi/security_test.cljs` covering T-01 through T-06 vectors.
+New since then: [Agent sessions on the graph](../tickets/agent-sessions.md) and [See where two agents change the same thing](../tickets/agents-in-each-others-way.md), the [stable service](../tickets/stable-service.md), [tickets in Akashi](../tickets/tickets-in-akashi.md), [Several documents open at once](../tickets/many-documents.md), [A view of a clone](../tickets/git-view.md) and [PDFs on GitHub open in Documents](../tickets/pdfs-on-github.md).
