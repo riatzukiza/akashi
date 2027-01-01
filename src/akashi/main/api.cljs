@@ -66,7 +66,7 @@ type Progress { what: String! done: Int total: Int }
 type Source { name: String! state: String! detail: String }
 
 type Vocabulary {
-  \"What is known of each kind is from looking at 200 things of it, so what is rare may be missing.\"
+  \"What is known of each kind is from looking at 200 things of it, once, so what is rare may be missing.\"
   kinds: [Kind!]!
   attributes: [AttributeUse!]!
   \"Rules that `find` can use besides all of DataScript, by how they are called.\"
@@ -332,22 +332,37 @@ type Event {
                         (for [[link out? e] found]
                           #js {"relation" (value db link :edge/rel) "direction" (if out? "out" "in") "resource" (->resource ctx e)}))))))
 
-(def ^:private looked-at "Things of each kind, and links of each of those, to tell what a kind has." 200)
+(def ^:private looked-at "Things of each kind, to tell what a kind has." 200)
+(def ^:private links-looked-at "Of each of those, in either direction." 10)
 
-(defn- uses
-  "[kind count {attribute example} #{[relation out?]}] of each kind, the commonest first. All there is
-  takes too long to go through."
-  [{:keys [db index]}]
-  (for [[kind nodes] (sort-by (comp - count val) (group-by :kind (vals (:nodes index))))
-        :let [es (keep #(d/entid db [:resource/id (:id %)]) (take looked-at nodes))]]
-    [kind (count nodes)
-     (into {} (comp (mapcat #(d/datoms db :eavt %)) (remove #(= "resource" (namespace (:a %)))) (map (juxt :a :v))) es)
-     (into #{} (mapcat (fn [e] (for [out? [true false], {link :e} (take looked-at (d/datoms db :avet (if out? :edge/from :edge/to) e))]
+(defonce ^:private known-uses (atom {})) ; {kind [attributes relations]}, kept as it hardly changes
+
+(defn- uses-of
+  "[{attribute example} #{[relation out?]}] of these things. They are all over the disk."
+  [db nodes]
+  (let [es (into [] (comp (take looked-at) (keep #(d/entid db [:resource/id (:id %)]))) nodes)]
+    [(into {} (comp (mapcat #(d/datoms db :eavt %)) (remove #(= "resource" (namespace (:a %)))) (map (juxt :a :v))) es)
+     (into #{} (mapcat (fn [e] (for [out? [true false]
+                                     {link :e} (take links-looked-at (d/datoms db :avet (if out? :edge/from :edge/to) e))]
                                  [(value db link :edge/rel) out?])))
            es)]))
 
+(defn- uses-once
+  "The same, and keeps it: [attributes relations] of a kind."
+  [db kind nodes]
+  (or (get @known-uses kind)
+      (let [found (uses-of db nodes)] (swap! known-uses assoc kind found) found)))
+
+(defn- by-kind [index] (sort-by (comp - count val) (group-by :kind (vals (:nodes index)))))
+
+(defn- uses
+  "[kind count attributes relations] of each kind, the commonest first, from some things of each: all
+  there is takes too long to go through."
+  [{:keys [db index]}]
+  (vec (for [[kind nodes] (by-kind index)] (into [kind (count nodes)] (uses-once db kind nodes)))))
+
 (defn- vocabulary [ctx]
-  (let [all (delay (vec (uses ctx)))]
+  (let [all (delay (uses ctx))]
     #js {"kinds"      (fn [] (array-of (map (fn [[kind n attrs rels]]
                                               #js {"name" (text kind) "count" n "attributes" (into-array (sort (map text (keys attrs))))
                                                    "relations" (array-of (map (fn [[rel out?]] #js {"relation" rel "direction" (if out? "out" "in")}))
@@ -448,9 +463,26 @@ type Event {
         (.catch (fn [e] (when-not (.-headersSent ^js res) (refuse! res 500 (or (ex-message e) (str e)))))))
     (refuse! res 404 "There is POST /graphql and GET /schema")))
 
+(defonce ^:private warming (atom nil)) ; the timer
+
+(defn- warm!
+  "Finds out what each kind has once all of the graph is there, a kind at a time. From a graph on the disk
+  that takes longer than a request may."
+  []
+  (let [later (fn [ms f] (reset! warming (js/setTimeout #(try (f) (catch :default e (js/console.error "What there is to ask" e))) ms)))
+        step  (fn step [kinds]
+                (when-let [kind (first kinds)]
+                  (let [{:keys [db index]} (session/present)]
+                    (uses-once db kind (filter #(= kind (:kind %)) (vals (:nodes index)))))
+                  (later 300 #(step (rest kinds)))))]
+    (later 5000 #(if (and (loaded?) (not (session/growing?)) (nil? (:cursor @db/app-db)))
+                   (step (map key (by-kind (:index (session/present)))))
+                   (warm!)))))
+
 (defn socket [home] (path/join home "api.sock"))
 
 (defn stop! []
+  (js/clearTimeout @warming)
   (when-let [^js s @server]
     (reset! server nil)
     (.close s) ; which also removes the file
@@ -468,6 +500,7 @@ type Event {
        (fs/rmSync file #js {:force true})
        (.on s "error" reject)
        (reset! server s)
+       (warm!)
        ;; the file is made in `listen`, and so never was open to others
        (let [before (js/process.umask 0177)]
          (try (.listen s file #(resolve file))
