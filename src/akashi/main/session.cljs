@@ -112,6 +112,8 @@
                       (js/setTimeout step (* 3 (- (js/performance.now) start)) n graph)))))]
         (apply step (peek @checkpoints))))))
 
+(defn stop-filling! "For when the log is about to be closed." [] (reset! filling nil))
+
 (defn growing? "Whether what is shown is only a part of the graph, while all of it is made." [] (some? (:growing @db/app-db)))
 
 (rf/reg-fx

@@ -403,6 +403,7 @@
     (windows/listen!)
     (.on app "will-quit" (fn []
                            (background/stop!) ; nothing it has done so far is needed
+                           (session/stop-filling!)
                            (save-graph!)
                            (disk/close!)
                            (store/close!)))
