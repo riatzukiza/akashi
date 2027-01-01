@@ -79,7 +79,7 @@
 ;; Commits are read once and then told of again and again.
 (def ^:private summed (js/WeakMap.))
 
-(defn- sum-once [resource]
+(defn sum-once [resource]
   (or (.get summed resource)
       (let [n (sum resource)] (.set summed resource n) n)))
 
@@ -307,12 +307,18 @@
         known     (sums source (count resources))]
     (filter #(contains? #{nil source} (first (known (:resource/id %)))) resources)))
 
+(defn told?
+  "A function of an id and a sum: whether that is how this source told of it last. For some `n`."
+  [source n]
+  (let [known (sums source n)]
+    (fn [id sum] (= [source sum] (known id)))))
+
 (defn news
   "Which of these resources are not known like this, or were told by another source."
   [source resources]
   (let [resources (if (counted? resources) resources (vec resources))
-        known     (sums source (count resources))]
-    (remove (fn [r] (= [source (sum-once r)] (known (:resource/id r)))) resources)))
+        told?     (told? source (count resources))]
+    (remove (fn [r] (told? (:resource/id r) (sum-once r))) resources)))
 
 (defn mark-of-repo
   "Another number when what a source told of these `kinds` in one repository is different."

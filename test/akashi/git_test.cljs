@@ -203,6 +203,28 @@
                    (is (= 1 (get-in (store/resource (str "repo:" dir)) [:attrs :git/behind-default])))))
           (finish root done)))))
 
+(deftest a-commit-kept-short-is-told-in-full
+  (let [parse    @#'git/parse-commit
+        describe @#'git/describe-commit
+        record   (fn [parents subject names]
+                   (str (str/join "\u0000" ["abcdef0123" parents "Zoë" "1700000000" subject]) "\u001f"
+                        (when (seq names) (str "\u0000\n" (str/join "\u0000" names) "\u0000"))))
+        told     (fn [& args] (describe (parse "/r" (apply record args))))
+        changed  (fn [c] (set (keep (fn [[rel to]] (when (= "changed" rel) to)) (:edges c))))]
+    (let [c (told "p1 p2" "Añadir 日本語 🎉" ["a b.txt" "dir/ünï\nline.txt"])]
+      (is (= "commit:/r#abcdef0123" (:resource/id c)))
+      (is (= "abcdef0 Añadir 日本語 🎉" (:resource/label c)))
+      (is (= {:git/repo "/r" :git/sha "abcdef0123" :git/subject "Añadir 日本語 🎉" :git/author "Zoë"
+              :git/committed 1700000000000 :git/files-changed 2} (:attrs c)))
+      (is (= #{"file:/r/a b.txt" "file:/r/dir/ünï\nline.txt"} (changed c)))
+      (is (= #{["child of" "commit:/r#p1"] ["child of" "commit:/r#p2"]} (set (filter #(= "child of" (first %)) (:edges c))))))
+    (let [c (told "" "" [])]
+      (is (= #{} (:edges c)) "the first one, that changed nothing")
+      (is (= ["" 0] (map (:attrs c) [:git/subject :git/files-changed]))))
+    (let [c (told "p" "Large" (map #(str "f" %) (range 1000)))]
+      (is (= 1000 (get-in c [:attrs :git/files-changed])))
+      (is (= 200 (count (changed c))) "not all are linked"))))
+
 (deftest git-is-asked-again-only-when-something-changed
   (async done
     (let [root (tmp)

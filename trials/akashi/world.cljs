@@ -73,7 +73,7 @@
   (git! dir nil "commit" "-q" "--allow-empty" "-m" "One more")
   nil)
 
-(defaction ask-git "One round of looking at all clones." [] (git/poll!))
+(defaction ask-git "One round of looking at all clones." [] (.then (git/poll!) (constantly nil)))
 
 ;; --- GitHub -------------------------------------------------------------------
 
@@ -177,3 +177,7 @@
 (defaction forget-conversations "Has nothing of what GitHub told of conversations in memory. It stays on disk." [dir]
   (conversations/open! nil)
   (conversations/open! (path/join dir "github")))
+
+(defaction forget-git "Has nothing of what git said in memory." []
+  (doseq [state [@#'git/looked @#'git/files-of @#'git/older @#'git/led-to]] (reset! state {}))
+  (reset! @#'git/recorded nil))

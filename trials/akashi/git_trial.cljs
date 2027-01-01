@@ -51,3 +51,17 @@
   (perform (sample :first (world/ask-git)))
   (cleanup (world/clean-up dir))
   (expect (<= (median :first :wall-ms) 3500)))
+
+(deftrial what-history-holds
+  "A hundred thousand commits are not unusual, and each is asked about again and again."
+  {:level :integration :tags #{:git :memory}}
+  (given [dir   (world/folder)
+          repos (world/clones dir {:repos 4 :commits 4000})]
+    (world/ask-git)
+    (world/ask-git))
+  (perform
+    (sample :with (gc))
+    (world/forget-git)
+    (sample :without (gc)))
+  (cleanup (world/clean-up dir))
+  (expect (<= (- (median :with :heap-mb) (median :without :heap-mb)) 15)))
