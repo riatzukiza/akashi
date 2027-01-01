@@ -59,7 +59,8 @@ The table "To add…" in the README says which files a new kind, attribute, acti
 - **The main process must not stall**: all windows wait for it. Don't go through the whole graph after
   each change; go by the index, as `main/index.cljs` and `reg-seldom!` do.
 - **What others wrote is not trusted**: titles, messages, pages, file names, and the settings inside a repository.
-  Run programs with `util/exec` and a list of arguments, never through a shell.
+  Run programs with `util/exec` and a list of arguments, never through a shell. To read a repository use `git/git`, or
+  what `main/guard.cljs` gives: plain git runs programs that the settings of a repository name.
 - **Private things stay private.** Text of messages and files and recorded keys are not in the log. The repository is
   public: no tokens, private data or paths of the owner in commits, tests, tickets or pictures.
 

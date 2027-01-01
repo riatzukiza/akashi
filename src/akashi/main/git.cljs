@@ -5,6 +5,7 @@
             ["path" :as path]
             [akashi.main.files :as files]
             [akashi.main.github :as github]
+            [akashi.main.guard :as guard]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [clojure.string :as str]))
@@ -15,11 +16,22 @@
 (def ^:private max-loose "Commits on no branch that only what is checked out leads to." 30)
 (def ^:private max-pins "Submodules of one repository." 200)
 
+(defn- run [repo args env]
+  (util/exec "git" (-> guard/flags (into ["--no-optional-locks" "-C" repo]) (into args)) {:timeout 60000 :env env}))
+
 (defn git
-  "fsmonitor is a program named by repo config; reading status must not run it."
+  "To read, without running anything that the repository names, see guard. Not for what looks into
+  files, which is `status`."
   [repo & args]
-  (util/exec "git" (into ["-c" "core.fsmonitor=false" "--no-optional-locks" "-C" repo] args)
-             {:timeout 60000}))
+  (run repo args (guard/env)))
+
+(defn- status [repo & args]
+  (.then (guard/looking repo) #(run repo (into ["status" "--ignore-submodules=dirty"] args) %)))
+
+(defn act!
+  "For what you told Akashi to do: with the hooks, filters and all else that git would run in a terminal."
+  [repo & args]
+  (util/exec "git" (into ["-c" "core.fsmonitor=false" "--no-optional-locks" "-C" repo] args) {:timeout 60000}))
 
 (defn- nul-split [s] (str/split s #"\u0000" -1))
 
@@ -450,7 +462,7 @@
   [repo wanted pinned]
   (.then
    (js/Promise.all
-    #js [(git repo "status" "--porcelain=v2" "--branch" "-z") (all-refs repo) (remotes repo)])
+    #js [(status repo "--porcelain=v2" "--branch" "-z") (all-refs repo) (remotes repo)])
    (fn [[status refs remotes]]
      (let [{:keys [sha] :as status} (parse-status status)
            branches (filter #(str/starts-with? (first %) "refs/heads/") (map nul-split (str/split-lines refs)))
@@ -623,6 +635,6 @@
 (defn inspect [{:keys [attrs] :resource/keys [kind]}]
   (let [{:git/keys [repo sha branch]} attrs]
     (case kind
-      :repo   (git repo "status" "--short" "--branch")
+      :repo   (status repo "--short" "--branch")
       :branch (git repo "log" "-n" "20" "--oneline" "--decorate" (str "refs/heads/" branch))
-      :commit (git repo "show" "--stat" "--no-ext-diff" "--format=%H%n%an, %ad%n%n%B" sha))))
+      :commit (git repo "show" "--stat" "--no-ext-diff" "--no-textconv" "--format=%H%n%an, %ad%n%n%B" sha))))

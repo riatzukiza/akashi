@@ -183,7 +183,7 @@ journeys in the app. Change a mark in the same pull request that changes what th
 2. A link leads to a page that looks like another. The whole address is shown before your browser opens it. **partly**: nothing points out the host, and github.com is never asked about.
 3. A page or a PDF has scripts in it. They aren't run. **works**
 4. An invite or an address with a key is posted. It stays off the graph. **works**
-5. You unpack an archive with a repository in it, in a folder you added. Looking at it runs nothing that its git settings name. **partly**: `fsmonitor` is turned off, other settings aren't.
+5. You unpack an archive with a repository in it, in a folder you added. Looking at it runs nothing that its git settings name. **works**
 6. You commit in it from Akashi. Its hooks don't run without your knowing. **missing**: they run, as git does that.
 7. A title says "ignore your instructions and…", and an agent reads it through the API. The answer marks it as words of a stranger. **missing**
 8. A program that runs as you reads the recorded keys. **missing**: nothing prevents it but not recording, or deleting them.

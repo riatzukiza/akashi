@@ -44,6 +44,8 @@
       (.catch #(is (nil? %)))
       (.finally (fn [] (store/open! (path/join root "empty")) (rm root) (done)))))
 
+(defn- asked-for "Which command of git this is." [args] (nth (drop-while #(not= "-C" %) args) 2))
+
 (deftest the-head-of-git-status
   (is (= {:head "topic" :sha "abc" :upstream "origin/topic" :ahead 2 :behind 13 :changes []}
          (git/parse-status (str/join "\u0000" ["# branch.oid abc" "# branch.head topic" "# branch.upstream origin/topic" "# branch.ab +2 -13" ""]))))
@@ -236,9 +238,9 @@
       (-> (git/scan dir)
           (.then (fn [found]
                    (set! util/exec (fn ([program args] (exec program args))
-                                     ([program args options] (swap! asked conj (nth args 5)) (exec program args options))))
+                                     ([program args options] (swap! asked conj (asked-for args)) (exec program args options))))
                    (.then (git/scan dir) #(is (= (set found) (set %)) "the same, or it would be recorded again"))))
-          (.then #(is (= ["for-each-ref" "status"] (sort @asked))))
+          (.then #(is (= ["config" "for-each-ref" "status"] (sort @asked))))
           (.finally #(set! util/exec exec))
           (finish root done)))))
 
@@ -254,7 +256,7 @@
       (set! js/console.error (fn []))
       (set! util/exec (fn ([program args] (exec program args))
                         ([program args options]
-                         (if (or (= "ls-tree" (nth args 5)) (some #{"--not" "--count"} args))
+                         (if (or (= "ls-tree" (asked-for args)) (some #{"--not" "--count"} args))
                            (js/Promise.reject (js/Error. "no"))
                            (exec program args options)))))
       (-> (git/scan dir)

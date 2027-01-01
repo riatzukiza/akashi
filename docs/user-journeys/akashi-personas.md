@@ -620,7 +620,8 @@ a list (`from-windows` in `main/session.cljs`) and commands that fit a schema an
 
 - **Way in:** what you trust more than a stranger's page: your clones, your Emacs, and soon the socket of the API.
 - **Holds them off:** the path of a file is checked again when it is used, so that a folder that became a link can't lead outside (`safe-path` in `main/files.cljs`). Programs are started without a shell (`main/util.cljs`). Text goes to Emacs quoted (`main/emacs.cljs`).
-- **Missing:** git can run programs that a repository's own hooks and settings name, and Akashi turns off only `fsmonitor` (`main/git.cljs`). Hooks run when you commit or switch a branch. Other settings can have a program run when Akashi only looks. A clone brings none of these along, but an unpacked archive can. The socket needs rights for your user only, and must stay read-only.
+- **Holds them off, in git:** looking at a repository runs nothing that its settings name (`main/guard.cljs`). A clone brings no such settings, but an unpacked archive can.
+- **Missing:** hooks and filters of a repository run when you stage, commit, fetch or switch a branch from Akashi, as they would in a terminal. The socket needs rights for your user only, and must stay read-only.
 
 #### Phisher
 

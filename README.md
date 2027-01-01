@@ -520,6 +520,10 @@ that is behind.
   watched, or to a branch that isn't checked out and has a `/` in its name, can take that long to show.
 - Commits you made without a branch are there as long as you have them checked out, the last 30.
 - "Add a rule…" has examples for clones that are behind and submodules pinned to an old commit.
+- Looking at a repository runs no program that its own settings name, such as a filter. Filters you set up for
+  all repositories, like that of Git LFS, still run. Without a filter that only the repository has, a file can count as
+  changed although it isn't. Files changed inside a submodule count there, not in the repository around it.
+- What you tell Akashi to do, such as a commit, runs hooks and filters as in a terminal.
 
 ## GitHub
 

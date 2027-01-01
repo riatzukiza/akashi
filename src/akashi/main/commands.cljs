@@ -85,7 +85,7 @@
     nil))
 
 (defn- git-in [resource & args]
-  (apply git/git (get-in resource [:attrs :git/repo]) args))
+  (apply git/act! (get-in resource [:attrs :git/repo]) args))
 
 (defn- pick [m & ks] (select-keys m ks))
 
