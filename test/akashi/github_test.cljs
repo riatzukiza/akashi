@@ -341,12 +341,20 @@
           status (atom nil)
           attrs  #(:attrs (store/resource (str "pr:o/n#" %)))
           waits  #(mapv (comp :github/waits-for attrs) [1 2 3])
-          ;; resolves to what that added to the log
-          poll!  (fn []
+          once!  (fn []
                    (let [n (count (store/events))]
                      (reset! asked [])
                      (reset! @#'github/asked {:repos nil :at 0})
                      (.then (github/poll! (fn [& s] (reset! status s))) #(subvec (store/events) n))))
+          ;; resolves to what that added to the log. Then compares everything, which must not find
+          ;; anything that was missed.
+          poll!  (fn []
+                   (.then (once!)
+                          (fn [new]
+                            (is (= {} @@#'conversations/known) "what was said is on disk")
+                            (let [what @asked how @status]
+                              (reset! @#'github/told nil)
+                              (.then (once!) (fn [more] (is (= [] more)) (reset! asked what) (reset! status how) new))))))
           gh     (gh-with pulls fails asked)]
       (store/open! (path/join dir "journal"))
       (conversations/open! (path/join dir "github"))
@@ -385,6 +393,26 @@
                    (poll!)))
           (.then (fn [_]
                    (is (= ["main" "nobody"] ((juxt :github/base :github/waits-for) (attrs 2))) "moved to another base, which isn't an update")
+                   (store/update! :git [(store/snapshot "commit:/w/n#abc" :commit "abc" {:git/repo "/w/n"} [])] [])
+                   (swap! pulls update 3 assoc :headRefOid "abc" :updatedAt "2026-01-03")
+                   (poll!)))
+          (.then (fn [_]
+                   (is (contains? (:edges (store/resource "pr:o/n#3")) ["ends at" "commit:/w/n#abc"]))
+                   (let [described (atom 0) before github/describe-talks]
+                     (set! github/describe-talks (fn [& args] (swap! described inc) (apply before args)))
+                     (-> (once!)
+                         (.then (fn [new] (is (= [[] 0] [new @described]) "nothing is described again for nothing")
+                                  (store/update! :git [(store/snapshot "branch:/w/n#c" :branch "c" {:git/repo "/w/n"} [["points to" "commit:/w/n#abc"]])] [])
+                                  (once!)))
+                         (.then (fn [new]
+                                  (is (= 1 @described) "but it is when a clone has another branch")
+                                  (is (= [] new) "though this one makes no difference")
+                                  (is (contains? (:edges (store/resource "pr:o/n#3")) ["comes from" "branch:/w/n#c"]))
+                                  (store/update! :other [(dissoc (store/resource "pr:o/n#1") :source)] [])
+                                  (once!)))
+                         (.then (fn [_] (is (= :github (store/source-of "pr:o/n#1")) "nobody else keeps it")))
+                         (.finally #(set! github/describe-talks before))))))
+          (.then (fn [_]
                    (is (not-any? #(= "stacked on" (first %)) (:edges (store/resource "pr:o/n#2"))))))
           (.catch #(is (nil? %)))
           (.finally (fn []

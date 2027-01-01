@@ -173,3 +173,7 @@
   (let [status (atom nil)]
     (.then (github/poll! (fn [& s] (reset! status s)))
            (fn [_] (when (not= :ok (first @status)) (throw (js/Error. (pr-str @status))))))))
+
+(defaction forget-conversations "Has nothing of what GitHub told of conversations in memory. It stays on disk." [dir]
+  (conversations/open! nil)
+  (conversations/open! (path/join dir "github")))

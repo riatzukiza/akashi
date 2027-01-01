@@ -268,6 +268,10 @@
   [source snapshots removed-ids]
   (emit! source (concat (removals source removed-ids) (changed source snapshots))))
 
+(defn news "Those of `snapshots` that aren't known like this." [source snapshots] (vec (known/news source snapshots)))
+(defn gone "The ids of what `source` told that `present` doesn't have, a js/Set or js/Map." [source present] (known/gone source present))
+(defn mark-of-repo "See known/mark-of-repo." [source repo kinds] (known/mark-of-repo source repo kinds))
+
 (defn reconcile!
   "Records a complete picture: anything `source` reported before that is not in
   `snapshots` is gone. Unchanged resources produce no events."

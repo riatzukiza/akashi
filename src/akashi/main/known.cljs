@@ -314,6 +314,13 @@
         known     (sums source (count resources))]
     (remove (fn [r] (= [source (sum-once r)] (known (:resource/id r)))) resources)))
 
+(defn mark-of-repo
+  "Another number when what a source told of these `kinds` in one repository is different."
+  [source repo kinds]
+  (let [^js row (apply one (str "select count(*) n, total(sum % 2147483647) a, total(sum % 1000003) b from latest where source = ? and repo = ?" (of-kinds kinds))
+                       (name source) repo (spelled kinds))]
+    [(.-n row) (.-a row) (.-b row)]))
+
 (defn mentions [id n most]
   (map #(.-seq ^js %) (all "select seq from mentions where id = ? and seq <= ? order by seq desc limit ?" id n most)))
 

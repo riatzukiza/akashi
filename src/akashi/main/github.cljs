@@ -495,14 +495,24 @@
                    :github/created (ms created_at)}
                   [(in-repo slug)]))
 
-(defn describe
-  "Everything about one repository. `talks` has its :issues and :pulls, and `answers` are
-  what `ask` resolved to, by topic."
-  [slug clones overview talks {:keys [workflows runs default-runs runners] :as answers}]
+(defn- rules-now
+  "Those that were read last stand when they can't be read now."
+  [slug answers]
+  (or (get-in answers [:rules :found]) (get-in (store/resource (repo-id slug)) [:attrs :github/rules])))
+
+(defn describe-talks
+  "The issues and pull requests, with all that was said in them."
+  [slug clones default-branch rules {:keys [issues pulls]}]
+  (concat (mapcat #(describe-issue slug clones %) issues)
+          (for [pull  (stacked default-branch pulls)
+                found (describe-pull slug clones (assoc pull :rules (rules-for rules (:baseRefName pull))))]
+            found)))
+
+(defn- describe-rest
+  "All else about one repository. `answers` are what `ask` resolved to, by topic."
+  [slug clones overview rules {:keys [workflows runs default-runs runners] :as answers}]
   (let [{:keys [nameWithOwner url isPrivate isArchived defaultBranchRef parent
                 openIssues openPulls]} overview
-        ;; those that were read last stand when they can't be read now
-        rules   (or (get-in answers [:rules :found]) (get-in (store/resource (repo-id slug)) [:attrs :github/rules]))
         failing (failing-workflows (get-in default-runs [:found :workflow_runs]))]
     (concat
      [(store/snapshot (repo-id slug) :github-repo nameWithOwner
@@ -530,10 +540,6 @@
                                               :when reason]
                                           (str label ": " reason))))}
                       (when parent [["fork of" (repo-id (:nameWithOwner parent))]]))]
-     (mapcat #(describe-issue slug clones %) (:issues talks))
-     (for [pull  (stacked (:name defaultBranchRef) (:pulls talks))
-           found (describe-pull slug clones (assoc pull :rules (rules-for rules (:baseRefName pull))))]
-       found)
      (map #(describe-workflow slug clones failing %) (get-in workflows [:found :workflows]))
      (map #(describe-run slug clones %) (get-in runs [:found :workflow_runs]))
      (map #(describe-runner slug %) (get-in runners [:found :runners]))
@@ -542,6 +548,13 @@
        (describe-alert slug clones type alert))
      (map #(describe-advisory slug %)
           (remove #(#{"closed" "withdrawn"} (:state %)) (get-in answers [:advisories :found]))))))
+
+(defn describe
+  "Everything about one repository, of which `talks` has the :issues and :pulls."
+  [slug clones overview talks answers]
+  (let [rules (rules-now slug answers)]
+    (concat (describe-rest slug clones overview rules answers)
+            (describe-talks slug clones (get-in overview [:defaultBranchRef :name]) rules talks))))
 
 (defn- topics [slug default-branch]
   (let [at #(str "repos/" slug "/" %)]
@@ -599,61 +612,31 @@
            (.then (besides "branches of pull requests" (conversations/fill-in! graphql slug))
                   #(assoc % :left left)))))
 
-(defn- scan
-  "Resolves to {:snapshots, :left, :troubles}: :left is how many conversations are still to be
-  read, and :troubles what went wrong with what isn't needed for the rest."
-  [slug clones]
-  (let [[owner name] (str/split slug #"/")
-        vars {:o owner :n name}]
-    (-> (graphql overview-query vars)
-        (.then
-         (fn [{overview :repository}]
-           (let [asked (seq (topics slug (get-in overview [:defaultBranchRef :name])))]
-             (.then (js/Promise.all
-                     (into-array (list* (catch-up! slug)
-                                        (live vars)
-                                        (besides "merge rules" (.then (graphql rules-query vars) (comp rules :repository)))
-                                        (map (comp ask val) asked))))
-                    (fn [[caught-up now rules & answers]]
-                      (let [{:keys [issues pulls]} (conversations/of-repo slug)
-                            pulls (up-to-date pulls now)]
-                        {:left      (:left caught-up)
-                         :troubles  (keep :trouble [caught-up rules])
-                         :snapshots (doall (describe slug clones overview {:issues (vals issues) :pulls (vals pulls)}
-                                                     (assoc (zipmap (map key asked) answers) :rules rules)))}))))))
-        (.catch
-         (fn [e]
-           (if (str/includes? (ex-message e) "Could not resolve to a Repository")
-             {:left 0
-              :snapshots [(store/snapshot (repo-id slug) :github-repo slug
-                                          {:github/repo slug
-                                           :github/not-shown ["Everything: it doesn't exist, or your account may not see it"]}
-                                          [])]}
-             (throw e)))))))
+(defn- author-of [{:keys [attrs]}]
+  (let [who (:github/author attrs)]
+    (when (not= "ghost" who) who))) ; many accounts, all deleted
+
+(defn- person-id [who] (str "person:" (str/lower-case who)))
+(defn- person [who] (store/snapshot (person-id who) :person who {} []))
+(defn- with-author [s] (let [who (author-of s)] (cond-> s who (update :edges conj ["written by" (person-id who)]))))
 
 (defn with-people
   "Links each of `snapshots` to who wrote it, and adds those people. They belong to no
   repository, so this is for all of them together."
   [snapshots]
-  (let [author #(let [who (get-in % [:attrs :github/author])]
-                  (when (not= "ghost" who) who)) ; many accounts, all deleted
-        id     #(str "person:" (str/lower-case %))]
-    (concat (for [s snapshots :let [who (author s)]]
-              (cond-> s who (update :edges conj ["written by" (id who)])))
-            (for [who (distinct (keep author snapshots))]
-              (store/snapshot (id who) :person who {} [])))))
+  (concat (map with-author snapshots) (map person (distinct (keep author-of snapshots)))))
 
-;; --- polling -----------------------------------------------------------------
+;; A sync mostly finds nothing new, and describing thousands of conversations again to see that
+;; took it most of its time. So of what was described it remembers from what, and the ids.
+;; {:version of all that GitHub told, :slugs, :parts {[slug what] {:from :ids :authors}}}
+(defonce ^:private told (atom nil))
 
-(defn clones
-  "{\"owner/name\" [folder ...]}, from the remotes the git adapter found."
-  []
-  (reduce (fn [m [slug dir]] (update m slug (fnil conj []) dir))
-          (sorted-map)
-          (sort (for [{:keys [edges attrs]} (store/resources-from :git [:repo])
-                      [rel to] edges
-                      :when (= "hosted at" rel)]
-                  [(subs to (count "github:")) (:git/repo attrs)]))))
+(defn- part
+  "What is to be known of some snapshots, one after the other a repository at a time, as all of
+  them take a lot of memory: their :ids, their :authors, and those that are :news."
+  [snapshots from]
+  (let [all (vals (into {} (map (juxt :resource/id with-author)) snapshots))]
+    {:from from :ids (mapv :resource/id all) :authors (into #{} (keep author-of) all) :news (store/news :github all)}))
 
 (defn- last-known [slug]
   (->> (store/of-repo :github slug)
@@ -668,6 +651,67 @@
       (concat snapshots (remove (comp read? :resource/id) (last-known slug))))
     snapshots))
 
+(defn- talks-part
+  "Of the conversations. The same as `before` if nothing that they are described from changed."
+  [slug clones overview rules now left before]
+  (let [branch (get-in overview [:defaultBranchRef :name])
+        from   [(conversations/revision slug) now branch rules
+                ;; which commits and branches are in a clone
+                (into {} (for [c clones] [c (store/mark-of-repo :git c [:commit :branch])]))]]
+    (if (and (zero? left) before (= from (:from before)))
+      before
+      (let [{:keys [issues pulls]} (conversations/of-repo slug)
+            found (part (with-unread slug left (describe-talks slug clones branch rules {:issues (vals issues) :pulls (vals (up-to-date pulls now))}))
+                        (when (zero? left) from))]
+        (conversations/release! slug)
+        found))))
+
+(defn- scan
+  "Resolves to {:parts, :left, :troubles}: :left is how many conversations are still to be read, and
+  :troubles what went wrong with what isn't needed for the rest. `before` has the parts of the last
+  time that still go."
+  [slug clones before]
+  (let [[owner name] (str/split slug #"/")
+        vars {:o owner :n name}]
+    (-> (graphql overview-query vars)
+        (.then
+         (fn [{overview :repository}]
+           (let [asked (seq (topics slug (get-in overview [:defaultBranchRef :name])))]
+             (.then (js/Promise.all
+                     (into-array (list* (catch-up! slug)
+                                        (live vars)
+                                        (besides "merge rules" (.then (graphql rules-query vars) (comp rules :repository)))
+                                        (map (comp ask val) asked))))
+                    (fn [[caught-up now rules & answers]]
+                      (let [answers (assoc (zipmap (map key asked) answers) :rules rules)
+                            rules   (rules-now slug answers)
+                            left    (:left caught-up)]
+                        {:left     left
+                         :troubles (keep :trouble [caught-up (:rules answers)])
+                         :parts    {[slug :rest]  (part (describe-rest slug clones overview rules answers) nil)
+                                    [slug :talks] (talks-part slug clones overview rules now left (before [slug :talks]))}}))))))
+        (.catch
+         (fn [e]
+           (if (str/includes? (ex-message e) "Could not resolve to a Repository")
+             {:left 0
+              :parts {[slug :rest] (part [(store/snapshot (repo-id slug) :github-repo slug
+                                                          {:github/repo slug
+                                                           :github/not-shown ["Everything: it doesn't exist, or your account may not see it"]}
+                                                          [])] nil)}}
+             (throw e)))))))
+
+;; --- polling -----------------------------------------------------------------
+
+(defn clones
+  "{\"owner/name\" [folder ...]}, from the remotes the git adapter found."
+  []
+  (reduce (fn [m [slug dir]] (update m slug (fnil conj []) dir))
+          (sorted-map)
+          (sort (for [{:keys [edges attrs]} (store/resources-from :git [:repo])
+                      [rel to] edges
+                      :when (= "hosted at" rel)]
+                  [(subs to (count "github:")) (:git/repo attrs)]))))
+
 (defn- wait-ms
   "Two minutes, or longer with many repositories: GitHub allows 5,000 requests an hour."
   [repos]
@@ -676,6 +720,21 @@
 ;; Survives a hot reload, which would otherwise ask for everything again.
 (defonce ^:private asked (atom {:repos nil :at 0}))
 
+(defn- record!
+  "Has the log be about these parts, which are in order. What is in several is as the last one has it,
+  as a renamed repository can be found under both names. They were made from `version` on."
+  [parts slugs version]
+  (let [owner (js/Map.) same? (= version (store/version :github))]
+    (doseq [[k {:keys [ids]}] parts, id ids] (.set owner id k))
+    (let [people  (map person (into #{} (mapcat (comp :authors val)) parts))
+          news    (for [[k {:keys [news]}] parts, s news :when (= k (.get owner (:resource/id s)))] s)]
+      (doseq [p people] (.set owner (:resource/id p) :people))
+      (store/update! :github (into (vec news) people) (store/gone :github owner))
+      ;; if someone else took any of it meanwhile, all is compared the next time
+      (reset! told (when same?
+                     {:version (store/version :github) :slugs slugs
+                      :parts   (into {} (for [[k part] parts] [k (dissoc part :news)]))})))))
+
 (defn poll!
   "Cheap to call often: asks GitHub when it is time to, or when remotes changed."
   [on-status]
@@ -683,33 +742,35 @@
         now   (js/Date.now)]
     (when (or (not= repos (:repos @asked)) (> (- now (:at @asked)) (wait-ms repos)))
       (reset! asked {:repos repos :at now})
-      ;; one repository at a time, which is what GitHub asks of its clients
-      (-> (reduce (fn [before [slug dirs]]
-                    (.then before
-                           (fn [acc]
-                             (-> (scan slug dirs)
-                                 (.then (fn [{:keys [snapshots left troubles]}]
-                                          (-> acc
-                                              (update :troubles into (map #(str slug ": " %)) troubles)
-                                              (update :snapshots into (with-unread slug left snapshots))
-                                              (update :left + left))))
-                                 (.catch (fn [e]
-                                           (-> acc
-                                               (update :snapshots into (last-known slug))
-                                               (update :errors conj (str slug ": " (ex-message e))))))))))
-                  (js/Promise.resolve {:snapshots [] :errors [] :troubles [] :left 0})
-                  repos)
-          (.then (fn [{:keys [snapshots errors troubles left]}]
-                   ;; a long history comes in parts, each shown before the next is asked for
-                   (when (and (pos? left) (empty? errors)) (swap! asked assoc :at 0))
-                   ;; a renamed repository can be found under both names
-                   (->> (with-people snapshots)
-                        (into {} (map (juxt :resource/id identity)))
-                        vals
-                        (store/reconcile! :github))
-                   (if-let [all (seq (concat errors troubles))]
-                     (on-status :unavailable (str/join "\n" all))
-                     (on-status :ok nil))))))))
+      (let [slugs   (vec (keys repos))
+            version (store/version :github)
+            {:keys [parts] :as before} @told
+            ;; if anyone else told of what was GitHub's, all is compared
+            before  (if (and (= version (:version before)) (= slugs (:slugs before))) parts {})]
+        ;; one repository at a time, which is what GitHub asks of its clients
+        (-> (reduce (fn [waiting [slug dirs]]
+                      (.then waiting
+                             (fn [acc]
+                               (-> (scan slug dirs before)
+                                   (.then (fn [{:keys [parts left troubles]}]
+                                            (-> acc
+                                                (update :troubles into (map #(str slug ": " %)) troubles)
+                                                (update :parts into (sort-by key parts))
+                                                (update :left + left))))
+                                   (.catch (fn [e]
+                                             (-> acc
+                                                 (update :parts into (or (seq (filter (fn [[[s]]] (= s slug)) before))
+                                                                         {[slug :talks] (part (last-known slug) nil)}))
+                                                 (update :errors conj (str slug ": " (ex-message e))))))))))
+                    (js/Promise.resolve {:parts [] :errors [] :troubles [] :left 0})
+                    repos)
+            (.then (fn [{:keys [parts errors troubles left]}]
+                     ;; a long history comes in parts, each shown before the next is asked for
+                     (when (and (pos? left) (empty? errors)) (swap! asked assoc :at 0))
+                     (record! parts slugs version)
+                     (if-let [all (seq (concat errors troubles))]
+                       (on-status :unavailable (str/join "\n" all))
+                       (on-status :ok nil)))))))))
 
 ;; --- one resource ------------------------------------------------------------
 
