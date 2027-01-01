@@ -290,6 +290,16 @@
       :race/resembles   (listed nil v)
       :race/parent      (detail :solution v "Improves on")
 
+      :discord/url      nil
+      :discord/author   (detail :member v "Author")
+      :discord/created  (at)
+      :discord/bot?     (on :off "bot")
+      :discord/sort     (detail :channel v "Kind of channel")
+      :discord/category (detail :category v "Category")
+      :discord/size     (detail :size (size v) (str (.toLocaleString v) " bytes"))
+      :discord/type     (detail :file v "Type")
+      :discord/files    (listed nil v)
+
       ;; nobody chose how to show it, which must not hide it
       (let [k (-> (name k) (str/replace #"\?$" "") (str/replace "-" " "))]
         (detail nil (str k " " (if (coll? v) (str/join ", " v) v)))))))

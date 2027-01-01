@@ -38,6 +38,7 @@
     :workspaces/open :workspaces/close
     :desktop/show :window/look :window/focus :window/move :window/layout :window/float
     :emacs/go :emacs/show :emacs/split :emacs/unsplit
+    :discord/show :discord/go :discord/choose
     :document/open :document/choose :document/step :document/edit
     :activity/record})
 
@@ -141,6 +142,7 @@
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
    :emacs        nil     ; {:all frames :buffers [...] :version}, see emacs.cljc, nil when it isn't running
+   :discord      {:at nil :visit 0} ; id of the server, channel or message shown, nil for all
    :documents    {:trail [] :at -1 :visit 0} ; where you went in the view of documents, as {:id :part}, and which
                          ; of those it shows, how many times you went anywhere, :remote, what was fetched of one that is elsewhere, and :editing?
    :recording    {:on? false} ; whether what you do is recorded, kept for the next time
@@ -190,7 +192,7 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :timeline :reader :desktop :emacs :documents :activity :race :layout} panel)
+   (when (or (#{:sidebar :timeline :reader :desktop :emacs :documents :discord :activity :race :layout} panel)
              (inspector? db panel) (spare-graph? db panel))
      (cond-> {:db (update db :detached conj panel) :window/open panel}
        (= :documents panel) (assoc :document/scan true)))))
@@ -416,6 +418,25 @@
  (fn [{:keys [db]} _]
    (let [{:keys [events cursor]} db]
      {:fx [[:graph/forget] [:graph/show [(or events []) (or cursor (count events))]]]})))
+
+;; --- Discord -----------------------------------------------------------------
+
+(defn- of-discord? [id] (boolean (and (string? id) (re-matches #"discord:(server|channel|message|file):[\d:]+" id))))
+
+(rf/reg-event-db
+ :discord/go ; to a server, a channel or a message, or to all there is
+ (fn [db [_ id]]
+   (if (or (nil? id) (of-discord? id))
+     (update db :discord (fn [{:keys [visit]}] {:at id :visit (inc (or visit 0))}))
+     db)))
+
+(rf/reg-event-fx
+ :discord/show ; also opens the view, or brings it to the front
+ (fn [_ [_ id]] {:fx [[:dispatch [:discord/go id]] [:dispatch [:panel/detach :discord]]]}))
+
+(rf/reg-event-fx
+ :discord/choose ; on its graph. Going to a message there would change what the graph is of
+ (fn [_ [_ id]] {:dispatch [:resource/select id :discord]}))
 
 ;; --- documents ---------------------------------------------------------------
 

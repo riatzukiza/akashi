@@ -6,6 +6,7 @@
             ["path" :as path]
             [akashi.command :as command]
             [akashi.main.activity :as activity]
+            [akashi.main.discord :as discord]
             [akashi.main.docker :as docker]
             [akashi.main.documents :as documents]
             [akashi.main.emacs :as emacs]
@@ -33,8 +34,10 @@
    :git/fetch #{:repo}
    :git/switch #{:branch}
    :github/open #{:file :commit :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
-   :github/open-link #{:file :page :site :github-repo :issue :pull-request :comment :review :thread :run :alert}
+   :github/open-link #{:message :file :page :site :github-repo :issue :pull-request :comment :review :thread :run :alert}
    :race/open #{:race :case :solution}
+   :discord/open #{:server :channel :message :attachment}
+   :discord/open-file #{:attachment}
    :docker/start #{:container}
    :docker/stop #{:container}
    :docker/restart #{:container}
@@ -52,7 +55,7 @@
     (:buffer/save :buffer/close) (emacs/buffer id)
     :workspace/add-folder-of     {:dir (emacs/folder-of id)}
     (when-let [kinds (expected-kinds type)]
-      (let [r (or (store/resource id) (when (to-documents type) (documents/resource id)))]
+      (let [r (or (store/resource id) (when (to-documents type) (documents/resource id)) (discord/resource id))]
         (when-not (contains? kinds (:resource/kind r))
           (throw (js/Error. "That resource no longer exists")))
         r))))
@@ -140,6 +143,9 @@
 
     :race/open ((:open-url ui) (race/url r))
 
+    :discord/open      ((:open-url ui) (discord/address r))
+    :discord/open-file (.then (discord/file-address r) (:open-url ui))
+
     :docker/start   (docker/act! r "start")
     :docker/stop    (docker/act! r "stop")
     :docker/restart (docker/act! r "restart")
@@ -198,6 +204,7 @@
                    :container              (docker/logs r)
                    (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)
                    (:race :case :solution) (race/inspect r)
+                   :message                (discord/inspect r)
                    nil))))
       (.then (fn [found] (if (map? found) found {:text found})))
       (.catch (fn [e] {:error (ex-message e)}))))

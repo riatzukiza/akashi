@@ -170,7 +170,7 @@
 (defn- wanted
   "By repository, the commits that something on the graph leads to, like a pull request."
   []
-  (by-repo (for [source [:github :race], {:keys [edges]} (store/resources-from source), [_ to] edges
+  (by-repo (for [source [:github :race :discord], {:keys [edges]} (store/resources-from source), [_ to] edges
                  :when (str/starts-with? to "commit:")]
              to)))
 

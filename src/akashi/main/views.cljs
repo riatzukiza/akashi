@@ -9,8 +9,10 @@
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.inspectors :as inspectors]
+            [akashi.main.discord :as discord]
             [akashi.main.documents :as documents]
             [akashi.main.index :as index]
+            [akashi.main.messages :as messages]
             [akashi.main.remote :as remote]
             [akashi.main.session :as session]
             [akashi.patch :as patch]
@@ -33,6 +35,7 @@
     :workspaces/list :workspaces/map :workspaces/contents :look
     :emacs/summary :emacs/map :emacs/contents
     :documents/view :documents/remote :documents/found :documents/picture :documents/pdf :documents/kinds
+    :discord/view :discord/messages :discord/kinds
     :recording :activity :activity/chains :activity/hot :usage
     :race/board :race/totals})
 
@@ -145,7 +148,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspections :drafts :shown :held :linking
-           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :documents :recording :activity :usage :look]]
+           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :documents :discord :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -273,6 +276,69 @@
 (rf/reg-sub-raw :documents/found (fn [_ [_ text]] (reaction (documents/found @documents/library text))))
 (rf/reg-sub-raw :documents/picture (fn [_ [_ id]] (reaction (documents/picture id))))
 (rf/reg-sub-raw :documents/pdf (fn [_ [_ id]] (reaction (or (documents/pdf id) :none))))
+
+;; --- Discord -----------------------------------------------------------------
+
+(rf/reg-sub-raw
+ :discord/view ; the servers and channels, how far they were read, and where you are
+ (fn [_ _]
+   (let [all (reaction @messages/version (messages/overview))
+         at  (reaction (let [{:keys [at]} @(rf/subscribe [:discord])] (discord/place at)))]
+     (reaction (assoc @all :at @at :visit (:visit @(rf/subscribe [:discord])))))))
+
+(defn- with-nodes
+  "A message with what its links are on the graph, if they are there."
+  [nodes {:keys [id links files] :as message}]
+  (let [node #(when-let [n (nodes %)] (select-keys n [:id :kind :label]))]
+    (-> (dissoc message :key :guild)
+        (assoc :known? (contains? nodes (str "discord:message:" id))
+               :files  (mapv #(assoc % :node (str "discord:file:" id ":" (:id %))) files)
+               :links  (mapv (fn [{:keys [ids] :as link}] (-> (dissoc link :ids) (assoc :node (some node ids)))) links)))))
+
+(rf/reg-sub-raw
+ :discord/messages ; see messages/found
+ (fn [_ [_ asked]]
+   (let [found (reaction @messages/version (messages/found asked))
+         names (reaction @messages/version (into {} (map (juxt :id :name)) (messages/channels)))]
+     (reaction
+      (let [nodes @(rf/subscribe [:nodes-by-id])]
+        (update @found :all (partial mapv #(assoc (with-nodes nodes %) :in (@names (:channel %))))))))))
+
+(defn discord-within
+  "Ids of the servers, channels or messages with these `ids`, of all that is in them, and of what
+  that leads to."
+  [db ids]
+  (let [e-of  #(d/entid db [:resource/id %])
+        ends  (fn [end other rels es]
+                (into #{} (comp (mapcat #(d/datoms db :avet end %)) (map :e)
+                                (filter #(contains? rels (:v (first (d/datoms db :eavt % :edge/rel)))))
+                                (map #(:v (first (d/datoms db :eavt % other)))))
+                      es))
+        start (into #{} (keep e-of) ids)
+        all   (loop [found start, edge start]
+                (let [next (remove found (ends :edge/to :edge/from #{"in" "attached to"} edge))]
+                  (if (seq next) (recur (into found next) next) found)))
+        to    (ends :edge/from :edge/to #{"in" "attached to" "written by" "mentions" "replies to"} all)
+        homes (ends :edge/from :edge/to #{"in" "only in"} to)]
+    (into #{} (map #(:v (first (d/datoms db :eavt % :resource/id)))) (-> all (into to) (into homes)))))
+
+(rf/reg-sub-raw
+ :discord/shown ; ids of what its graph shows. Only worked out again when there is more of Discord
+ (fn [_ _]
+   (let [at (reaction (:at @(rf/subscribe [:discord/view])))]
+     (reaction
+      @discord/on-graph
+      @(rf/subscribe [:cursor])
+      (let [{:keys [server channel]} @at]
+        (discord-within @session/conn
+                        (cond channel [(str "discord:channel:" channel)]
+                              server  [(str "discord:server:" server)]
+                              :else   (map #(str "discord:server:" (:id %)) (messages/guilds)))))))))
+
+(rf/reg-sub
+ :discord/kinds ; how many of each that graph has before filters
+ :<- [:nodes-by-id] :<- [:discord/shown]
+ (fn [[nodes shown] _] (frequencies (keep #(:kind (get nodes %)) shown))))
 
 ;; --- activity ----------------------------------------------------------------
 
@@ -468,8 +534,9 @@
 (rf/reg-sub-raw
  :reach/found ; ids of what is close enough to the windows a graph view is about
  (fn [_ [_ id]]
-   (if (= "documents" id)
-     (rf/subscribe [:documents/shown])
+   (case id
+     "documents" (rf/subscribe [:documents/shown])
+     "discord"   (rf/subscribe [:discord/shown])
      (let [reach (reaction (:reach @(rf/subscribe [:graph/controls id])))]
        ;; nothing when those windows are gone: without an answer it would be the whole graph
        (reaction (when @reach
@@ -506,7 +573,7 @@
     (graphs/marks
      (cond->> @(rf/subscribe [:rules/found id])
        (= "documents" id) (cons {:does :light :found (lit-documents @session/graph @(rf/subscribe [:documents/current]))})
-       (and (string? id) (not= "documents" id))
+       (and (string? id) (not (#{"documents" "discord"} id)))
        (cons {:does :light :found (contents/around @session/graph @(rf/subscribe [:frame/windows id]))}))))))
 
 (rf/reg-sub-raw

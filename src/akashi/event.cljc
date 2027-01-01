@@ -21,6 +21,7 @@
    :layer :elisp ; of Spacemacs, and the packages in them
    :command :shortcut ; that you use
    :site :page ; on the web
+   :server :channel :message :attachment :member ; of Discord
    :note])
 
 (def Snapshot
@@ -72,7 +73,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :discord :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

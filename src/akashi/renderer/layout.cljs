@@ -40,6 +40,9 @@
    :shortcut     [[:out "runs"] [:out "goes to"]]
    :buffer       [[:out "visits"] [:out "runs"] [:out "open in"]]
    :page         [[:out "in"]]
+   :channel      [[:out "in"]]
+   :message      [[:out "in"]]
+   :attachment   [[:out "attached to"]]
    :note         [[:out "about"]]})
 
 (def ^:private peers
