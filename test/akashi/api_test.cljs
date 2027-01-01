@@ -118,10 +118,11 @@
          (get-in (ask "{status {progress {what done total}}}" nil {:growing {:what "Making your graph" :done 5 :of 9}}) [:data :status])))
   (let [{:keys [kinds rules attributes examples]}
         (:vocabulary (data "{vocabulary {kinds {name count attributes relations {relation direction}} rules attributes {name example kinds} examples {where}}}"))]
-    (is (= {:name "file" :count 602 :attributes ["file/modified" "file/size"]
-            :relations [{:relation "changes" :direction "in"} {:relation "in" :direction "out"}]}
-           (first kinds)))
-    (is (= {:name "file/size" :kinds ["file"]} (select-keys (some #(when (= "file/size" (:name %)) %) attributes) [:name :kinds])))
+    (is (= ["file" 602] ((juxt :name :count) (first kinds))))
+    (is (= {:name "pull-request" :count 1 :attributes []
+            :relations [{:relation "changes" :direction "out"} {:relation "written by" :direction "out"}]}
+           (some #(when (= "pull-request" (:name %)) %) kinds)))
+    (is (= {:name "docker/exit-code" :example "1" :kinds ["container"]} (some #(when (= "docker/exit-code" (:name %)) %) attributes)))
     (is (some #{"(close ?a ?b)"} rules))
     (is (= (count graphs/examples) (count examples)))))
 

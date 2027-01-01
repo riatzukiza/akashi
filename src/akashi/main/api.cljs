@@ -66,7 +66,7 @@ type Progress { what: String! done: Int total: Int }
 type Source { name: String! state: String! detail: String }
 
 type Vocabulary {
-  \"What is known of each kind is from looking at 40 things of it, so what is rare may be missing.\"
+  \"What is known of each kind is from looking at 200 things of it, once, so what is rare may be missing.\"
   kinds: [Kind!]!
   attributes: [AttributeUse!]!
   \"Rules that `find` can use besides all of DataScript, by how they are called.\"
@@ -332,10 +332,10 @@ type Event {
                         (for [[link out? e] found]
                           #js {"relation" (value db link :edge/rel) "direction" (if out? "out" "in") "resource" (->resource ctx e)}))))))
 
-(def ^:private looked-at "Things of each kind, to tell what a kind has." 40)
+(def ^:private looked-at "Things of each kind, to tell what a kind has." 200)
 (def ^:private links-looked-at "Of each of those, in either direction." 10)
 
-(defonce ^:private known-uses (atom {})) ; {kind [when attributes relations]}, as it hardly changes
+(defonce ^:private known-uses (atom {})) ; {kind [attributes relations]}, kept as it hardly changes
 
 (defn- uses-of
   "[{attribute example} #{[relation out?]}] of these things. They are all over the disk."
@@ -347,16 +347,19 @@ type Event {
                                  [(value db link :edge/rel) out?])))
            es)]))
 
+(defn- uses-once
+  "The same, and keeps it: [attributes relations] of a kind."
+  [db kind nodes]
+  (or (get @known-uses kind)
+      (let [found (uses-of db nodes)] (swap! known-uses assoc kind found) found)))
+
+(defn- by-kind [index] (sort-by (comp - count val) (group-by :kind (vals (:nodes index)))))
+
 (defn- uses
-  "[kind count attributes relations] of each kind, the commonest first, from a few things of each: all
-  there is takes too long to go through. What was found is kept for ten minutes."
+  "[kind count attributes relations] of each kind, the commonest first, from some things of each: all
+  there is takes too long to go through."
   [{:keys [db index]}]
-  (let [now (js/Date.now)]
-    (vec (for [[kind nodes] (sort-by (comp - count val) (group-by :kind (vals (:nodes index))))]
-           (let [[at & found] (get @known-uses kind)
-                 found        (if (and at (< (- now at) 600000)) found (uses-of db nodes))]
-             (when-not (and at (< (- now at) 600000)) (swap! known-uses assoc kind (cons now found)))
-             (into [kind (count nodes)] found))))))
+  (vec (for [[kind nodes] (by-kind index)] (into [kind (count nodes)] (uses-once db kind nodes)))))
 
 (defn- vocabulary [ctx]
   (let [all (delay (uses ctx))]
@@ -460,9 +463,26 @@ type Event {
         (.catch (fn [e] (when-not (.-headersSent ^js res) (refuse! res 500 (or (ex-message e) (str e)))))))
     (refuse! res 404 "There is POST /graphql and GET /schema")))
 
+(defonce ^:private warming (atom nil)) ; the timer
+
+(defn- warm!
+  "Finds out what each kind has once all of the graph is there, a kind at a time. From a graph on the disk
+  that takes longer than a request may."
+  []
+  (let [later (fn [ms f] (reset! warming (js/setTimeout #(try (f) (catch :default e (js/console.error "What there is to ask" e))) ms)))
+        step  (fn step [kinds]
+                (when-let [kind (first kinds)]
+                  (let [{:keys [db index]} (session/present)]
+                    (uses-once db kind (filter #(= kind (:kind %)) (vals (:nodes index)))))
+                  (later 300 #(step (rest kinds)))))]
+    (later 5000 #(if (and (loaded?) (not (session/growing?)) (nil? (:cursor @db/app-db)))
+                   (step (map key (by-kind (:index (session/present)))))
+                   (warm!)))))
+
 (defn socket [home] (path/join home "api.sock"))
 
 (defn stop! []
+  (js/clearTimeout @warming)
   (when-let [^js s @server]
     (reset! server nil)
     (.close s) ; which also removes the file
@@ -480,6 +500,7 @@ type Event {
        (fs/rmSync file #js {:force true})
        (.on s "error" reject)
        (reset! server s)
+       (warm!)
        ;; the file is made in `listen`, and so never was open to others
        (let [before (js/process.umask 0177)]
          (try (.listen s file #(resolve file))
