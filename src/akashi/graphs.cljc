@@ -2,6 +2,7 @@
   "What each graph view shows of the one graph: the kinds it hides, and rules that ask
   DataScript which nodes and links to pick and say what to do with them. Pure."
   (:require [akashi.health :as health]
+            [akashi.patch :as patch]
             [cljs.reader :as reader]
             [clojure.string :as str]
             [clojure.walk :as walk]
@@ -300,6 +301,41 @@
         hide (does found :hide k)]
     (fn [id] (and (every? #(contains? % id) only)
                   (not-any? #(contains? % id) hide)))))
+
+(defn filtered?
+  "Whether these leave out anything at all."
+  [hidden found]
+  (boolean (or (seq hidden) (some (comp #{:only :hide} :does) found))))
+
+(defn narrow
+  "What is left of a scene by the `hidden` kinds and the rules in `found`. Given the scene
+  `was` and what was left of it `before`, by the same, it only looks at what is different."
+  ([scene by] (narrow scene by nil nil))
+  ([{:keys [nodes edges]} {:keys [hidden found]} was before]
+   (let [node? (shown? found :nodes)
+         edge? (shown? found :edges)
+         node? (fn [id node] (and (some? node) (not (contains? hidden (:kind node))) (node? id)))
+         ids   (when before (patch/changed-keys (:nodes was) nodes))
+         ks    (when before (patch/changed-keys (:edges was) edges))
+         ;; of what was there already, links that are no different would come or go too
+         near? (and before (< (+ (count ids) (count ks)) 5000)
+                    (every? (fn [id] (let [old (get-in was [:nodes id]) new (get nodes id)]
+                                       (or (nil? old) (nil? new) (= (:kind old) (:kind new)))))
+                            ids))
+         left  (if near?
+                 (reduce (fn [m id] (let [node (get nodes id)] (if (node? id node) (assoc m id node) (dissoc m id))))
+                         (:nodes before) ids)
+                 (into {} (filter (fn [[id node]] (node? id node))) nodes))
+         link? (fn [k {:keys [from to] :as edge}]
+                 (and (some? edge) (contains? left from) (contains? left to) (edge? k)))
+         links (if near?
+                 (reduce (fn [m k] (let [edge (get edges k)] (if (link? k edge) (assoc m k edge) (dissoc m k))))
+                         (:edges before) ks)
+                 (into {} (filter (fn [[k edge]] (link? k edge))) edges))]
+     (if near?
+       {:nodes (if (empty? ids) (:nodes before) (patch/from left (:nodes before) (vec ids)))
+        :edges (if (empty? ks) (:edges before) (patch/from links (:edges before) (vec ks)))}
+       {:nodes (patch/stem left) :edges (patch/stem links)}))))
 
 (defn marks
   "{:light {:nodes ids :edges ids}, :colors {id color}}. :light is nil when no rule

@@ -872,17 +872,33 @@
                                          :folded nil :looked nil))
                                 kept-ms))))}))
 
+(defn- narrower
+  "A function of the whole scene and what to narrow it by, that gives the same for the same."
+  []
+  (let [last (atom nil)]
+    (fn [whole by]
+      (let [{was :whole was-by :by left :left} @last]
+        (if (and (identical? whole was) (= by was-by))
+          left
+          (let [left (if (and was (= by was-by)) (graphs/narrow whole by was left) (graphs/narrow whole by))]
+            (reset! last {:whole whole :by by :left left})
+            left))))))
+
 (defn view
   "One graph view with its controls. `docked?` when it is in the main window, `only?`
   when no other is. The whole graph and what filters leave of it are drawn apart from each
   other, each with a camera of its own."
   [id place]
   (r/with-let [{:keys [kept? shown! away! stop!]} (keeper (state-of id))
+               narrow (narrower)
                before (atom nil)] ; what filters left, until the whole graph is there
     (let [found  (<sub [:scene/part id]) ; nil until it is known
           whole? (= :whole found)
-          whole  (when (or whole? @kept?) (<sub [:scene :all]))
-          part   (if whole? (when-not whole @before) found)
+          by     (when (map? found) (:narrow found))
+          whole  (when (or whole? by @kept?) (<sub [:scene :all]))
+          part   (cond whole? (when-not whole @before)
+                       by     (if whole (narrow whole by) @before)
+                       :else  found)
           state  (state-of (if part [id :part] id))
           looks  {:selected (<sub [:selected])
                   :matches  (<sub [:lit])
@@ -899,7 +915,7 @@
         [controls/drawer id]
         [:div.view
          ;; an empty scene would throw away the layout, so these wait for the real one
-         (when whole
+         (when (and whole (or whole? @kept?))
            ^{:key :whole} [:div.layer {:class (when part "away")}
                            [canvas (state-of id) whole (assoc looks :asleep? (some? part))]])
          (when part

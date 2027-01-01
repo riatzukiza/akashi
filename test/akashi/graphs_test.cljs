@@ -4,6 +4,7 @@
             ["path" :as path]
             [akashi.graphs :as graphs]
             [akashi.main.graphs :as store]
+            [akashi.patch :as patch]
             [akashi.projection :as projection]
             [cljs.test :refer [deftest is testing]]
             [datascript.core :as d]))
@@ -200,3 +201,24 @@
   (is (not (graphs/mentions? "(has ?node :file/path \"?selected\")" '?selected)))
   (is (not (graphs/mentions? "what about ?selected" '?selected)) "plain words")
   (is (not (graphs/mentions? "(near ?selected" '?selected)) "unreadable"))
+
+(deftest narrowing-in-steps
+  (let [node (fn [id kind] [id {:id id :kind kind}])
+        edge (fn [a b] [(str a ">" b) {:from a :to b}])
+        was  {:nodes (into {} [(node "a" :file) (node "b" :file) (node "c" :page) (node "d" :file)])
+              :edges (into {} [(edge "a" "b") (edge "a" "c") (edge "b" "d")])}
+        by   {:hidden #{:page} :found [{:does :hide :found {:nodes #{"d"}}}]}
+        left (graphs/narrow was by)]
+    (is (= [#{"a" "b"} #{"a>b"}] [(set (keys (:nodes left))) (set (keys (:edges left)))]))
+    (doseq [[what now] {"comes"         (-> was (update :nodes conj (node "e" :file)) (update :edges conj (edge "e" "a") (edge "e" "c")))
+                        "goes"          (-> was (update :nodes dissoc "b") (update :edges dissoc "a>b" "b>d"))
+                        "hidden comes"  (update was :nodes conj (node "e" :page))
+                        "another label" (assoc-in was [:nodes "a" :label] "x")
+                        "another kind"  (assoc-in was [:nodes "c" :kind] :file)
+                        "the same"      was}
+            :let [step (graphs/narrow now by was left)]]
+      (testing what
+        (is (= (graphs/narrow now by) step))
+        (doseq [k [:nodes :edges]]
+          (is (every? (set (patch/changed-keys (k left) (k step)))
+                      (remove #(= (get (k left) %) (get (k step) %)) (into (set (keys (k left))) (keys (k step)))))))))))

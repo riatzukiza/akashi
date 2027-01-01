@@ -492,3 +492,11 @@
          #(testing "without i3 the open panels are all there is"
             (is (false? (get-in @shown [1 1 :i3?])))
             (is (= 1 (:count (of "panels")))))]))))
+
+(deftest what-a-window-narrows-itself
+  (let [counts {:file 60000 :page 300000}
+        hide   {:does :hide :query "x" :found {:nodes #{"a"}}}]
+    (is (nil? (views/left-to-window #{} [] counts)) "the whole graph is no matter of this")
+    (is (= {:hidden #{:page} :found [hide]} (views/left-to-window #{:page} [hide {:does :color :found {:nodes #{"b"}}}] counts)))
+    (is (nil? (views/left-to-window #{:file :page} [] counts)) "little is left")
+    (is (nil? (views/left-to-window #{:page} [{:does :only :found {:nodes #{"a"}}}] counts)) "nor likely much")))

@@ -656,14 +656,20 @@
 (defn- narrowed
   "What the filters of a graph view leave of the graph, or nil when that is everything."
   [[nodes edges hidden found]]
-  (when (or (seq hidden) (some (comp #{:only :hide} :does) found))
-    (let [node? (graphs/shown? found :nodes)
-          edge? (graphs/shown? found :edges)
-          shown (into {} (comp (remove (comp hidden :kind val)) (filter (comp node? key))) nodes)]
-      {:nodes shown
-       :edges (into {} (filter (fn [[k {:keys [from to]}]]
-                                 (and (contains? shown from) (contains? shown to) (edge? k))))
-                    edges)})))
+  (when (graphs/filtered? hidden found)
+    (graphs/narrow {:nodes nodes :edges edges} {:hidden hidden :found found})))
+
+(def ^:private much
+  "A graph view with more than this is narrowed by its window, which mostly has the whole graph
+  already. Sending nearly all of a large one again takes some 200 MB at once." 50000)
+
+(defn left-to-window
+  "The filters themselves, {:hidden :found}, when they leave that much."
+  [hidden found counts]
+  (when (and (graphs/filtered? hidden found)
+             (not-any? (comp #{:only} :does) found)
+             (< much (transduce (map val) + 0 (remove (comp (set hidden) key) counts))))
+    {:hidden hidden :found (filterv (comp #{:hide} :does) found)}))
 
 (defn- drawn-from [[_ id]]
   [(rf/subscribe [:nodes/marked]) (rf/subscribe [:graph/drawn])
@@ -675,9 +681,13 @@
  (fn [[nodes edges :as from] _] (or (narrowed from) {:nodes nodes :edges edges})))
 
 (rf/reg-sub
- :scene/part ; the same, but only says so when that is the :whole graph, which windows have once
- drawn-from
- (fn [from _] (or (narrowed from) :whole)))
+ :scene/part ; the same, but only says so when that is the :whole graph, which windows have once,
+             ; or gives what to :narrow that by, when much of it is left
+ (fn [query] (conj (drawn-from query) (rf/subscribe [:kind-counts])))
+ (fn [[nodes edges hidden found counts] _]
+   (if-let [by (left-to-window hidden found counts)]
+     {:narrow by}
+     (or (narrowed [nodes edges hidden found]) :whole))))
 
 (defn links
   "Of one resource, those you made first."
