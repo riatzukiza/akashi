@@ -131,6 +131,17 @@
 
 (rf/reg-fx :graph/keep (fn [_] (swap! kept assoc :live [(log/latest (the-log)) @graph (index/of @graph)]))) ; to come back to
 
+(defn present
+  "{:db :index :position} of the graph as it is now, also while another moment is shown: then
+  it is as of when you left the present."
+  []
+  (if (nil? (:cursor @db/app-db))
+    {:db @graph :index (index/of @graph) :position (log/latest (the-log))}
+    (let [[n graph index] (:live @kept)]
+      (if graph
+        {:db graph :index (or index (index/build graph)) :position n}
+        (throw (js/Error. "Akashi shows an earlier moment. Go back to now on its timeline first."))))))
+
 (defn forget-earlier!
   "For when parts of earlier graphs are about to go from the disk. Only while you look at the
   present. The checkpoints never were on it."

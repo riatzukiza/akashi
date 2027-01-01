@@ -1,0 +1,152 @@
+(ns akashi.api-test
+  (:require ["fs" :as fs]
+            ["http" :as http]
+            ["os" :as os]
+            ["path" :as path]
+            [akashi.graphs :as graphs]
+            [akashi.log :as log]
+            [akashi.main.api :as api]
+            [akashi.main.index :as index]
+            [akashi.projection :as projection]
+            [cljs.test :refer [async deftest is testing]]))
+
+(def ^:private now 1000000000000)
+
+(defn- seen [id kind attrs & edges]
+  {:event/at now :event/type :resource/observed :event/source :files
+   :event/data {:resource/id id :resource/kind kind :resource/label id :attrs attrs :edges (set edges)}})
+
+(def ^:private events
+  (vec (map-indexed
+        (fn [i e] (assoc e :event/seq (inc i)))
+        (concat
+         [(seen "dir" :directory {})
+          (seen "a.clj" :file {:file/size 10 :file/modified now} ["in" "dir"])
+          (seen "b.clj" :file {:file/size 9000 :file/modified 0} ["in" "dir"])
+          (seen "someone" :person {})
+          (seen "issue" :issue {} ["written by" "someone"])
+          (seen "pr" :pull-request {} ["written by" "someone"] ["changes" "a.clj"])
+          (seen "box" :container {:docker/id "1" :docker/status "restarting" :docker/exit-code 1})
+          {:event/at now :event/source :user :event/type :knowledge/tagged :event/data {:resource/id "b.clj" :tag "Keep"}}
+          {:event/at now :event/source :user :event/type :command/succeeded
+           :event/data {:command {:command/type :file/edit :resource/id "a.clj" :text "a secret"}}}]
+         (for [i (range 600)] (seen (str "file " i) :file {} ["in" "many"]))))))
+
+(def ^:private about
+  (let [db (projection/replay projection/empty-db events)]
+    {:db db :index (index/build db) :log (log/in-memory events) :position (count events) :now now
+     :home "/home" :complete? true :live? true :sources {:git {:state :ok} [:root "x"] {:state :ok}}}))
+
+(defn- ask [query & [variables]]
+  (js->clj (js/JSON.parse (js/JSON.stringify (api/answer about query (clj->js variables)))) :keywordize-keys true))
+
+(defn- data [query & [variables]]
+  (let [{:keys [data errors]} (ask query variables)] (is (nil? errors)) data))
+
+(defn- complaint [query & [variables]] (get-in (ask query variables) [:errors 0 :message]))
+
+(deftest things-and-their-links
+  (is (= {:kind "file" :label "a.clj" :tags [] :attributes [{:name "file/size" :value 10}]
+          :links {:total 2 :nodes [{:relation "in" :direction "out" :origin "observed" :resource {:id "dir"}}
+                                   {:relation "changes" :direction "in" :origin "observed" :resource {:id "pr"}}]}}
+         (:resource (data "{resource(id: \"a.clj\") {kind label tags attributes(names: [\"file/size\"]) {name value}
+                            links {total nodes {relation direction origin resource {id}}}}}"))))
+  (is (= ["pr"] (map #(get-in % [:resource :id])
+                     (get-in (data "{resource(id: \"a.clj\") {links(kinds: [\"pull-request\"]) {nodes {resource {id}}}}}")
+                             [:resource :links :nodes]))))
+  (is (nil? (:resource (data "{resource(id: \"never seen\") {id}}"))))
+  (testing "what was only pointed to"
+    (is (= {:kind nil :relations [{:relation "in" :direction "in" :count 600}]}
+           (:resource (data "{resource(id: \"many\") {kind relations {relation direction count}}}"))))))
+
+(deftest searching
+  (is (= {:total 2 :nodes [{:id "a.clj"} {:id "b.clj"}]} (:search (data "{search(text: \".CLJ\", first: 2) {total nodes {id}}}"))
+         ) "see below")
+  (is (= ["b.clj"] (map :id (get-in (data "{search(text: \"keep\") {nodes {id}}}") [:search :nodes])))))
+
+(deftest asking-with-rules
+  (is (= {:totalNodes 1 :nodes [{:id "b.clj"}]}
+         (:find (data "query($q: String!) {find(where: $q) {totalNodes nodes {id}}}" {:q "[?node :file/size ?s] [(> ?s 100)]"}))))
+  (is (= {:totalEdges 1 :edges [{:from {:id "pr"} :to {:id "a.clj"}}]}
+         (:find (data "query($q: String!) {find(where: $q) {totalEdges edges {from {id} to {id}}}}" {:q "(link ?edge ?a \"changes\" ?b)"}))))
+  (is (= ["a.clj" "b.clj"]
+         (map :id (get-in (data "{find(where: \"(inside ?node ?selected)\", selected: \"dir\") {nodes {id}}}") [:find :nodes]))))
+  (testing "mistakes are explained"
+    (is (re-find #"\?node" (complaint "{find(where: \"[?x :file/size]\") {totalNodes}}")))
+    (is (re-find #"selected" (complaint "{find(where: \"(near ?selected ?node)\") {totalNodes}}")))
+    (is (re-find #"has the id" (complaint "{find(where: \"(near ?selected ?node)\", selected: \"no\") {totalNodes}}")))))
+
+(deftest problems
+  (is (= [{:cause "Keeps crashing (exit 1)" :failing 1 :total 1 :resources [{:id "box" :problem {:severity "failing"}}]}]
+         (:problems (data "{problems {cause failing total resources {id problem {severity}}}}"))))
+  (is (= [] (:problems (data "{problems(severity: stopped) {cause}}")))))
+
+(deftest paths
+  (is (= [nil "changes" "in"] (map :relation (:path (data "{path(from: \"pr\", to: \"dir\") {relation resource {id}}}")))))
+  (is (= ["out" "out"] (keep :direction (:path (data "{path(from: \"pr\", to: \"dir\") {direction}}")))))
+  (testing "not by way of what everything is linked to"
+    (is (nil? (:path (data "{path(from: \"pr\", to: \"issue\") {relation}}"))))
+    (is (= 3 (count (:path (data "{path(from: \"pr\", to: \"issue\", throughHubs: true) {relation}}")))))
+    (is (= 2 (count (:path (data "{path(from: \"pr\", to: \"someone\") {relation}}"))))))
+  (is (nil? (:path (data "{path(from: \"pr\", to: \"b.clj\", most: 2) {relation}}")))))
+
+(deftest what-happened
+  (is (= [{:seq 9 :type "command/succeeded" :source "user" :about "a.clj" :command "file/edit"} {:seq 2 :type "resource/observed" :source "files" :about "a.clj" :command nil}]
+         (:events (data "{events(about: \"a.clj\") {seq type source about command}}"))))
+  (is (= [3 2] (map :seq (:events (data "{events(before: 4, first: 2) {seq}}")))))
+  (testing "not what was written"
+    (is (not (re-find #"a secret" (js/JSON.stringify (api/answer about "{events(about: \"a.clj\") {seq at type source about command}}" nil)))))))
+
+(deftest status-and-vocabulary
+  (is (= {:home "/home" :event 609 :complete true :live true :sources [{:name "git" :state "ok"}]}
+         (:status (data "{status {home event complete live sources {name state}}}"))))
+  (let [{:keys [kinds relations rules attributes examples]}
+        (:vocabulary (data "{vocabulary {kinds {name count} relations {name count} rules attributes {name} examples {where}}}"))]
+    (is (= {:name "file" :count 602} (first kinds)))
+    (is (some #{{:name "changes" :count 1}} relations))
+    (is (some #{{:name "file/size"}} attributes))
+    (is (some #{"(close ?a ?b)"} rules))
+    (is (= (count graphs/examples) (count examples)))))
+
+(deftest limits
+  (is (re-find #"up to 500" (complaint "{resource(id: \"many\") {links(first: 501) {nodes {relation}}}}")))
+  (is (re-find #"more than 5000"
+               (complaint "{resource(id: \"many\") {links(first: 100) {nodes {resource {links {nodes {resource {links(first: 100) {nodes {relation}}}}}}}}}}")))
+  (is (some? (complaint "mutation {forget}")) "only to read")
+  (testing "what goes on for too long is stopped"
+    (is (re-find #"too long" (complaint "query($q: String!) {find(where: $q) {totalNodes}}"
+                                        {:q "[?node :resource/id] [?b :resource/id] [?c :resource/id] [(< ?node ?b ?c)]"})))))
+
+(deftest hubs-are-those-of-the-rule
+  (let [rule (some #(when (= 'plain (ffirst %)) %) graphs/vocabulary)]
+    (is (= graphs/hubs (some #(when (and (set? %) (every? keyword? %)) %) (tree-seq coll? seq rule))))))
+
+(defn- request [file method url body]
+  (js/Promise.
+   (fn [resolve reject]
+     (doto (http/request #js {:socketPath file :method method :path url}
+                         (fn [^js res]
+                           (let [text (volatile! "")]
+                             (.on res "data" #(vswap! text str %))
+                             (.on res "end" #(resolve [(.-statusCode res) @text])))))
+       (.on "error" reject)
+       (.end body)))))
+
+(deftest the-socket
+  (async done
+    (let [home (fs/mkdtempSync (path/join (os/tmpdir) "akashi-api-"))
+          file (api/socket home)]
+      (fs/writeFileSync file "left from before")
+      (-> (api/start! home)
+          (.then (fn []
+                   (is (= 0600 (bit-and 0777 (.-mode (fs/statSync file)))) "nobody else may open it")
+                   (js/Promise.all #js [(request file "GET" "/schema" nil)
+                                        (request file "POST" "/graphql" "{}")
+                                        (request file "POST" "/graphql" (str "{\"query\":\"" (apply str (repeat 100001 "a")) "\"}"))
+                                        (request file "GET" "/graphql" nil)])))
+          (.then (fn [[[code text] [bare] [long] [unknown]]]
+                   (is (= [200 api/sdl] [code text]))
+                   (is (= [400 413 404] [bare long unknown]))
+                   (api/stop!)))
+          (.catch #(is (nil? %)))
+          (.then (fn [] (fs/rmSync home #js {:recursive true}) (done)))))))

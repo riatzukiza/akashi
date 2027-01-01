@@ -440,10 +440,12 @@
      (swap! too-slow disj query)
      (swap! retries update query inc))))
 
-(defn- in-time
-  "Calls `f`, but not for longer than `patience`: a timeout of vm interrupts anything."
-  [f]
-  (.runInNewContext vm "f()" #js {:f f} #js {:timeout patience}))
+(defn in-time
+  "Calls `f`, but not for longer than `patience`, or `ms`: a timeout of vm interrupts anything."
+  ([f] (in-time f patience))
+  ([f ms] (.runInNewContext vm "f()" #js {:f f} #js {:timeout ms})))
+
+(defn took-too-long? [e] (= "ERR_SCRIPT_EXECUTION_TIMEOUT" (.-code e)))
 
 (defn find-in
   "What a rule's query finds, or {:error text}. nil when there is nothing to ask."
@@ -453,7 +455,7 @@
     (try
       (in-time #(graphs/ask db query about))
       (catch :default e
-        (if (= "ERR_SCRIPT_EXECUTION_TIMEOUT" (.-code e))
+        (if (took-too-long? e)
           (do (swap! too-slow conj query) (find-in db query about))
           {:error (or (ex-message e) (str e))})))))
 
@@ -605,26 +607,34 @@
 
 (rf/reg-sub :circles :<- [:requires] (fn [edges _] (health/circles edges)))
 
+(defn with-circles
+  "Adds those that are in a circle of namespaces to `problems`, {id problem}."
+  [problems circles nodes]
+  (into problems
+        (for [[id ids] circles :let [{:keys [label]} (nodes id)] :when label]
+          [id (assoc (health/circular ids) :id id :label label)])))
+
+(defn problems-of-one
+  "{id problem} of what has one by itself, given its `suspects`."
+  [facts]
+  (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} facts)]
+    (into {}
+          (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders]
+                          :github/keys [repo] :as e}]]
+                  (when-let [p (and (= :present state) (health/problem e))]
+                    [id (assoc p :id id :label label :project (or project repo)
+                               :folders lost-folders)])))
+          entities)))
+
 (rf/reg-sub
  :problems ; by resource id
  :<- [:problems/of-one] :<- [:circles] :<- [:nodes-by-id]
- (fn [[problems circles nodes] _]
-   (into problems
-         (for [[id ids] circles :let [{:keys [label]} (nodes id)] :when label]
-           [id (assoc (health/circular ids) :id id :label label)]))))
+ (fn [[problems circles nodes] _] (with-circles problems circles nodes)))
 
 (rf/reg-sub
  :problems/of-one ; those a resource shows by itself
  :<- [:graph/suspects]
- (fn [facts _]
-   (let [entities (reduce (fn [m [id a v]] (assoc-in m [id a] v)) {} facts)]
-     (into {}
-           (keep (fn [[id {:resource/keys [label state] :docker/keys [project lost-folders]
-                             :github/keys [repo] :as e}]]
-                   (when-let [p (and (= :present state) (health/problem e))]
-                     [id (assoc p :id id :label label :project (or project repo)
-                                :folders lost-folders)])))
-           entities))))
+ (fn [facts _] (problems-of-one facts)))
 
 (rf/reg-sub :problems/by-cause :<- [:problems] (fn [ps _] (health/by-cause (vals ps))))
 (rf/reg-sub :problems/by-folder :<- [:problems] (fn [ps _] (health/by-folder (vals ps))))

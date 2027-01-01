@@ -8,6 +8,7 @@
             [akashi.inspectors :as inspectors]
             [akashi.log :as log]
             [akashi.main.activity :as activity]
+            [akashi.main.api :as api]
             [akashi.main.background :as background]
             [akashi.main.commands :as commands]
             [akashi.main.conversations :as conversations]
@@ -239,11 +240,21 @@
                          #(rf/dispatch [:activity/seen % (activity/status)]))
          #(when (get-in @db/app-db [:recording :on?]) (record-activity!))))
 
+(defn- start-api!
+  "Only when asked for, with AKASHI_API=1."
+  []
+  (when (= "1" (.. process -env -AKASHI_API))
+    (let [failed (fn [e] (js/console.error "Other programs can't ask for the graph" e)
+                   (rf/dispatch [:toast/error (str "Other programs can't ask for the graph: " (ex-message e))]))]
+      (try (.catch (api/start! (.getPath app "userData")) failed)
+           (catch :default e (failed e))))))
+
 (defn ^:dev/after-load reload!
   "Development only. Swaps in new code behind the open windows; the log, what is known
   about each resource and what you are looking at stay as they are."
   []
-  (when (windows/open? :main)
+  (when (or windows/stays? (windows/open? :main))
+    (start-api!)
     (doseq [{:keys [stop]} (vals @pollers)] (stop))
     (activity/stop!)
     (files/stop!)
@@ -402,16 +413,18 @@
     (session/on-change! ::disk #(when-not (session/growing?) (disk/note! %)))
     (windows/listen!)
     (.on app "will-quit" (fn []
+                           (api/stop!)
                            (background/stop!) ; nothing it has done so far is needed
                            (session/stop-filling!)
                            (save-graph!)
                            (disk/close!)
                            (store/close!)))
-    (-> (let [loaded (session/load! open-log! saved-graph (windows/open! :main))] ; which first resets the session
+    (-> (let [loaded (session/load! open-log! saved-graph (when-not windows/stays? (windows/open! :main)))] ; which first resets the session
           (keep! :graphs graphs/valid? "graph views")
           (keep! :inspectors inspectors/valid? "inspectors")
           (keep! :workspaces desktop/valid? "workspaces")
           (keep! :recording #(boolean? (:on? %)) "choice to record what you do")
+          (start-api!) ; which says so while the log isn't there yet
           loaded)
         (.then (fn []
                  (js/setInterval #(save-graph!) save-every)
@@ -438,5 +451,5 @@
     (.quit app)
     (do
       (.on app "second-instance" (fn [] (windows/open! :main)))
-      (.on app "window-all-closed" (fn [] (.quit app)))
+      (.on app "window-all-closed" (fn [] (when-not windows/stays? (.quit app))))
       (.then (.whenReady app) start!))))
