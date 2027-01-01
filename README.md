@@ -50,7 +50,7 @@ user data directory, for example to try things out without touching your real lo
     │                                        ▲         │
     └────────────── session ─────────────────┘         │
                        ▲                               │
- ══════════════════════╪═══════════ IPC, EDN ══════════╪══════════════════════
+ ══════════════════════╪══════════════ IPC ════════════╪══════════════════════
                        │ events                        ▼ patches
                     main window: layout ──► graphology ──► sigma     windows
                     panels, docked or in windows of their own
@@ -60,12 +60,13 @@ user data directory, for example to try things out without touching your real lo
   looking at (`session.cljs`), and works out every view (`views.cljs`). A window names
   the views it shows, gets what changes in them (`feeds.cljs`, `patch.cljc`), and sends
   back events. So all windows agree, and a click in one shows in the others.
-- **Panels don't know about the graph views.** ↗ moves the overview, the inspector, the
+- **Panels don't know about the graph views.** ↗ moves the overview, an inspector, the
   timeline or one of several graphs to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
-- **The graph is a fold** (`projection.cljc`). Time travel replays a prefix of the
-  log, from the nearest checkpoint. What you wrote about a resource outlives the resource.
+- **The graph is a fold** (`projection.cljc`). A long log is folded in
+  plain maps and made a database once (`graph`), which has to give what transacting each
+  event gives (`replay`). Time travel does the same, or goes on from the nearest checkpoint. What you wrote about a resource outlives the resource.
 - **Commands name resources by id** (`command.cljc`). The main process looks up the
   path, pid or container itself, asks before anything destructive, and records
   the outcome as an event.
@@ -91,6 +92,13 @@ layout and camera; the selection, the search and the moment on the timeline are 
 Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Layout and camera
 are not: they last as long as the window that shows the graph.
 
+Up to 60 things are drawn further apart, so that each has room for its label, and never
+fill the window by getting very large.
+
+The whole graph takes seconds to get and to draw, so while filters are on it stays at hand
+for ten minutes, out of sight (`view` in `graph.cljs`). A window has it once, however many
+of its graphs show it, and is sent it as transit (`wire.cljs`), which comes with shadow-cljs.
+
 "Filters" chooses the kinds a graph shows, and takes rules. A rule finds something and
 then shows only that, hides it, puts it in the spotlight, or colors it. Several "Show
 only" rules each narrow down what is left; a later color paints over an earlier one.
@@ -103,14 +111,50 @@ clauses of a `:where`, with `?node` for the nodes to find and `?edge` for the li
 (link ?edge ?from "requires" ?to)                      ; links of one relation
 (or [(ground ?selected) ?node] (near ?selected ?node)) ; follows what you select
 (needs ?selected ?node)                                ; its dependencies, all the way down
+(close ?selected ?node)                                ; what has to do with it
 ```
 
 - "Add a rule…" has examples, and "What you can ask" lists the built-in rules and every
   attribute and relation in your graph.
+- `close` goes up to two links away. It doesn't pass through people, repositories and
+  categories, because nearly everything is linked to those, nor from a file to every commit
+  that ever changed it. Of a person, repository or category itself it finds only what is
+  linked directly. `(near ?selected ?next) (near ?next ?node)` leaves nothing out.
+- Three rules draw a conclusion of their own. A branch is `finished` if a merged pull request
+  of yours came from it and ended at the commit that it still points to, so all that is on it
+  was merged. A process is a `helper` if it runs the same program as the one that started it,
+  which also goes for a script started by another in the same language. Pull requests are the
+  `same-work` if they are in different repositories and their branches have the same name.
+  That is a guess. Only names with a "/" count: `main` or `staging` say nothing about the work.
 - `?selected` is the selected resource and `?now` the moment shown. A rule about the
-  selection does nothing while there is none.
+  selection does nothing while there is none. "Show only" with such a rule keeps the
+  selection itself in view, and all it shows stays lit.
 - Rules are asked again whenever the graph changes. One that takes over a second is
   stopped, because all windows wait for it; turn it off and on to try again.
+
+### Trying out the layout
+
+↗ beside "Layout" in the overview opens a window with sliders for what the layout goes by:
+room, growth, the turn between areas, how many sides to try. They act on a copy of one part
+of your graph, or slowly on all of it, and compare the outcome to the usual one. Nothing
+else changes. "Copy settings" gives what you changed; to keep it, put it in `defaults` in
+`renderer/layout.cljs`.
+
+## Several inspectors
+
+An inspector shows what you click in the views it takes from. "Inspectors" above a graph,
+or above a map, says which ones that graph sends to, and opens another in a window of its own. The line at
+the top of an inspector says the same from the other side: any number of graphs, and also
+the overview, the maps, the activity and the race, can send to one inspector.
+
+- The first inspector takes from everywhere until you change that. A new one takes from the
+  graph you opened it from, and a copy of a graph sends to the same ones as the original.
+- "Hold" keeps an inspector on what it shows, whatever you click elsewhere. Links you follow
+  in an inspector open in that one only.
+- What you clicked last, in whatever view, is still the one selection that all graphs light up,
+  that `?selected` means and that the closer look (⤢) shows.
+- A file can be edited in one place at a time; other inspectors with it say where.
+- Which inspectors there are and what they take from is kept in `inspectors.edn` beside the log.
 
 ## Workspaces
 
@@ -229,7 +273,8 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 | Workflow   | its newest finished run on the default branch failed |
 | Alert      | it is open: red for leaked secrets and for high or critical severity |
 | Alert      | it is a security report nobody has answered yet |
-| Pull request | it is yours, open, and has conflicts, failing checks or requested changes |
+| Pull request | it is yours and open, and you can do something about it now: see below |
+| Solution   | it is yours and open, but a merged one is at least as cheap (Race to Zero) |
 | Process    | it ended but its parent never cleaned it up (a zombie) |
 
 - When Docker starts a container whose folder is gone, it creates an empty one owned by
@@ -238,6 +283,11 @@ by missing folder and by Compose project, so one root cause shows up as one grou
 - Exit codes 0, 130, 137 and 143 count as a deliberate stop, so a container that was
   force-killed is not flagged.
 - Problems are worked out from the log and never stored, so they show in the past too.
+- A pull request of yours is flagged when what it [waits for](#what-a-pull-request-waits-for) first is a new base
+  because the one below it was merged or closed, conflicts, a required check that failed, or threads that must be
+  resolved, and whenever a reviewer requested changes. Not while it is a draft or waits for the one below it, nor for
+  a check that fails but isn't required: that shows in the inspector. If the rules can't be seen, checks that fail are
+  only flagged when GitHub says that something blocks it.
 
 ## Dependencies
 
@@ -250,6 +300,54 @@ is needed.
   `.shadow-cljs/classpath.edn`. No package manager is run and nothing is downloaded.
 - **Namespaces** are Clojure and ClojureScript files, linked to the namespaces and
   packages they require. Macros are a separate link, "uses macros from". Clojure's and ClojureScript's own are left out.
+
+## Links in Markdown
+
+A Markdown file points at what it links to: other files and folders, pictures, and
+repositories, issues and pull requests on GitHub.
+
+- Only what is on the graph is drawn. A link to a file that doesn't exist yet shows once it does.
+- A path that starts with `/` is looked up from the top of the repository, as on GitHub.
+- `[[Wiki links]]` are looked up by name among all files in the folder you added, whatever the
+  case; `[[folder/name]]`, `[[name#heading]]` and `[[name|text]]` work too. If several files have
+  the name, it is the closest one.
+- Links in code are left out, as are files over 1 MB and those git ignores.
+
+## Documents
+
+"Documents" in the sidebar opens a window to read Markdown files in and move through them: one
+in the middle, what links to it on its left, what it links to on its right. "Read" in the
+inspector opens a file there too.
+
+- It finds all Markdown files in the folders you added, also those the graph has no room for,
+  and looks for changes only while the window is open. What git ignores is left out.
+- Click a link or a neighbour to go there; Alt+Left and Alt+Right go back and forward. Ctrl+K
+  finds a document by the words in its title or path.
+- A link to a file that doesn't exist yet is dashed. Go there to create it.
+- "Edit" opens the editor described below in place of the text.
+- Links to issues, pull requests, files and READMEs on GitHub open here as well, read-only,
+  with the links in them and your own files that link to them. They are fetched through `gh`
+  when you go there, asked for again after two minutes, and never recorded. Paste an address
+  into the search, or type `owner/name` or `owner/name#12`, to go to one.
+- What links to the document and what it links to is drawn as a graph around it, with the links
+  among those. Point at one to see what it is linked to, or click it to go there. The toolbar
+  also has the graph of all documents, with the open one lit up, and plain lists.
+- Websites and their pages are on the graph as soon as a Markdown file links to them, in every
+  graph view, as are the files, issues and repositories on GitHub that one links to. Their
+  addresses go in the log, but not those with a key in them. Nothing is fetched for it, and
+  which pages you read isn't recorded.
+- A link to a file on GitHub that you have a copy of, in a repository in a folder you added,
+  opens your copy, which may differ. The toolbar goes from one to the other. Links to another
+  branch or an old version open that.
+- Web pages open here too, as only the part that is there to be read. One is fetched when you
+  go to it, without cookies or scripts. What can't be shown so and anything on
+  your own machine or network opens in your browser, after a question. Pictures from the web are
+  not loaded and become links.
+- PDFs up to 40 MB, from the web or in your folders, show as their pages, with text you can
+  select and links that work. Forms and scripts in them do not. Those on GitHub still open in
+  your browser.
+
+What is to come, such as documents that are elsewhere, is in `docs/document-view.md`.
 
 ## Editing and reviewing
 
@@ -267,30 +365,182 @@ conversation and the checks. "Viewed" is only remembered while the window is ope
 Links in what people wrote open in your browser, after a question if they leave
 github.com. Pictures are not loaded and become links.
 
+## Repositories
+
+A clone is linked to the commit it *has checked out*, whether on a branch or not, and says how far
+that is behind.
+
+- "3 behind origin/main" counts the commits on the default branch of `origin` that aren't in what is
+  checked out. A branch with another upstream also says how far it is ahead of and behind that.
+- This is "as last fetched", since Akashi never fetches by itself. It doesn't say so when the clone has the
+  newest commit that GitHub told of on the default branch. A clone without that one is *out of date*; by
+  how much shows once you fetch. Only `origin` counts, not other remotes.
+- In a shallow clone commits can't be counted, so it is unknown how far that is behind.
+- A repository *pins* one commit of each submodule. Its inspector lists how far each of those is behind
+  the default branch of the submodule. That may be on purpose, so it is not a problem. It is unknown for a
+  submodule that isn't cloned, is shallow, or doesn't have the commit.
+- Commits you made without a branch are there as long as you have them checked out, the last 30.
+- "Add a rule…" has examples for clones that are behind and submodules pinned to an old commit.
+
 ## GitHub
 
 Repositories with a remote on github.com also show their issues, pull requests,
 comments, reviews, review threads, workflows with their runs, self-hosted runners, and security alerts
 (Dependabot, code scanning, secret scanning and advisories). "Only GitHub" hides the
-rest. Pull requests are linked to the files they change and the issues they close,
+rest. Pull requests are linked to their commits, the files they change and the issues they close,
 review threads to their file, workflows to the file that defines them, and runs to
 their commit.
 
 - A conversation is drawn message by message: each comment or review points at the one
   it follows. Review comments sit around their thread, which says whether it is resolved
   or outdated, and are linked to the review they were part of. Resolved threads are dimmed.
+- All issues and pull requests are there, closed ones too, with everything said in them. The
+  first time that is read in parts, those changed longest ago first: 800 issues and 1,100 pull
+  requests took about five minutes. After that only what changed is asked for.
+- A pull request *has commit* links to each of its commits. One that is in no clone, because its
+  branch was deleted or is in a fork, is told of by GitHub and sits with the pull request,
+  *only in* that. When you fetch it, the one in your clone takes its place.
+- A pull request that is to be merged into the branch of another one is *stacked on* that. GitHub tells
+  the branch; that it belongs to the other one is worked out from its name. The default branch and branches
+  that several pull requests were merged from don't count, as the work of many is collected there.
 - People are everyone who wrote something, bots included. Select one to see the lines to
   what they wrote, in all repositories.
 - Akashi asks through `gh`, with its login, and never changes anything on GitHub. If
   GitHub rejects a token in `GH_TOKEN` or `GITHUB_TOKEN`, it uses gh's own login.
-- It asks every two minutes, or less often with more than four repositories.
+- It asks every two minutes, or less often with more than four repositories. What it was told
+  about issues and pull requests is kept in `github/` beside the log, readable only by your user and
+  without what people wrote. Delete that folder to have everything read again.
 - Alerts and runners are only visible to some accounts. What yours may not see is listed
   under "not shown" on the GitHub repository, so that no alerts is not taken for all clear.
+
+### What a pull request waits for
+
+GitHub says whether an open pull request can be merged, but not what is missing. Akashi works that out from the
+branches, the reviews, the checks and the rules of the repository, which the inspector of the GitHub repository lists.
+The first of these that holds is what it waits for, and the tooltip has the others:
+
+1. another pull request, which it is stacked on
+2. a new base, as the one below it was merged or closed
+3. its author to finish it: it is a draft
+4. conflicts to be resolved
+5. a required check that failed or never ran. The inspector names it, and apart from those the checks that fail but
+   aren't required
+6. requested changes
+7. threads to be resolved, where the rules ask for that. One that a person began and the author answered waits for a
+   reviewer. One that a bot began waits for the author, who can resolve it
+8. a reviewer
+9. an update from its base
+10. required checks to finish
+
+If none does, it waits for nobody and can be merged, provided that GitHub says so: its word goes over what Akashi makes
+of the rules. That is not to say that it should be, as a check that nobody requires may fail. If GitHub says that it is
+blocked, it waits for "something GitHub doesn't name", such as code scanning.
+
+- Everyone can see the rules for the default branch, but only administrators those for other branches. Where that leaves
+  no reason, it waits for "rules you can't see".
+- While GitHub is still working out whether it can be merged, what it said before stands. If it never said, that is
+  not known.
+- "Add a rule…" has examples for what the selected one holds up, what waits for you, and what can be merged.
+
+## Race to Zero
+
+With clones of [Race to Zero](https://racetozero.dev)'s `race-to-zero-engine` and
+`open-algorithm-agents` in a folder you added, the graph also has its races, their cases and
+every solution to those. They are recognised by their remotes, so there is nothing to set up.
+"Only Race to Zero" hides the rest.
+
+- A case shows its record and who holds it, the reference and baseline, and whether it is
+  proven optimal. It says so when the record is yours, or was and has been beaten.
+- A solution is linked to its case, the one it improves on or *took the record from*, its author,
+  pull request, commit, the local branch it is on, and its files. So a file leads to the commits, pull
+  request and solution that it is in, however long ago that was. A `.sbean` file beside
+  the clones that has the plan of a solution, whatever its header says, is what that was *drafted in*.
+  Those that lost the record are dimmed. It is *merged*, *open*, *not merged* (on
+  a local branch, with no open pull request known) or *staged* (only a folder with a `metadata.json`).
+- Races and solutions are sorted into categories, which are on the graph too. Their links only show
+  when you select one. `(of-class ?node "Row orders")` finds all of one in a rule.
+  - A race *is a* kind of problem, by its checker, like "Row orders" or "Boolean circuits", and *is
+    about* a topic. The engine names 33 families, some of them twice; here they are 17 topics.
+  - A solution was *found by* one or more methods, like "annealing" or "beam search", if its notes or
+    its name say so. Three in ten do. Its inspector also says which agent wrote it, and by how
+    many percent it lowered the record.
+  - It is the *first* below the reference, a *new plan* that kept less than half of the record before,
+    a *reworked* one that kept more, or a *reused plan* that an earlier solution has. How much is
+    kept runs evenly from none to all, so where the line goes is a choice.
+- Cases are linked to their research issue, and races and cases to the files beside the
+  clones that have their name in theirs, like `ML016-1.sbean` or `solve_ml052.py`.
+- Cases that are the *same problem as* another, or a *variant of* it with other limits or
+  prices, are linked as the engine's own audit found them.
+- Cases of any race are linked to the first with the *same shape*: what depends on what is the
+  same, whatever things are called and in whatever order. That leaves out prices, sizes, limits, signs, the
+  order in which a row reads and the order that rows are to end up in, so a plan may need adapting. A case that is a product of
+  matrices says so, like "matrix product 2×2×4", as do those that are several at once. Tilings,
+  sorting networks and approximations have no shape here.
+- Bilinear cases that are the same but for which side is the output are linked as the *same tensor*:
+  a plan for one is a plan for the other, with the sides swapped, if its limits allow.
+- Solutions are compared by what they do, not how they are written: circuits by the values
+  they work out, schedules by the steps that follow each other, covers by their pieces. One is
+  linked to the first with the *same plan*, and to the one it most *resembles* for the same case and
+  for another, from half in common. Its inspector says how much, and how much it kept of
+  the one it improves on. That two are alike doesn't say that one came from the other. Plans of under five
+  parts, and pull requests whose files aren't in a clone, are not compared.
+- What isn't merged is a claim that nobody verified. On the graph those are hollow, pull
+  request included, with amber links.
+- "Race to Zero" in the sidebar opens a scoreboard: the claims beside the record they are up
+  against, who has how many points and records, the latest records, and under "Standings"
+  every case. "Kinds" shows for each kind or topic how many cases are open, how many of these nobody has
+  beaten the reference of, how much new and reworked plans took off, and what records were found by and how many
+  of those still stand. Click one to list its cases. Select a case or solution to see all its records and claims in a row. It goes back in time with
+  the timeline. Points are 100 per merged solution, as on the site; what it gives for
+  assists, reproductions and bugs isn't known here.
+- "Where to look next" lists what is left to do, the most promising first. Cases that are the
+  same problem, whether by the audit, by shape or as the same tensor, are one line, and so are those of
+  one race that promise the same: who beats one mostly beats the others within two hours.
+  - A case has a *good chance* if nobody beat its reference though at least half of its checker's
+    cases were beaten, a *fair* one if nobody did where that is rarer or if it is large for its
+    checker, and a *slight* one otherwise. It has *hardly* one if its record was found by a search
+    that goes through everything, or has the same plan as a record elsewhere: in the same day and a
+    half, looking every three hours, 1% of those fell within five hours. At seven moments in the first day and a half, 34%, 12%
+    and 3% of those fell within five hours. How busy a case was, and whether one like it had
+    just improved, said nothing about that. It is about what people tried, so not a law.
+  - For a product of matrices the best that anyone found, in the races or not, says more:
+    the case is behind that, or nobody knows better.
+  - What someone works on right now, by the files named after the case (like `perm/V02-3.txt`)
+    that changed in the last half hour, comes after all that nobody does. Several agents may be at
+    work and none sees what the others do. That someone worked on a case since its record without
+    result is only shown: such cases fell as often as others.
+  - What was searched in vain comes later, and what someone has a better solution for comes last.
+- A search that finds nothing leaves no solution, so keep a note of it: a line for each run in a file
+  whose name ends in `attempts.jsonl`, beside the clones, like
+  `{"case":"G03-2","version":1,"method":"row order annealing","start":"random order","seconds":60,"cost":162,"at":1767132000000}`.
+  A case then says whether searching *found better*, *fell short* of the record, *only equalled* it, did so *rarely* (in half
+  of the runs or fewer), or *levelled off*: at least two runs, and three in four, ended at it. Only runs of at
+  least half the longest time count, and only those that got there alone: one with `"start":"best known"` and the
+  `"record"` it began at can't end above that, so it counts only if it went below. Of several methods the one
+  that got furthest is judged. How often runs agree tells
+  whether there is more: for row orders the next, longer or better search went lower 17 of 40 times where few
+  did, 7 of 24 times where a search fell short of the record, and once in 56 where they agreed. So the first two
+  kinds move up, and the last moves down. Another method may still find more.
+- "Worth trying elsewhere" lists cases that may have fallen behind one like them. When nothing but names
+  and the order of rows differ, or only which side is the output, and the unit is the same, those are the cases
+  that cost more than the other. Otherwise it is only a hint: the other improved
+  after their record was set, and the two records don't have the same or a similar plan. A plan
+  for a circuit isn't suggested for a bilinear race, which doesn't allow a×b to be b×a, nor an order of
+  rows where they read in another order. Nothing was tried, and a plan is somebody's: the races give no
+  points for one that is only copied to the same problem.
+- Issues and merged pull requests that the GitHub part hasn't read yet are added, so that they
+  can be read in the inspector.
+- Select a race or case to read its contract, or a solution for its notes and Safe Bean.
+- All this is as of when you last fetched the clones: Akashi doesn't fetch, asks nothing of
+  the site and submits nothing. Costs are what the metadata claims; for an open pull request
+  that isn't on a local branch, what its name ends in. Once it is merged, its cost is unknown until you fetch.
+- It looks every 30 seconds, at up to 5,000 files beside the clones.
+- "Add a rule…" has examples for the cases you hold, those you lost and what isn't merged yet.
 
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states and user names from GitHub, and your notes, tags and commit messages, in plain
+names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states, names of branches and checks, merge rules and user names from GitHub, names and costs from Race to Zero, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
@@ -319,14 +569,19 @@ GitHub only enforces rulesets on public repositories and on paid plans.
   once there are 1,000 of them. Your notes, tags, connections and action history, and
   the last known state of every resource, are always kept.
 - Files ignored by git are left out, unless the folder you add is itself ignored, or they are open in Emacs.
-- 5,000 entries per folder, 30 recent commits per repository, linked to up to 200 files each.
+- 5,000 entries per folder. Files beyond those are there if one of the 30 newest commits of a repository
+  changed them, and at most 30 files in all, or if they are part of a solution.
+- Per repository the 20,000 newest commits on its branches, those of its remotes as last fetched, and its
+  tags, linked to up to 200 files each. Others are there if a pull request or solution leads to them, or if
+  they are checked out or pinned.
+  A shallow clone only has the history it was cloned with.
 - Commits are linked to files that still exist. After a rename, older commits stay with
   the old name. Merge commits are not linked to files.
-- Per GitHub repository: the 50 open issues and 50 open pull requests updated last, 20
-  merged pull requests, 20 workflow runs and 50 alerts of each type. Per issue or pull
-  request: the last 30 comments, 30 reviews, 50 review threads with their first 20
-  comments, and 50 files. Selecting one shows up to 50
-  comments, 50 reviews, 100 threads and 100 files. Only github.com.
+- Per GitHub repository: the 10,000 issues and 10,000 pull requests updated last, 20
+  workflow runs and 50 alerts of each type. GitHub tells of at most 250 commits per pull
+  request. Resolved threads are kept up to date for all open pull requests and the 20 merged ones updated
+  last, and so are up to 100 checks, conflicts and the base of the open ones. Selecting a pull request shows up to 100 threads, with 50 comments each, and 100
+  files. Only github.com.
 - 300 packages per project from each of npm and Maven, closest to the project first.
 - Without a lock file, or with only a `deps.edn`, just the packages a project names
   itself are shown. Source files are linked for Clojure only.

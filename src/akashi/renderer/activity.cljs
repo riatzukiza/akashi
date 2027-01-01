@@ -117,7 +117,7 @@
                [:button.step {:style    {:border-color (colors (:source e))}
                               :title    (str/join "\n" (map say step))
                               :disabled (nil? (entry-id e))
-                              :on-click #(dispatch! [:resource/select (entry-id e)])}
+                              :on-click #(dispatch! [:resource/select (entry-id e) :activity])}
                 (step-text step)]])]))])))
 
 (defn- now-view []

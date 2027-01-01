@@ -15,10 +15,12 @@
    :person ; who wrote something on GitHub, bots included
    :workflow :run :runner
    :alert ; a security alert or advisory
+   :race :case :solution :category ; of Race to Zero
    :window :desktop ; on screen, and the i3 workspace they are on
    :frame :buffer ; of Emacs
    :layer :elisp ; of Spacemacs, and the packages in them
    :command :shortcut ; that you use
+   :site :page ; on the web
    :note])
 
 (def Snapshot
@@ -70,7 +72,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :github :i3 :emacs :activity :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 

@@ -1,6 +1,7 @@
 (ns akashi.main.git
   "Repositories found inside the workspace."
   (:require ["fs" :as fs]
+            ["os" :as os]
             ["path" :as path]
             [akashi.main.files :as files]
             [akashi.main.github :as github]
@@ -8,8 +9,11 @@
             [akashi.main.util :as util]
             [clojure.string :as str]))
 
-(def ^:private max-commits 30)
+(def ^:private max-commits "Of one repository, the newest." 20000)
+(def ^:private recent "Commits of which files are shown that the watcher didn't get to." 30)
 (def ^:private max-changes "Files linked to one repository or commit." 200)
+(def ^:private max-loose "Commits on no branch that only what is checked out leads to." 30)
+(def ^:private max-pins "Submodules of one repository." 200)
 
 (defn git
   "fsmonitor is a program named by repo config; reading status must not run it."
@@ -19,6 +23,19 @@
 
 (defn- nul-split [s] (str/split s #"\u0000" -1))
 
+(defn- parse-branch
+  "What is checked out, from the \"# branch.\" lines of git status: the :sha unless there is no commit
+  yet, and how far :ahead and :behind its :upstream it is, unless that is gone."
+  [line]
+  (let [[k v] (str/split line #" " 2)]
+    (case k
+      "oid"      (when (not= "(initial)" v) {:sha v})
+      "head"     {:head v}
+      "upstream" {:upstream v}
+      "ab"       (let [[_ ahead behind] (re-find #"\+(\d+) -(\d+)" v)]
+                   {:ahead (parse-long ahead) :behind (parse-long behind)})
+      nil)))
+
 (defn parse-status
   "git status --porcelain=v2 --branch -z"
   [text]
@@ -26,7 +43,7 @@
          acc {:changes []}]
     (cond
       (nil? entry) acc
-      (str/starts-with? entry "# branch.head ") (recur more (assoc acc :head (subs entry 14)))
+      (str/starts-with? entry "# branch.") (recur more (merge acc (parse-branch (subs entry 9))))
       (str/starts-with? entry "1 ")
       (recur more (update acc :changes conj (str/join " " (drop 8 (str/split entry #" " -1)))))
       ;; renames carry the original path as an extra entry
@@ -42,8 +59,33 @@
 (defn- repo-id [repo] (str "repo:" repo))
 (defn- commit-id [repo sha] (str "commit:" repo "#" sha))
 
-(defn- describe-branch [repo line]
-  (let [[name sha head] (nul-split line)]
+(defn- git-dir
+  "Where git keeps the settings and history of a repository, or nil if that can't be told. For a
+  submodule or worktree `.git` is a file that says where, and a worktree shares those of another."
+  [repo]
+  (try
+    (let [at (path/join repo ".git")]
+      (if (.isDirectory (fs/statSync at))
+        at
+        (let [dir    (path/resolve repo (second (re-find #"^gitdir: (.+)" (fs/readFileSync at "utf8"))))
+              shared (path/join dir "commondir")]
+          (if (fs/existsSync shared)
+            (path/resolve dir (str/trim (fs/readFileSync shared "utf8")))
+            dir))))
+    (catch :default _ nil)))
+
+(defn- modified
+  "When a file was last written, or nil if it isn't there or may not be looked at."
+  [& parts]
+  (try (some-> (fs/statSync (apply path/join parts) #js {:throwIfNoEntry false}) .-mtimeMs) (catch :default _ nil)))
+
+(defn- shallow?
+  "Whether it was cloned without all of its history, so that counting commits makes no sense."
+  [repo]
+  (boolean (some-> (git-dir repo) (path/join "shallow") fs/existsSync)))
+
+(defn- describe-branch [repo [ref sha head]]
+  (let [name (subs ref (count "refs/heads/"))]
     (store/snapshot (str "branch:" repo "#" name) :branch name
                     {:git/repo repo :git/branch name :git/current? (= "*" head)}
                     [["branch of" (repo-id repo)]
@@ -64,50 +106,294 @@
                      (for [p (take max-changes changed)]
                        ["changed" (files/file-id (path/join repo p))])))))
 
+(def ^:private log-options
+  ;; without rename detection both the old and the new name are listed
+  ["--name-only" "--no-renames" "--no-relative" "-z" "--format=%x1e%H%x00%P%x00%an%x00%ct%x00%s%x1f"])
+
+(defn- describe-log [repo log]
+  (->> (str/split log #"\u001e") (remove str/blank?) (map #(describe-commit repo %))))
+
+;; By repository: what its refs were, the :shas of its history then, newest first, and in
+;; :found by sha what a commit is, or nil if it wasn't here. Also its :refs-now as of :refs-at, what
+;; the commit :pins-of has as :pins, and in :apart by [from to] how many commits are between those.
+(defonce ^:private older (atom {}))
+
+(def ^:private trust-ms "What can change without a trace is asked again now and then." 60000)
+
+(defn- or-unknown
+  "For a question that is asked besides the others, whose answers are still good if it fails."
+  [promise repo known]
+  (.catch promise (fn [e] (js/console.error "git:" repo (.-message e)) known)))
+
+(defn- shas-in [text] (vec (remove str/blank? (str/split-lines text))))
+
+(defn- loose
+  "What is checked out if no branch or tag leads to it, and those before it for which that also goes,
+  as after committing without a branch. Where history was cut short that can't be told of those."
+  [repo head shas]
+  (cond
+    (or (nil? head) (some #{head} shas)) (js/Promise.resolve [])
+    (shallow? repo)                      (js/Promise.resolve [head])
+    :else
+    (-> (git repo "rev-list" "-n" (str max-loose) head "--not" "--branches" "--remotes" "--tags")
+        (.then #(or (not-empty (shas-in %)) [head]))
+        (or-unknown repo [head]))))
+
+(defn- history
+  "The shas that `refs`, all its branches and tags, and `head`, what is checked out, lead to.
+  Asked again only when those changed."
+  [repo refs head]
+  (let [before (@older repo)]
+    (if (and (:shas before) (= [refs head] (:listed before)))
+      (js/Promise.resolve (:shas before))
+      (.then
+       ;; with no branches yet there is no history to ask for
+       (if (str/blank? refs)
+         (js/Promise.resolve "")
+         (git repo "rev-list" "--branches" "--remotes" "--tags" "--date-order" "-n" (str max-commits)))
+       (fn [text]
+         (let [shas (shas-in text)]
+           (.then (loose repo head shas)
+                  (fn [loose]
+                    (let [shas (into loose shas)]
+                      (swap! older update repo assoc :listed [refs head] :shas shas)
+                      shas)))))))))
+
+(defn- by-repo [commit-ids]
+  (persistent!
+   (reduce (fn [m id]
+             (let [at (.lastIndexOf id "#") repo (subs id (count "commit:") at)]
+               (assoc! m repo (conj (get m repo #{}) (subs id (inc at))))))
+           (transient {})
+           commit-ids)))
+
+(defn- wanted
+  "By repository, the commits that something on the graph leads to, like a pull request."
+  []
+  (by-repo (for [source [:github :race], {:keys [edges]} (store/resources-from source), [_ to] edges
+                 :when (str/starts-with? to "commit:")]
+             to)))
+
+(defn- pinned
+  "By submodule, the commits of it that the repositories around it pin."
+  []
+  (by-repo (for [{:keys [edges] :resource/keys [kind]} (store/resources-from :git) :when (= :repo kind)
+                 [rel to] edges :when (= "pins" rel)]
+             to)))
+
+(defn- fetched-at [repo]
+  (some-> (git-dir repo) (modified "FETCH_HEAD")))
+
+(defn- commits
+  "Snapshots of those with these `shas`, whichever branch they are on. A commit never changes,
+  so each is read once. One that isn't here is looked for again when `refs` did change, or
+  something was fetched, which needn't change those."
+  [repo refs shas]
+  (let [refs   [refs (fetched-at repo)]
+        before (@older repo)
+        known  (cond->> (:found before) (not= refs (:refs before)) (into {} (filter val)))
+        unread (remove #(contains? known %) shas)]
+    (.then (js/Promise.all
+            (into-array (for [some-of (partition-all 500 unread)]
+                          (apply git repo "-c" "log.showRoot=true" "log" "--no-walk=unsorted" "--ignore-missing"
+                                 (concat log-options some-of)))))
+           (fn [logs]
+             (let [found (-> (or known {})
+                             (into (map #(vector % nil)) unread)
+                             (into (comp (mapcat #(describe-log repo %)) (map (juxt (comp :git/sha :attrs) identity))) logs))]
+               (swap! older update repo assoc :refs refs :found found)
+               (keep found shas))))))
+
+(def ^:private few "Of a commit that changed more files than this, none is shown for that alone." 30)
+
+(defn- changed-files
+  "Files and folders that the watcher may not have got to, but that `commits` changed."
+  [commits]
+  (->> commits
+       (filter #(>= few (:git/files-changed (:attrs %))))
+       (mapcat :edges)
+       (keep (fn [[rel to]] (when (= "changed" rel) (subs to (count (files/file-id ""))))))
+       distinct
+       (mapcat files/lineage)))
+
 (defn- hosted-at
   "git remote -v: the GitHub repositories among the remotes."
   [text]
   (distinct (keep #(some-> (re-find #"\t(.+) \(fetch\)" %) second github/parse-remote)
                   (str/split-lines text))))
 
-(defn scan
-  "Snapshots for one repository, its branches and recent commits."
+(defn- origin
+  "The GitHub repository that `origin`, among the remotes, is, or nil."
+  [text]
+  (some-> (re-find #"(?m)^origin\t(.+) \(fetch\)" text) second github/parse-remote))
+
+(defn- written
+  "When the settings that decide what a repository's remotes are were last written, or nil
+  when it isn't known where they are."
   [repo]
-  (-> (js/Promise.all
-       #js [(git repo "status" "--porcelain=v2" "--branch" "-z")
-            (git repo "for-each-ref" "--format=%(refname:short)%00%(objectname)%00%(HEAD)"
-                 "refs/heads")
-            (git repo "remote" "-v")])
-      (.then
-       (fn [[status refs remotes]]
-         (let [branches (remove str/blank? (str/split-lines refs))]
-           (.then
-            ;; with no branches yet there is no history to ask for
-            (if (seq branches)
-              (git repo "-c" "log.showRoot=true" "log" "--branches" "-n" (str max-commits)
-                   ;; without rename detection both the old and the new name are listed
-                   "--name-only" "--no-renames" "--no-relative" "-z"
-                   "--format=%x1e%H%x00%P%x00%an%x00%ct%x00%s%x1f")
-              (js/Promise.resolve ""))
-            (fn [log]
-              (let [{:keys [head changes conflicts]} (parse-status status)
-                    edges (fn [rel paths]
-                            (for [p (take max-changes paths)]
-                              [rel (files/file-id (path/join repo p))]))]
-                (concat
-                 [(store/snapshot (repo-id repo) :repo (path/basename repo)
-                                  {:git/repo repo :git/head head
-                                   :git/changes (+ (count changes) (count conflicts))
-                                   :git/conflicts (not-empty conflicts)}
-                                  (concat [["located at" (files/file-id repo)]]
-                                          (for [slug (hosted-at remotes)]
-                                            ["hosted at" (github/repo-id slug)])
-                                          (edges "has conflicts in" conflicts)
-                                          (edges "has changes in" changes)))]
-                 (map #(describe-branch repo %) branches)
-                 (->> (str/split log #"\u001e")
-                      (remove str/blank?)
-                      (map #(describe-commit repo %))))))))))))
+  (when-let [dir (git-dir repo)]
+    [(modified dir "config") (modified (os/homedir) ".gitconfig") (modified (os/homedir) ".config" "git" "config")]))
+
+(defonce ^:private listed (atom {})) ; {repo {:written :at :text}}
+
+(defn- remotes
+  "git remote -v. Starting a program takes a process this large a while, for each repository
+  every few seconds, so only when the settings changed. They can include other files."
+  [repo]
+  (let [now (written repo) {:keys [at text] before :written} (@listed repo)]
+    (if (and now (= now before) (< (- (js/Date.now) at) trust-ms))
+      (js/Promise.resolve text)
+      (.then (git repo "remote" "-v")
+             (fn [text]
+               (swap! listed assoc repo {:written now :at (js/Date.now) :text text})
+               text)))))
+
+;; --- how far behind ----------------------------------------------------------
+
+(defn- all-refs
+  "git for-each-ref: every branch and tag, those of its remotes included."
+  [repo]
+  (.then (git repo "for-each-ref" "--format=%(refname)%00%(objectname)%00%(HEAD)%00%(symref)"
+              "refs/heads" "refs/remotes" "refs/tags")
+         (fn [refs]
+           (swap! older update repo
+                  (fn [before]
+                    (cond-> (assoc before :refs-now refs :refs-at (js/Date.now))
+                      ;; what couldn't be counted before may be here now
+                      (not= refs (:refs-now before)) (update :apart #(into {} (filter val) %)))))
+           refs)))
+
+(defn- known-refs
+  "The same, without asking if that was done just before, as for a repository that is on the graph itself."
+  [repo]
+  (let [{:keys [refs-now refs-at]} (@older repo)]
+    (if (and refs-now (< (- (js/Date.now) refs-at) trust-ms))
+      (js/Promise.resolve refs-now)
+      (all-refs repo))))
+
+(defn- default-branch
+  "[name sha] of the branch of `origin` that everyone starts from, as last fetched, or nil. A clone
+  is told which that is, but not if `origin` was added later."
+  [refs]
+  (let [remote "refs/remotes/"
+        found  (into {} (map (fn [line] (let [[ref sha _ to] (nul-split line)] [ref {:sha sha :to to}])))
+                     (str/split-lines refs))]
+    (some #(when-let [{:keys [sha]} (found %)] [(subs % (count remote)) sha])
+          [(:to (found (str remote "origin/HEAD"))) (str remote "origin/main") (str remote "origin/master")])))
+
+(defn- behind
+  "How many commits lead to `to` but not to `from`. nil if there is no telling, as when one of them isn't
+  here. Commits never change, so it is counted once."
+  [repo from to]
+  (let [known (get-in @older [repo :apart [from to]] :not-asked)]
+    (cond
+      (or (nil? from) (nil? to) (shallow? repo)) (js/Promise.resolve nil)
+      (= from to)                                (js/Promise.resolve 0)
+      (not= :not-asked known)                    (js/Promise.resolve known)
+      :else (.then (.then (git repo "rev-list" "--count" (str from ".." to))
+                          #(parse-long (str/trim %))
+                          (constantly nil))
+                   (fn [n] (swap! older assoc-in [repo :apart [from to]] n) n)))))
+
+(defn- pins
+  "[sha path] of each submodule in the commit `head`. Only asked for another one: it never changes."
+  [repo head]
+  (let [{:keys [pins pins-of]} (@older repo)]
+    (if (or (nil? head) (= head pins-of))
+      (js/Promise.resolve (when head pins))
+      (-> (git repo "ls-tree" "-r" "-d" "-z" head) ; -d leaves out files, which are most of it
+          (.then (fn [text]
+                   (let [found (into [] (comp (keep #(re-find #"^160000 commit (\S+)\t([\s\S]+)$" %)) (map (comp vec rest))
+                                              (take max-pins))
+                                     (nul-split text))]
+                     (swap! older update repo assoc :pins found :pins-of head)
+                     found)))
+          (or-unknown repo pins)))))
+
+(defn- submodules
+  "What the commit `head` pins: the :path and :sha of each, and how far that is :behind the
+  default branch of the submodule, if there is any telling."
+  [repo head]
+  (.then (pins repo head)
+         (fn [pins]
+           (util/in-turns
+            3
+            (fn [[sha p]]
+              (let [dir (path/join repo p)]
+                (-> ;; in the empty folder of one that isn't cloned, git answers for the repository around it
+                    (if (fs/existsSync (path/join dir ".git"))
+                      (.then (known-refs dir) #(behind dir sha (second (default-branch %))))
+                      (js/Promise.resolve nil))
+                    (or-unknown dir nil)
+                    (.then (fn [n] {:path p :sha sha :behind n})))))
+            pins))))
+
+;; --- one repository ----------------------------------------------------------
+
+(defn- describe-repo
+  [repo {:keys [head sha upstream ahead behind changes conflicts]}
+   {:keys [remotes default behind-default submodules out-of-date?]}]
+  (let [detached? (and sha (= "(detached)" head))
+        shallow?  (shallow? repo)
+        edges     (fn [rel paths]
+                    (for [p (take max-changes paths)]
+                      [rel (files/file-id (path/join repo p))]))]
+    (store/snapshot (repo-id repo) :repo (path/basename repo)
+                    {:git/repo repo
+                     :git/head (if detached? (subs sha 0 7) head)
+                     :git/detached? (when detached? true)
+                     :git/changes (+ (count changes) (count conflicts))
+                     :git/conflicts (not-empty conflicts)
+                     :git/upstream upstream
+                     :git/ahead (when-not shallow? ahead)
+                     :git/behind (when-not shallow? behind)
+                     :git/default-branch (first default)
+                     :git/behind-default behind-default
+                     :git/shallow? (when shallow? true)
+                     :git/out-of-date? out-of-date?
+                     :git/pins (not-empty (into {} (map (juxt :path :behind)) submodules))}
+                    (concat [["located at" (files/file-id repo)]]
+                            (when sha [["has checked out" (commit-id repo sha)]])
+                            (for [slug (hosted-at remotes)]
+                              ["hosted at" (github/repo-id slug)])
+                            (for [{:keys [path sha]} submodules]
+                              ["pins" (commit-id (path/join repo path) sha)])
+                            (edges "has conflicts in" conflicts)
+                            (edges "has changes in" changes)))))
+
+(defn scan
+  "Snapshots for one repository, its branches and all commits on those, on the branches of its
+  remotes and under its tags, and others that something else leads to: those `wanted`, and as a
+  submodule those `pinned`."
+  ([repo] (scan repo (get (wanted) repo) (get (pinned) repo)))
+  ([repo wanted pinned]
+   (-> (js/Promise.all
+        #js [(git repo "status" "--porcelain=v2" "--branch" "-z") (all-refs repo) (remotes repo)])
+       (.then
+        (fn [[status refs remotes]]
+          (let [{:keys [sha] :as status} (parse-status status)
+                branches (filter #(str/starts-with? (first %) "refs/heads/") (map nul-split (str/split-lines refs)))
+                [_ tip :as default] (default-branch refs)
+                ;; what GitHub said last. Whether that is here only git can tell, so it is said of the clone
+                newest   (some-> (origin remotes) github/repo-id store/resource (get-in [:attrs :github/head]))]
+            (.then
+             (js/Promise.all
+              #js [(.then (history repo refs sha)
+                          (fn [shas]
+                            (commits repo refs (distinct (concat shas (map second branches) wanted pinned (when newest [newest]))))))
+                   (behind repo sha tip)
+                   (submodules repo sha)
+                   (js/Promise.all (for [sha pinned] (.then (behind repo sha tip) #(vector sha %))))])
+             (fn [[commits behind-default submodules pinned]]
+               (let [pinned (into {} pinned)]
+                 (concat
+                  [(describe-repo repo status
+                                  {:remotes remotes :default default :behind-default behind-default :submodules submodules
+                                   :out-of-date? (when newest (nil? (get-in @older [repo :found newest])))})]
+                  (map #(describe-branch repo %) branches)
+                  (for [{{:git/keys [sha]} :attrs :as commit} commits :let [n (pinned sha)]]
+                    (cond-> commit n (assoc-in [:attrs :git/behind-default] n)))
+                  (changed-files (take recent commits))))))))))))
 
 (defn- repos []
   (->> (store/resources-from :files)
@@ -117,18 +403,26 @@
 
 (defn- last-known [repo]
   (->> (store/resources-from :git)
-       (filter #(= repo (get-in % [:attrs :git/repo])))
+       (filter #(or (= repo (get-in % [:attrs :git/repo]))
+                    (some->> (get-in % [:attrs :file/path]) (util/inside? repo))))
        (map #(dissoc % :source))))
 
 (defn poll! []
-  (-> (js/Promise.all
-       (into-array (for [repo (repos)]
-                     ;; one unreadable repo must not look like a deleted one
-                     (.catch (scan repo)
-                             (fn [e]
-                               (js/console.error "git:" repo (.-message e))
-                               (last-known repo))))))
-      (.then #(store/reconcile! :git (mapcat identity %)))))
+  (-> (let [wanted (wanted) pinned (pinned)]
+        (util/in-turns 3
+                       (fn [repo]
+                         ;; one unreadable repo must not look like a deleted one
+                         (.catch (.then (js/Promise.resolve) #(scan repo (get wanted repo) (get pinned repo)))
+                                 (fn [e]
+                                   (js/console.error "git:" repo (.-message e))
+                                   (last-known repo))))
+                       (repos)))
+      (.then (fn [found]
+               (->> (mapcat identity found)
+                    (into {} (map (juxt :resource/id identity)))
+                    vals
+                    (store/unclaimed :git)
+                    (store/reconcile! :git))))))
 
 (defn inspect [{:keys [attrs] :resource/keys [kind]}]
   (let [{:git/keys [repo sha branch]} attrs]

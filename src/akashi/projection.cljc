@@ -138,6 +138,124 @@
 (defn replay [db events]
   (d/db-with db (tx events)))
 
+;; --- the graph at once --------------------------------------------------------
+
+;; `replay` has DataScript look things up and write them for every event, half a millisecond
+;; each. From the start of a long log most of that is overwritten later on, so `graph` keeps
+;; to plain maps until the last event, and has the indexes built once. It has to do what the
+;; methods above do; projection-test holds the two together.
+
+(defn- entity!
+  "What is known of an id, which is on the graph from now on if it wasn't."
+  [^js/Map entities id]
+  (or (.get entities id)
+      (let [entity #js {:id id :attrs {} :tags #{} :out (js/Map.) :in (js/Map.)}]
+        (.set entities id entity)
+        entity)))
+
+(defn- link! [entities origin from rel to]
+  (let [k (str origin "\u0000" from "\u0000" rel "\u0000" to)
+        a (entity! entities from)]
+    (when-not (.has ^js/Map (.-out ^js a) k)
+      (let [b    (entity! entities to)
+            edge #js {:key k :origin origin :from a :rel rel :to b}]
+        (.set ^js/Map (.-out ^js a) k edge)
+        (.set ^js/Map (.-in ^js b) k edge)))
+    k))
+
+(defn- unlink! [^js edge]
+  (.delete ^js/Map (.. edge -from -out) (.-key edge))
+  (.delete ^js/Map (.. edge -to -in) (.-key edge)))
+
+(defn- links [^js/Map m] (array-seq (js/Array.from (.values m))))
+(defn- observed? [^js edge] (keyword-identical? :observed (.-origin edge)))
+
+(defmulti ^:private fold! (fn [_entities event] (:event/type event)))
+
+(defmethod fold! :default [_ _])
+
+(defmethod fold! :resource/observed
+  [entities {:event/keys [at] {:keys [attrs edges] :resource/keys [id kind label]} :event/data}]
+  (let [^js e  (entity! entities id)
+        wanted (js/Set.)]
+    (set! (.-attrs e) (assoc attrs :resource/kind kind :resource/label label
+                             :resource/state :present :resource/seen-at at))
+    (doseq [[rel to] edges] (.add wanted (link! entities :observed id rel to)))
+    (doseq [^js edge (links (.-out e)) :when (and (observed? edge) (not (.has wanted (.-key edge))))]
+      (unlink! edge))))
+
+(defmethod fold! :resource/removed
+  [^js/Map entities {{:resource/keys [id]} :event/data}]
+  (when-let [^js e (.get entities id)]
+    (run! unlink! (filter observed? (links (.-out e))))
+    (cond
+      (or (seq (.-tags e)) (pos? (.-size (.-out e))) (not-every? observed? (links (.-in e))))
+      (set! (.-attrs e) (assoc (.-attrs e) :resource/state :gone))
+      (pos? (.-size (.-in e))) (set! (.-attrs e) {})
+      :else (.delete entities id))))
+
+(defmethod fold! :knowledge/note-added
+  [entities {:event/keys [at] {:keys [text about] :resource/keys [id]} :event/data}]
+  (let [^js e (entity! entities id)]
+    (set! (.-attrs e) (assoc (.-attrs e) :resource/kind :note :resource/label (first-line text)
+                             :resource/state :present :resource/seen-at at :note/text text))
+    (when about (link! entities :user id "about" about))))
+
+(defmethod fold! :knowledge/note-removed
+  [^js/Map entities {{:resource/keys [id]} :event/data}]
+  (when-let [^js e (.get entities id)]
+    (run! unlink! (links (.-out e)))
+    (run! unlink! (links (.-in e)))
+    (.delete entities id)))
+
+(defmethod fold! :knowledge/tagged
+  [entities {{:keys [tag] :resource/keys [id]} :event/data}]
+  (let [^js e (entity! entities id)] (set! (.-tags e) (conj (.-tags e) tag))))
+
+(defmethod fold! :knowledge/untagged
+  [^js/Map entities {{:keys [tag] :resource/keys [id]} :event/data}]
+  (when-let [^js e (.get entities id)] (set! (.-tags e) (disj (.-tags e) tag))))
+
+(defmethod fold! :knowledge/related
+  [entities {{:keys [from rel to]} :event/data}]
+  (link! entities :user from rel to))
+
+(defmethod fold! :knowledge/unrelated
+  [^js/Map entities {{:keys [from rel to]} :event/data}]
+  (when-let [^js e (.get entities from)]
+    (doseq [^js edge (links (.-out e))
+            :when (and (not (observed? edge)) (= rel (.-rel edge)) (= to (.. edge -to -id)))]
+      (unlink! edge))))
+
+(defn- ->db [^js/Map entities]
+  (let [datoms #js []
+        add!   (fn [e a v] (.push datoms (d/datom e a v)))
+        n      (volatile! 0)]
+    (.forEach entities (fn [^js entity]
+                         (let [e (vswap! n inc)]
+                           (set! (.-e entity) e)
+                           (add! e :resource/id (.-id entity))
+                           (doseq [[a v] (.-attrs entity)] (add! e a v))
+                           (doseq [tag (.-tags entity)] (add! e :resource/tags tag)))))
+    (.forEach entities (fn [^js entity]
+                         (.forEach ^js/Map (.-out entity)
+                                   (fn [^js edge]
+                                     (let [e (vswap! n inc) origin (.-origin edge) rel (.-rel edge)]
+                                       (add! e :edge/from (.. edge -from -e))
+                                       (add! e :edge/id (edge-id origin (.. edge -from -id) rel (.. edge -to -id)))
+                                       (add! e :edge/origin origin)
+                                       (add! e :edge/rel rel)
+                                       (add! e :edge/to (.. edge -to -e)))))))
+    (d/init-db datoms schema)))
+
+(defn graph
+  "What `replay` makes of these events from an empty db, but for the numbers of entities and
+  transactions. Much quicker for many events."
+  [events]
+  (let [entities (js/Map.)]
+    (run! #(fold! entities %) events)
+    (->db entities)))
+
 (def facts-query
   '[:find ?a ?v :in $ ?id :where [?e :resource/id ?id] [?e ?a ?v]])
 

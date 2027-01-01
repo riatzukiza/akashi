@@ -28,6 +28,13 @@
          (into #{} (map #(path/resolve dir %))))
     (catch :default _ #{})))
 
+(defn look-up
+  "The same, but resolves to them, so that nothing waits for git meanwhile."
+  [dir]
+  (-> (util/exec "git" (args dir ["ls-files" "--others" "--ignored" "--exclude-standard" "--directory" "-z"]))
+      (.then (fn [out] (into #{} (map #(path/resolve dir %)) (nul-lines out))))
+      (.catch (constantly #{}))))
+
 (defn ignored?
   "Whether git ignores the whole of `dir`, as a repository around it may. One that is a
   repository itself isn't: there its own rules count. By the rules alone, as a single
@@ -39,14 +46,10 @@
     (catch :default _ false)))
 
 (defn- check-in [repo paths]
-  (js/Promise.
-   (fn [resolve _]
-     ;; exits with 1 when nothing matches; any failure means nothing gets hidden
-     (let [child (cp/execFile "git" (args repo ["check-ignore" "-z" "--stdin"])
-                              #js {:maxBuffer max-buffer :timeout 10000}
-                              (fn [_ stdout _] (resolve (nul-lines (str stdout)))))]
-       (.on (.-stdin child) "error" (fn [_]))
-       (.end (.-stdin child) (str/join "\u0000" paths))))))
+  ;; exits with 1 when nothing matches; any failure means nothing gets hidden
+  (.then (util/exec "git" (args repo ["check-ignore" "-z" "--stdin"]) {:timeout 10000 :input (str/join "\u0000" paths)})
+         nul-lines
+         (constantly nil)))
 
 (defn check
   "Resolves to the set of `paths` that are ignored, each judged by the innermost of

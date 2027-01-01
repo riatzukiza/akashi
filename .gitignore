@@ -10,3 +10,4 @@ app/main.js
 app/main.js.map
 app/cljs-runtime/
 app/public/js/
+app/public/pdf/

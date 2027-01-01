@@ -25,6 +25,13 @@
     (is (= {[:new 2] [1] [:old 2] [2]} (update-vals at #(map :id %))))
     (is (= [3 4 5] (map :id elsewhere)))))
 
+(deftest a-commit-reads-as-git-shows-it
+  (is (= ["abc" "Ann, 2026-01-01" "" "Fix" "" " a.clj  |    3 ++-" " bb.clj |  100 ++++++++++++++++++++++++++++++++++++++++"]
+         (str/split-lines
+          (review/commit-text {:sha "abc" :commit {:message "Fix" :author {:name "Ann" :date "2026-01-01"}}
+                               :files [{:filename "a.clj" :additions 2 :deletions 1}
+                                       {:filename "bb.clj" :additions 100 :deletions 0}]})))))
+
 (deftest squares
   (is (= [:added :added :added :added :removed] (diff/blocks 100 1)))
   (is (= [:added :same :same :same :same] (diff/blocks 1 0)))

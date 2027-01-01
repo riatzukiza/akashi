@@ -5,6 +5,7 @@
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.parts :refer [detach-button dot]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
+            [akashi.renderer.ties :as ties]
             [clojure.string :as str]
             [reagent.core :as r]))
 
@@ -95,11 +96,17 @@
      [:ul (for [[text what] [["(has ?node :file/path \"src\")" "text matches a pattern"]
                              ["(recent ?node :file/modified 24)" "in the last 24 hours"]
                              ["(near ?a ?b)" "linked, either way"]
+                             ["(close ?selected ?node)" "up to two links away, but not by way of people, repositories, categories or the history of a file"]
+                             ["(plain ?x)" "not a person, repository or category; ?x must be known by then"]
                              ["(link ?edge ?from \"on\" ?to)" "one link"]
                              ["(inside ?node ?folder)" "at any depth"]
                              ["(needs ?a ?b)" "dependencies, all the way"]
-                             ["(needed-by ?a ?b)" "the other way around"]]]
-            ^{:key text} [:li [:code text] [:span.example what]])]
+                             ["(needed-by ?a ?b)" "the other way around"]
+                             ["(finished ?node)" "branches that still end where a merged pull request from them did"]
+                             ["(held-up-by ?pr ?node)" "open pull requests that can't be merged before this one, all the way up"]
+                             ["(helper ?node)" "processes that run the same program as what started them"]
+                             ["(same-work ?a ?b)" "a guess: pull requests in different repositories from branches with the same name, if it has a \"/\""]]]
+            ^{:key text} [:li [:div [:code text] " " [:span.muted what]]])] ; whole, on as many lines as it takes
      [:h2 "Attributes, with an example. Click to find what has one"]
      [:ul (for [{:keys [attr count example]} attrs]
             ^{:key attr}
@@ -132,11 +139,12 @@
 ;; --- kinds -------------------------------------------------------------------
 
 (defn- kinds-shown [graph hidden]
-  (let [counts (<sub [:kind-counts])]
+  (let [documents? (= "documents" graph) ; that has only a few kinds to begin with
+        counts     (<sub [(if documents? :documents/kinds :kind-counts)])]
     [:section
      [:h2 "Show"]
      [:div.actions
-      (for [[label shown] kinds/presets
+      (for [[label shown] (when-not documents? kinds/presets)
             :let [others (remove shown kinds/order)
                   only?  (= hidden (set others))]]
         ^{:key label}
@@ -144,7 +152,7 @@
                   :on-click     #(dispatch! [:graph/hide graph (when-not only? others)])}
          (if only? "Show everything" label)])]
      [:ul.kinds
-      (for [k kinds/order]
+      (for [k kinds/order :when (or (not documents?) (contains? counts k))]
         ^{:key k}
         [:li
          [:label
@@ -164,7 +172,7 @@
        [rules id (:rules graph)]
        [kinds-shown id (:hidden-kinds graph)]])))
 
-(defn bar [id {:keys [docked? only? on-close title]}]
+(defn bar [id {:keys [docked? only? on-close title source]}]
   (when-let [{:keys [hidden-kinds] :as graph} (<sub [:graph/controls id])]
     (let [active (+ (count (filter :on? (:rules graph))) (if (seq hidden-kinds) 1 0))]
       [:div.bar
@@ -182,6 +190,7 @@
           (for [n graphs/reaches]
             ^{:key n} [:option {:value n} (str n (if (= 1 n) " link" " links") " away")])
           [:option {:value ""} "Everything"]])
+       (when source [ties/of-view source]) ; on a map that is above all of them
        [:span.grow]
        (when docked?
          [:<>

@@ -24,6 +24,28 @@
   (is (nil? (health/problem {:git/repo "/r" :git/changes 3})))
   (is (nil? (health/problem {:file/path "/a"}))))
 
+(deftest only-pull-requests-you-can-do-something-about
+  (let [yours   (fn [waits & {:as more}] (merge {:github/yours? true :github/state "open" :github/waits-for waits} more))
+        cause   (comp :cause health/problem)
+        failing {:github/checks "failure" :github/failing-checks ["Test"]}]
+    (is (= "Your pull request has conflicts" (cause (yours "conflicts to be resolved" :github/conflicting? true))))
+    (is (= "Your pull request goes to the branch of one that is merged or closed" (cause (yours "a new base"))))
+    (is (= "Your pull request fails what is required: Test" (cause (yours "a required check" :github/failing-required ["Test"]))))
+    (is (= "Your pull request has threads that must be resolved" (cause (yours "threads to be resolved"))))
+    (is (= "Changes requested on your pull request" (cause (yours "another pull request" :github/decision "changes requested")))
+        "somebody waits for an answer")
+    (is (= "Your pull request is blocked, and checks fail" (cause (yours "rules you can't see" failing))))
+    (doseq [[why e] {"the one below changes that"     (yours "another pull request" :github/conflicting? true)
+                     "you know that"                  (yours "its author to finish it" :github/conflicting? true)
+                     "it may still run"               (yours "a required check" :github/missing-required ["Test"])
+                     "somebody else's turn"           (yours "a reviewer" failing)
+                     "nobody requires that check"     (yours "nobody" failing)
+                     "nothing says it fails"          (yours "rules you can't see")
+                     "not known"                      (yours "unknown" failing)
+                     "not yours"                      (dissoc (yours "conflicts to be resolved") :github/yours?)
+                     "it is merged"                   (assoc (yours "a new base") :github/state "merged")}]
+      (is (nil? (health/problem e)) why))))
+
 (deftest patterns
   (let [ps [{:id 1 :cause "a" :severity :stopped :project "p"}
             {:id 2 :cause "a" :severity :stopped :project "p"}

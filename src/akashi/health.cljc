@@ -1,6 +1,7 @@
 (ns akashi.health
   "Decides what counts as a problem. Derived from what was observed, never stored,
-  so better rules also apply to the past.")
+  so better rules also apply to the past."
+  (:require [clojure.string :as str]))
 
 (def ^:private exit-meaning
   {126 "command can't be run"
@@ -17,6 +18,37 @@
   "Interrupted, killed or terminated: how containers normally end when stopped."
   #{0 130 137 143})
 
+(def authors-move
+  "What an open pull request waits for that is up to who wrote it, see :github/waits-for."
+  #{"a new base" "its author to finish it" "conflicts to be resolved" "a required check" "requested changes"
+    "threads to be resolved" "an update from its base"})
+
+(defn- to-do
+  "What you can do now about an open pull request of yours, or nil. Not what will be different
+  once the one below it is merged, nor what is no hindrance, like a check that nobody requires."
+  [{:github/keys [waits-for failing-required decision checks]}]
+  (cond
+    (= "a new base" waits-for)
+    "Your pull request goes to the branch of one that is merged or closed"
+
+    (= "conflicts to be resolved" waits-for)
+    "Your pull request has conflicts"
+
+    ;; one that never ran may still be about to
+    (and (= "a required check" waits-for) (seq failing-required))
+    (str "Your pull request fails what is required: " (str/join ", " failing-required))
+
+    ;; somebody looked at it, whatever else it waits for
+    (= "changes requested" decision)
+    "Changes requested on your pull request"
+
+    (= "threads to be resolved" waits-for)
+    "Your pull request has threads that must be resolved"
+
+    ;; most likely that is what blocks it, but nobody says so
+    (and (= "rules you can't see" waits-for) (#{"failure" "error"} checks))
+    "Your pull request is blocked, and checks fail"))
+
 (defn problem
   "nil, or {:severity :failing | :stopped, :cause text}. Resources with the same
   problem get the same cause, which is what makes a pattern visible."
@@ -24,7 +56,9 @@
     :git/keys     [conflicts]
     :process/keys [zombie?]
     :project/keys [duplicates]
-    :github/keys  [alert severity state failing? yours? conflicting? checks decision]}]
+    :race/keys    [overtaken?]
+    :github/keys  [alert severity state failing? yours?]
+    :as           resource}]
   (cond
     (seq conflicts)
     {:severity :failing :cause "Unresolved merge conflicts"}
@@ -47,14 +81,11 @@
      :cause    (str "Security alert" (when severity (str ", " severity)))}
 
     ;; other people's pull requests are theirs to fix
-    (and yours? (= "open" state) conflicting?)
-    {:severity :stopped :cause "Your pull request has conflicts"}
+    (and yours? (= "open" state) (to-do resource))
+    {:severity :stopped :cause (to-do resource)}
 
-    (and yours? (= "open" state) (#{"failure" "error"} checks))
-    {:severity :stopped :cause "Your pull request fails its checks"}
-
-    (and yours? (= "open" state) (= "changes requested" decision))
-    {:severity :stopped :cause "Changes requested on your pull request"}
+    overtaken?
+    {:severity :stopped :cause "Your open solution no longer beats the record"}
 
     zombie?
     {:severity :stopped :cause "Process ended, but its parent never cleaned it up"}

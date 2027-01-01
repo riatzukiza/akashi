@@ -1,11 +1,12 @@
 (ns akashi.windows-test
   "Several windows over the one session, without Electron."
   (:require [akashi.main.feeds :as feeds]
+            [akashi.main.index :as index]
             [akashi.main.session :as session]
             [akashi.main.views :as views]
             [akashi.patch :as patch]
             [akashi.projection :as projection]
-            [cljs.reader :as reader]
+            [akashi.wire :as wire]
             [cljs.test :refer [async deftest is testing]]
             [datascript.core :as d]
             [re-frame.core :as rf]
@@ -21,16 +22,19 @@
 
 (defn- receive! [window patches]
   (swap! messages conj [window (set (keys patches))])
-  (doseq [[id p] (reader/read-string (pr-str patches))]
+  (doseq [[id p] (wire/read-text (wire/write patches))]
     (swap! shown update-in [window id] patch/patch p)))
 
-;; core registers the real ones, which need Electron
-(rf/reg-fx :resource/look-up
-           (fn [{:keys [id on-result]}] (rf/dispatch (conj on-result {:text (str "live " id)}))))
-(rf/reg-fx :window/open (fn [_]))
-(rf/reg-fx :command/execute (fn [_]))
+(defn- stand-in!
+  "For what core registers, which needs Electron. Each time, as other tests have theirs."
+  []
+  (rf/reg-fx :resource/look-up
+             (fn [{:keys [id on-result]}] (rf/dispatch (conj on-result {:text (str "live " id)}))))
+  (rf/reg-fx :window/open (fn [_]))
+  (rf/reg-fx :command/execute (fn [_])))
 
 (defn- start! [events]
+  (stand-in!)
   (rp/connect! session/conn)
   (reset! shown {})
   (reset! messages [])
@@ -45,17 +49,36 @@
                           (assoc (note % "") :event/type :knowledge/note-removed
                                  :event/data {:resource/id (str "note:" (- % 1000))})
                           (note % (str "text " %)))
-                       (range 1 2501))
+                       (range 1 12001))
           graph  #(set (map (juxt :a :v) (d/datoms % :eavt)))]
       (.then (start! events)
              (fn []
-               (doseq [n [2500 1 1000 999 2001 2000 1500 2500]]
+               (doseq [n [12000 1 1000 999 9001 9000 8500 12000 5000 11999 12000]]
                  (rf/dispatch-sync [:timeline/seek n])
                  (rf/dispatch-sync [:timeline/settle n])
                  (is (= (graph (projection/replay projection/empty-db (subvec events 0 n)))
                         (graph @session/conn))
                      (str "at " n)))
                (done))))))
+
+(deftest coming-back-to-the-present-builds-nothing
+  (async done
+    (let [events (mapv #(note % "x") (range 1 9001))
+          built  (atom 0)
+          build  projection/graph]
+      (.then (start! events)
+             (fn []
+               (let [present @session/conn]
+                 (set! projection/graph (fn [events] (swap! built inc) (build events)))
+                 (rf/dispatch-sync [:timeline/seek 5000])
+                 (rf/dispatch-sync [:timeline/settle 5000])
+                 (rf/dispatch-sync [:events/recorded [(note 9001 "new")]])
+                 (is (= 1 @built))
+                 (rf/dispatch-sync [:timeline/live])
+                 (is (= 1 @built))
+                 (is (= (:max-eid @session/conn) (inc (:max-eid present))))
+                 (set! projection/graph build)
+                 (done)))))))
 
 (deftest reading-the-index-finds-what-a-query-would
   (let [seen (fn [n id edges]
@@ -67,19 +90,20 @@
                                  (seen 2 "b" #{["in" "a"]})
                                  (seen 3 "c" #{["in" "b"]})
                                  {:event/type :resource/removed :event/data {:resource/id "b"}}
-                                 (update (note 5 "n") :event/data assoc :about "c")])]
-    (is (= 3 (count (views/nodes db))))
+                                 (update (note 5 "n") :event/data assoc :about "c")])
+        {:keys [nodes edges drawn]} (index/build db)]
+    (is (= 3 (count nodes)))
     (is (= (d/q '[:find ?id ?kind ?label ?state
                   :where [?e :resource/kind ?kind] [?e :resource/id ?id]
                          [?e :resource/label ?label] [?e :resource/state ?state]] db)
-           (set (views/nodes db))))
-    (is (= 4 (count (views/edges db))))
+           (set (map (juxt :id :kind :label :state) (vals nodes)))))
+    (is (= 4 (count edges)))
     (is (= (d/q '[:find ?key ?from ?to ?rel ?origin
                   :where [?e :edge/id ?key]
                          [?e :edge/from ?a] [?a :resource/id ?from]
                          [?e :edge/to ?b] [?b :resource/id ?to]
                          [?e :edge/rel ?rel] [?e :edge/origin ?origin]] db)
-           (set (views/edges db))))))
+           (set (map (fn [[k {:keys [from to rel origin]}]] [k from to rel origin]) edges))))))
 
 (deftest resolved-threads-are-settled-with-their-comments
   (let [seen (fn [n id state edges]
@@ -107,9 +131,9 @@
       [#(do (start! [(note 1 "a") (note 2 "b")])
             (feeds/watch! 1 1 [:scene 1])
             (feeds/watch! 1 2 [:selected])
-            (feeds/watch! 2 1 [:inspector])
+            (feeds/watch! 2 1 [:inspector 1])
             (feeds/watch! 2 2 [:timeline])
-            (feeds/watch! 2 3 [:inspection]))
+            (feeds/watch! 2 3 [:inspection "note:1"]))
        #(do (is (= #{"note:1" "note:2"} (set (keys (get-in @shown [1 1 :nodes])))))
             (is (nil? (get-in @shown [2 1])))
             (is (= 2 (get-in @shown [2 2 :total])))
@@ -175,6 +199,73 @@
        #(do (is (= #{:inspector} (get-in @shown [1 1])))
             (rf/dispatch [:panel/attach :inspector]))
        #(is (= #{} (get-in @shown [1 1])))])))
+
+(deftest inspectors-show-what-the-views-they-are-tied-to-send
+  (async done
+    (let [showing (fn [] (mapv #(get-in @shown [1 % :id]) [1 2]))]
+      (steps done
+        [#(do (start! [(note 1 "a") (note 2 "b") (note 3 "c")])
+              (feeds/watch! 1 1 [:inspector 1])
+              (feeds/watch! 1 2 [:inspector 2])
+              (feeds/watch! 1 3 [:inspector :reader])
+              (feeds/watch! 1 4 [:inspectors])
+              (feeds/watch! 1 5 [:detached])
+              (feeds/watch! 1 6 [:inspection "note:1"])
+              (rf/dispatch [:graph/add 1])
+              (rf/dispatch [:inspector/add :graph-2])
+              (rf/dispatch [:inspector/add :nowhere])
+              (rf/dispatch [:inspector/tie 1 :graph-2 false]))
+         #(do (is (= #{:inspector-2} (get-in @shown [1 5])) "a new one has a window")
+              (is (= [1 2] (map :id (get-in @shown [1 4 :all]))))
+              (rf/dispatch [:resource/select "note:1" :graph-1])
+              (rf/dispatch [:resource/select "note:2" :graph-2]))
+         #(do (is (= ["note:1" "note:2"] (showing)))
+              (is (= "note:2" (get-in @shown [1 3 :id])) "the reader has the last one selected")
+              (is (= "live note:1" (get-in @shown [1 6 :text])) "live detail of each stays")
+              (rf/dispatch [:draft/keep "note:1" {:text "typed"}])
+              (rf/dispatch [:resource/select nil :inspector]))
+         #(do (is (= [nil "note:2"] (showing)) "emptying one leaves the other")
+              (is (= "note:2" (get-in @shown [1 3 :id])) "and what is selected")
+              (is (nil? (get-in @shown [1 6])))
+              (rf/dispatch [:inspector/hold 2 true])
+              (rf/dispatch [:inspector/tie 1 :graph-2 true])
+              (rf/dispatch [:resource/select "note:1" :graph-2]))
+         #(do (is (= ["note:1" "note:2"] (showing)) "a held one stays as it is")
+              (is (= "typed" (get-in @shown [1 6 :draft :text])))
+              (rf/dispatch [:resource/select "note:1" :inspector-2]))
+         #(do (is (= ["note:1" "note:1"] (showing)) "except for a link in itself")
+              (is (= [1 1] (map (fn [k] (get-in @shown [1 k :editor])) [1 2])) "only one may edit")
+              (rf/dispatch [:panel/detach :reader]))
+         #(do (is (= [:reader :reader] (map (fn [k] (get-in @shown [1 k :editor])) [1 2])))
+              (rf/dispatch [:graph/close 2])
+              (rf/dispatch [:inspector/remove 1]))
+         #(do (is (= [nil "note:1"] (showing)))
+              (is (= [{:id 2 :held? true :from #{}}] (get-in @shown [1 4 :all])))
+              (rf/dispatch [:panel/detach :inspector]))
+         #(is (= #{:inspector-2 :reader} (get-in @shown [1 5])) "a removed one can't be opened")]))))
+
+(deftest the-whole-graph-is-sent-once
+  (async done
+    (let [part #(get-in @shown [1 1])
+          sent #(into #{} (mapcat second) @messages)]
+      (steps done
+        [#(do (start! [(note 1 "apple") (note 2 "pear")])
+              (feeds/watch! 1 1 [:scene/part 1])
+              (feeds/watch! 1 2 [:scene :all]))
+         #(do (is (= :whole (part)) "not the graph itself, which the other has")
+              (is (= #{"note:1" "note:2"} (set (keys (get-in @shown [1 2 :nodes])))))
+              (reset! messages [])
+              (rf/dispatch [:rule/add 1 {:does :only :query "pea"}]))
+         #(do (is (= ["note:2"] (keys (:nodes (part)))))
+              (rf/dispatch [:rule/change 1 1 {:does :color}]))
+         #(do (is (= :whole (part)) "a color leaves nothing out")
+              (rf/dispatch [:rule/change 1 1 {:does :only :query "(near ?selected ?node)"}]))
+         #(do (is (= :whole (part)) "nor does what waits for a selection")
+              (rf/dispatch [:graph/toggle-kind 1 :note]))
+         #(do (is (= {:nodes {} :edges {}} (part)))
+              (is (= #{1} (sent)) "and none of it sent the rest again")
+              (rf/dispatch [:events/recorded [(note 3 "plum")]]))
+         #(is (contains? (get-in @shown [1 2 :nodes]) "note:3") "which is kept up to date meanwhile")]))))
 
 (deftest graph-views-have-controls-of-their-own
   (async done

@@ -7,10 +7,13 @@
             [akashi.command :as command]
             [akashi.main.activity :as activity]
             [akashi.main.docker :as docker]
+            [akashi.main.documents :as documents]
             [akashi.main.emacs :as emacs]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.github :as github]
+            [akashi.main.race :as race]
+            [akashi.main.remote :as remote]
             [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
             [akashi.main.review :as review]
@@ -29,13 +32,18 @@
    :git/commit #{:repo}
    :git/fetch #{:repo}
    :git/switch #{:branch}
-   :github/open #{:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
-   :github/open-link #{:github-repo :issue :pull-request :comment :review :thread :run :alert}
+   :github/open #{:file :commit :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert}
+   :github/open-link #{:file :page :site :github-repo :issue :pull-request :comment :review :thread :run :alert}
+   :race/open #{:race :case :solution}
    :docker/start #{:container}
    :docker/stop #{:container}
    :docker/restart #{:container}
    :docker/remove #{:container}
    :knowledge/remove-note #{:note}})
+
+(def ^:private to-documents
+  "What can also be done to a file that isn't on the graph, as there are too many for it."
+  #{:file/open :file/reveal :file/write :file/edit :github/open :github/open-link})
 
 (defn- target
   "What a command is about, looked up once: what you were asked about is what it is done to."
@@ -44,7 +52,7 @@
     (:buffer/save :buffer/close) (emacs/buffer id)
     :workspace/add-folder-of     {:dir (emacs/folder-of id)}
     (when-let [kinds (expected-kinds type)]
-      (let [r (store/resource id)]
+      (let [r (or (store/resource id) (when (to-documents type) (documents/resource id)))]
         (when-not (contains? kinds (:resource/kind r))
           (throw (js/Error. "That resource no longer exists")))
         r))))
@@ -110,6 +118,8 @@
 
     :file/write  (do (files/write! r version text) nil)
 
+    :document/create (do (documents/create! (:resource/id cmd)) nil)
+
     :file/edit    (.then (emacs/open! (files/safe-path r)) (constantly nil))
 
     :process/signal (.then (processes/signal! r signal) (constantly nil))
@@ -127,6 +137,8 @@
 
     :github/open ((:open-url ui) (github/url r))
     :github/open-link ((:open-url ui) url)
+
+    :race/open ((:open-url ui) (race/url r))
 
     :docker/start   (docker/act! r "start")
     :docker/stop    (docker/act! r "stop")
@@ -175,14 +187,17 @@
   [id]
   (-> (js/Promise.resolve)
       (.then (fn []
-               (let [{:resource/keys [kind] :as r} (store/resource id)]
-                 (case kind
+               (let [{:resource/keys [kind] :as r} (or (store/resource id) (documents/resource id))]
+                 (case (if (and (#{:issue :pull-request} kind) (nil? (get-in r [:attrs :github/node]))) :only-linked-to kind)
+                   :only-linked-to         (remote/fetch id)
                    :file                   (files/preview r)
                    :process                (processes/inspect r)
                    :window                 (i3/inspect r)
-                   (:repo :branch :commit) (git/inspect r)
+                   (:repo :branch)         (git/inspect r)
+                   :commit                 (if (get-in r [:attrs :git/repo]) (git/inspect r) (review/inspect r))
                    :container              (docker/logs r)
                    (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)
+                   (:race :case :solution) (race/inspect r)
                    nil))))
       (.then (fn [found] (if (map? found) found {:text found})))
       (.catch (fn [e] {:error (ex-message e)}))))

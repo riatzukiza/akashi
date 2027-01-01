@@ -1,16 +1,21 @@
 (ns akashi.renderer.panels
   "The panels around the graph. Each needs nothing but the main process, so it works
   the same beside the graph and in a window of its own."
-  (:require [akashi.renderer.desktop :as desktop]
+  (:require [akashi.inspectors :as inspectors]
+            [akashi.renderer.desktop :as desktop]
             [akashi.renderer.activity :as activity]
+            [akashi.renderer.documents :as documents]
             [akashi.renderer.emacs :as emacs]
             [akashi.renderer.editor :refer [editor]]
             [akashi.renderer.facts :as facts]
             [akashi.renderer.icons :refer [icon mark]]
             [akashi.renderer.kinds :as kinds]
             [akashi.renderer.parts :refer [detach-button dot]]
+            [akashi.renderer.playground :as playground]
+            [akashi.renderer.race :as race]
             [akashi.renderer.remote :refer [<sub dispatch!]]
             [akashi.renderer.review :as review]
+            [akashi.renderer.ties :as ties]
             [clojure.string :as str]
             [reagent.core :as r]))
 
@@ -32,7 +37,7 @@
         ^{:key root}
         [:li
          [:button.link.grow {:title    root
-                             :on-click #(dispatch! [:resource/select (str "file:" root)])}
+                             :on-click #(dispatch! [:resource/select (str "file:" root) :sidebar])}
           (or (basename root) root)]
          (case (get-in status [[:root root] :state])
            :limited [:span.warn {:title "Only the first 5,000 entries are shown"} "partial"]
@@ -50,7 +55,7 @@
 (defn- adapter-problems []
   (let [status (<sub [:status])]
     [:<>
-     (for [[k label] [[:docker "Docker"] [:processes "Processes"] [:github "GitHub"]]
+     (for [[k label] [[:docker "Docker"] [:processes "Processes"] [:github "GitHub"] [:race "Race to Zero"]]
            :let [{:keys [state detail]} (get status k)]
            :when (= :unavailable state)]
        ^{:key k}
@@ -97,7 +102,7 @@
      [:ul.links
       (for [{:keys [id kind label]} top]
         ^{:key id}
-        [:li [:button.link {:on-click #(dispatch! [:resource/select id])} [dot kind] label]])]]))
+        [:li [:button.link {:on-click #(dispatch! [:resource/select id :sidebar])} [dot kind] label]])]]))
 
 (defn- problem-group [k {:keys [title failing ids]}]
   (let [open? (= [k title] (<sub [:focus]))
@@ -115,7 +120,7 @@
         (for [{:keys [id label project cause]} (sort-by :label (keep #(get all %) ids))]
           ^{:key id}
           [:li [:button.link {:title    (if (= k :cause) (or project label) cause)
-                              :on-click #(dispatch! [:resource/select id])}
+                              :on-click #(dispatch! [:resource/select id :sidebar])}
                 label]])])]))
 
 (defn- problems []
@@ -142,7 +147,10 @@
    [problems]
    [desktop/section]
    [emacs/section]
+   [documents/section]
    [activity/section]
+   [race/section]
+   [playground/section]
    [roots]
    [adapter-problems]
    (when (<sub [:live?])
@@ -177,7 +185,7 @@
   "What can be done to it, as [icon label command], [icon label event], or
   [icon label form] with the keyword of one of the `forms`."
   [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
-    :process/keys [zombie?] :github/keys [url]} emacs?]
+    :process/keys [zombie?] :github/keys [url] page :race/url :as entity} emacs?]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))]
     (case kind
       (:file :directory)
@@ -185,7 +193,8 @@
                 [:edit "Rename" :rename]
                 [:trash "Move to trash" (cmd :file/trash)]]
         (and emacs? (= :file kind)) (cons [:buffer "Open in Emacs" (cmd :file/edit)])
-        true                        (cons [:open "Open" (cmd :file/open)]))
+        true                        (cons [:open "Open" (cmd :file/open)])
+        (re-find #"(?i)\.(md|markdown|mdx)$" label) (cons [:read "Read, and follow its links" [:document/open id]]))
 
       :buffer
       [[:eye "Show it in Emacs" [:emacs/show id]]
@@ -217,8 +226,18 @@
         [[:play "Start" (cmd :docker/start)]
          [:trash "Remove" (cmd :docker/remove)]])
 
-      (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
-      (when url [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
+      (:commit :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
+      (when url
+        (cond->> [[:open (str "Open on GitHub: " url) (cmd :github/open)]]
+          (#{:issue :pull-request} kind) (cons [:read "Read, and follow its links" [:document/open id]])))
+
+      (:race :case :solution)
+      (when page [[:open (str "Open on racetozero.dev: " page) (cmd :race/open)]])
+
+      (:site :page)
+      (when-let [url (:web/url entity)]
+        (cond->> [[:open (str "Open in your browser: " url) (cmd :github/open-link :url url)]]
+          (= :page kind) (cons [:read "Read, and follow its links" [:document/open id]])))
 
       :desktop
       [[:eye "Go there" [:desktop/show label]]]
@@ -247,14 +266,15 @@
 
 (def ^:private has-detail
   #{:file :process :repo :branch :commit :container :window
-    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert})
+    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert :race :case :solution})
 
 (defn- toolbar
-  "Every action in one row. Those that need text open a form under it, one at a time."
-  [_]
+  "Every action in one row. Those that need text open a form under it, one at a time.
+  `source` is the inspector it is in, and `editor` what has the resource open."
+  [_ _ _]
   (let [open (r/atom nil)]
-    (fn [{:resource/keys [kind state] :as entity}]
-      (let [closer? (and (has-detail kind) (not (contains? (<sub [:detached]) :reader)))
+    (fn [{:resource/keys [id kind state] :as entity} source editor]
+      (let [closer? (and (has-detail kind) (not= :reader editor))
             button (fn [[k label does]]
                      ^{:key label}
                      [tool k label
@@ -268,7 +288,8 @@
          [:div.toolbar
           (when closer?
             [tool :expand "Closer look, in a window of its own"
-             {:on-click #(dispatch! [:panel/detach :reader])}])
+             ;; the reader goes by what is selected, which may be something else by now
+             {:on-click #(run! dispatch! [[:link/cancel] [:resource/select id source] [:panel/detach :reader]])}])
           (map button own)
           (when (seq own) [:span.divider])
           (map button (cond-> [[:tag "Add tag" :tag]]
@@ -311,9 +332,9 @@
 
 (def ^:private links-shown 8)
 
-(defn- link-group [_ _ _]
+(defn- link-group [_ _ _ _]
   (let [all? (r/atom false)]
-    (fn [id {:keys [out? rel total top]} live?]
+    (fn [id {:keys [out? rel total top]} live? source]
       [:section.link-group {:class (when (= 1 total) "single")}
        [:h2 [:span.arrow {:title (if out? "From this one" "To this one")} (if out? "→" "←")]
         " " rel (when (< 1 total) [:<> " " [:span.count total]])]
@@ -323,7 +344,7 @@
           ^{:key (str origin other)}
           [:li {:class [(when (= :user origin) "yours") (when (= :gone state) "gone")]}
            [:button.link {:title    (str (name kind) ": " label)
-                          :on-click #(dispatch! [:resource/select other])}
+                          :on-click #(dispatch! [:resource/select other source])}
             [icon kind (get-in kinds/style [kind :color])]
             [:span.text label]]
            (when (and live? (= :user origin))
@@ -400,13 +421,16 @@
      (if (#{:repo :commit} kind) (colored kind text) text)]))
 
 (defn- detail
-  "What it is right now: the text in an editor, the review, or what a command said."
-  [{:resource/keys [id kind label] :file/keys [path modified] :github/keys [file]}]
-  (let [{:keys [text error look version read-only draft] :as found} (<sub [:inspection])]
+  "What it is right now: the text in an editor, the review, or what a command said. `who`
+  shows it, and `owner` is the one that may edit it: two would overwrite each other."
+  [who owner {:resource/keys [id kind label] :file/keys [path modified] :github/keys [file]}]
+  (let [{:keys [text error look version read-only draft] :as found} (<sub [:inspection id])]
     (cond
       (not (has-detail kind)) nil
       (not= id (:id found))   [:p.muted {:role "status"} "Loading…"]
       error                   [:p.problem error]
+      (and text version (not read-only) (not= who owner))
+      [:p.muted (str "It is open to edit in " (if (= :documents owner) "Documents" (inspectors/title owner)) ".")]
       look                    ^{:key id} [review/look id look]
       (and text (or version read-only))
       [editor {:id id :name (or path file label) :text text :version version
@@ -428,18 +452,17 @@
     buttons]
    (for [line where] ^{:key (:key line)} [where-line line])])
 
-(defn- resource [{:keys [id live? entity problem links] :as shown}]
-  (let [{:resource/keys [kind label state] :note/keys [text] :process/keys [zombie?]} entity]
-    [:aside.inspector
+(defn- resource [who {:keys [id live? entity problem links editor] :as shown}]
+  (let [source (inspectors/panel who)
+        {:resource/keys [kind label state] :note/keys [text] :process/keys [zombie?]} entity]
+    [:aside.inspector {:aria-label (inspectors/title who)}
+     [ties/of-inspector who true]
      (if-not kind
        [:p.muted "This resource isn't in the graph at this point."]
        (let [{:keys [where] :as said} (facts/facts entity (js/Date.now))]
          [:<>
-          [title entity where
-           [:<>
-            [detach-button :inspector]
-            [:button.quiet {:aria-label "Close" :on-click #(dispatch! [:resource/select nil])} "×"]]]
-          (when live? [toolbar entity])
+          [title entity where]
+          (when live? [toolbar entity source editor])
           (when (= :gone state)
             [:p.muted "Gone, or no longer watched. Kept because of what you recorded about it."])
           (when problem [problem-line problem])
@@ -450,25 +473,28 @@
           (when text [:p.note text])
           [fact-chips said]
           [tags id (:resource/tags entity) live?]
-          ;; one editor per file: the reader has it when it is open
-          (when (and live? (not (contains? (<sub [:detached]) :reader)))
-            [:div.detail [detail entity]])
+          (when (and live? (not= :reader editor))
+            [:div.detail [detail who editor entity]])
           (for [{:keys [out? rel] :as group} links]
-            ^{:key (str out? rel)} [link-group id group live?])
+            ^{:key (str out? rel)} [link-group id group live? source])
           [history (:history shown)]]))]))
 
-(defn- inspector []
-  (if-let [shown (<sub [:inspector])]
+(defn inspector
+  "One of them, by number. It knows no graph: it shows what the main process says it does."
+  [who]
+  (if-let [shown (<sub [:inspector who])]
     ;; keyed, so half-typed text never carries over to another resource
-    ^{:key (:id shown)} [resource shown]
+    ^{:key (:id shown)} [resource who shown]
     ;; beside the graph it only takes up room when there is something to show
-    (when (contains? (<sub [:detached]) :inspector)
-      [:aside.inspector [:p.muted "Select something on the graph to see it here."]])))
+    (when (contains? (<sub [:detached]) (inspectors/panel who))
+      [:aside.inspector {:aria-label (inspectors/title who)}
+       [ties/of-inspector who false]
+       [:p.muted "Click something in a view it takes from to see it here."]])))
 
 ;; --- in a window of its own: a closer look ------------------------------------
 
 (defn- reader []
-  (let [{:keys [live? entity problem]} (<sub [:inspector])
+  (let [{:keys [live? entity problem editor]} (<sub [:inspector :reader])
         {:resource/keys [kind]} entity]
     [:aside.reader
      (if-not (and kind live? (has-detail kind))
@@ -484,7 +510,7 @@
                {:on-click #(command! {:command/type :github/open :resource/id (:resource/id entity)})}])]
            (when problem [problem-line problem])
            [fact-chips said]]
-          [:div.detail [detail entity]]]))]))
+          [:div.detail [detail :reader (or editor :reader) entity]]]))]))
 
 ;; --- bottom: time ------------------------------------------------------------
 
@@ -534,4 +560,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :emacs emacs/panel :activity activity/panel :sidebar sidebar :inspector inspector :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :documents documents/panel :activity activity/panel :race race/panel :layout playground/panel :sidebar sidebar :timeline timeline :reader reader})

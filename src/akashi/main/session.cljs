@@ -3,11 +3,12 @@
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename, :desktop/gather and
+  :window/open, :window/close, :window/look, :document/land, :document/fetch, :document/scan, :desktop/send, :desktop/rename, :desktop/gather and
   :emacs/act, :activity/record and :activity/forget, are registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
             [akashi.graphs :as graphs]
+            [akashi.inspectors :as inspectors]
             [akashi.projection :as projection]
             [clojure.string :as str]
             [datascript.core :as d]
@@ -31,59 +32,108 @@
     :filter/search :problems/focus
     :graph/add :graph/close :graph/rename :graph/toggle-kind :graph/hide :graph/reach
     :rule/add :rule/change :rule/remove
+    :inspector/add :inspector/tie :inspector/hold :inspector/remove
     :panel/detach
     :workspaces/add :workspaces/save :workspaces/rename :workspaces/forget
     :workspaces/open :workspaces/close
     :desktop/show :window/look :window/focus :window/move :window/layout :window/float
     :emacs/go :emacs/show :emacs/split :emacs/unsplit
+    :document/open :document/choose :document/step :document/edit
     :activity/record})
 
 (def ^:private stride 1000)
+(def ^:private near "From this many events on, building the graph anew is quicker than going on from another." 4000)
 
 (defonce ^:private checkpoints
-  ;; [position graph] every `stride` events. Graphs share what they have in common.
+  ;; [position graph] every `stride` events, made once you look at the past. They share what
+  ;; they have in common, but nothing with a graph that was built at once.
   (atom [[0 projection/empty-db]]))
 
-(defn- graph-at
-  "The graph as of the first `n` events. Replaying a whole log takes seconds, in which
-  no window would respond, so this goes on from the nearest checkpoint."
-  [events n]
-  (loop [[at graph] (last (take-while #(<= (first %) n) @checkpoints))]
-    (let [to   (min n (+ at stride))
-          next (projection/replay graph (subvec events at to))]
-      (if (< to (+ at stride))
-        next
-        (do (when (> to (first (peek @checkpoints))) (swap! checkpoints conj [to next]))
-            (recur [to next]))))))
+(defonce ^:private kept (atom {})) ; {:live :built [position graph]}: where you left the present, and the last one built
 
-(rf/reg-fx :graph/show (fn [[events n]] (d/reset-conn! conn (graph-at events n))))
-(rf/reg-fx :graph/forget (fn [_] (reset! checkpoints [[0 projection/empty-db]])))
+(defn- checkpoint! [n graph]
+  (when (= n (+ stride (first (peek @checkpoints)))) (swap! checkpoints conj [n graph])))
+
+(defn- nearest
+  "The last of the graphs there are from before or at `n`."
+  [n]
+  (let [points @checkpoints
+        point  (nth points (min (quot n stride) (dec (count points))))]
+    (apply max-key first point (filter #(<= (first %) n) (vals @kept)))))
+
+(defn- graph-at
+  "The graph as of the first `n` events. Replaying a whole log takes a minute, in which
+  no window would respond, so this goes on from one nearby, or builds it at once."
+  [events n]
+  (let [[at graph] (nearest n)]
+    (if (< (- n at) near)
+      (projection/replay graph (subvec events at n))
+      (let [graph (projection/graph (subvec events 0 n))]
+        (swap! kept assoc :built [n graph])
+        graph))))
+
+(defonce ^:private filling (atom nil)) ; what says which run is the current one
+
+(defn- fill!
+  "Makes the checkpoints that are missing, in the background: a few events at a time, and
+  most of the time nothing."
+  [events]
+  (when-not @filling
+    (let [run (reset! filling #js {})]
+      (letfn [(step [at graph]
+                (when (identical? run @filling)
+                  (if (< (- (count events) (first (peek @checkpoints))) stride)
+                    (reset! filling nil)
+                    (let [start (js/performance.now)
+                          n     (min (+ at 25) (* stride (inc (quot at stride))))
+                          graph (projection/replay graph (subvec events at n))]
+                      (checkpoint! n graph)
+                      (js/setTimeout step (* 3 (- (js/performance.now) start)) n graph)))))]
+        (apply step (peek @checkpoints))))))
+
+(rf/reg-fx
+ :graph/show
+ (fn [[events n]]
+   (d/reset-conn! conn (graph-at events n))
+   (when (< n (count events)) (fill! events))))
+
+(rf/reg-fx :graph/keep (fn [n] (swap! kept assoc :live [n @conn]))) ; to come back to
+(rf/reg-fx :graph/forget (fn [_]
+                           (reset! filling nil)
+                           (reset! kept {})
+                           (reset! checkpoints [[0 projection/empty-db]])))
+
+(defonce ^:private made-by (atom nil))
+
+(defn outdated?
+  "Development only. Whether the code that makes the graph was swapped since this was last asked."
+  []
+  (let [now [projection/project projection/graph]]
+    (not= now (first (reset-vals! made-by now)))))
 
 (defn load!
-  "Reads in the log a slice at a time, so that windows respond meanwhile. Resolves once
-  all that `current-events` returns by then is in."
+  "Reads in the log. Resolves once all that `current-events` returns by then is in."
   [current-events]
   (rf/dispatch-sync [:session/start])
+  (outdated?)
   (js/Promise.
    (fn [resolve reject]
-     (letfn [(step [n]
-               (try
-                 (let [events (current-events)]
-                   (if (< n (count events))
-                     (let [to (min (count events) (+ n stride))]
-                       (graph-at events to)
-                       (js/setTimeout step 0 to))
-                     (do (rf/dispatch-sync [:session/loaded events])
-                         (resolve))))
-                 (catch :default e (reject e))))]
-       (step 0)))))
+     (js/setTimeout ; so that windows first get to show something
+      (fn []
+        (try
+          (rf/dispatch-sync [:session/loaded (current-events)])
+          (resolve)
+          (catch :default e (reject e))))))))
 
 (def initial-db
   {:events       nil     ; the whole log, in order, once it is loaded
    :cursor       nil     ; nil = live, n = the graph as of the first n events
    :status       {}
-   :selected     nil
-   :inspection   nil
+   :selected     nil     ; what was clicked last, anywhere
+   :inspectors   inspectors/initial ; which views each takes from, see inspectors.cljc
+   :shown        {}      ; {inspector-id resource-id}
+   :held         #{}     ; ids of the inspectors that keep what they show
+   :inspections  {}      ; {id live detail} of what is selected or in an inspector
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :linking      nil     ; {:from id :rel text} while picking a target
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
@@ -91,6 +141,8 @@
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
    :emacs        nil     ; {:all frames :buffers [...] :version}, see emacs.cljc, nil when it isn't running
+   :documents    {:trail [] :at -1 :visit 0} ; where you went in the view of documents, as {:id :part}, and which
+                         ; of those it shows, how many times you went anywhere, :remote, what was fetched of one that is elsewhere, and :editing?
    :recording    {:on? false} ; whether what you do is recorded, kept for the next time
    :activity     (sorted-map) ; {n entry}, the last ones, see activity.cljc
    :usage        nil     ; what is used of Spacemacs, as activity/report has it
@@ -132,12 +184,16 @@
 (defn- spare-graph? [db panel]
   (let [docked (docked-graphs db)] (and (docked panel) (< 1 (count docked)))))
 
+(defn- inspector? [db panel]
+  (let [id (inspectors/panel->id panel)] (boolean (some #(= id (:id %)) (:inspectors db)))))
+
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :inspector :timeline :reader :desktop :emacs :activity} panel) (spare-graph? db panel))
-     {:db (update db :detached conj panel) :window/open panel
-      :fx [[:dispatch [:panel/moved panel]]]})))
+   (when (or (#{:sidebar :timeline :reader :desktop :emacs :documents :activity :race :layout} panel)
+             (inspector? db panel) (spare-graph? db panel))
+     (cond-> {:db (update db :detached conj panel) :window/open panel}
+       (= :documents panel) (assoc :document/scan true)))))
 
 (defn- forget-views [subviews gone?] (into {} (remove (comp gone? key)) subviews))
 (defn- of-emacs? [id] (boolean (re-find #"^(frame:|pane:|buffer:|con:Frame )" id)))
@@ -146,21 +202,15 @@
   [id]
   (str/starts-with? id "con:"))
 
-(rf/reg-event-fx
+(rf/reg-event-db
  :panel/attach
- (fn [{:keys [db]} [_ panel]]
-   {:db (-> db
-            (update :detached disj panel)
-            ;; filters set on a map are for as long as that is open
-            (cond-> (#{:desktop :emacs} panel)
-              (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))
-    :fx [[:dispatch [:panel/moved panel]]]}))
-
-(rf/reg-event-fx
- :panel/moved ; the text editor goes along with the reader, with what you typed so far
- (fn [{:keys [db]} [_ panel]]
-   (when (and (= :reader panel) (:selected db) (nil? (:cursor db)))
-     {:dispatch [:resource/inspect (:selected db)]})))
+ (fn [db [_ panel]]
+   (-> db
+       (update :detached disj panel)
+       (cond-> (= :documents panel) (assoc-in [:documents :editing?] false))
+       ;; filters set on a map are for as long as that is open
+       (cond-> (#{:desktop :emacs} panel)
+         (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))))
 
 (rf/reg-event-db ; the same answer again must not wake every view
  :desktop/seen
@@ -339,6 +389,7 @@
  (fn [{:keys [db]} [_ n]]
    (when (and (not= n (:cursor db)) (>= n (projection/earliest (:events db))))
      {:db             (-> db (assoc :cursor n :linking nil) (update :subviews forget-views container?))
+      :fx             [(when (nil? (:cursor db)) [:graph/keep (count (:events db))])]
       ;; dragging fires far faster than a long log can be replayed
       :dispatch-later {:ms 60 :dispatch [:timeline/settle n]}})))
 
@@ -366,18 +417,101 @@
    (let [{:keys [events cursor]} db]
      {:fx [[:graph/forget] [:graph/show [(or events []) (or cursor (count events))]]]})))
 
-;; --- selection ---------------------------------------------------------------
+;; --- documents ---------------------------------------------------------------
+
+(defn document
+  "The id of the one that is shown."
+  [{{:keys [trail at]} :documents}]
+  (:id (get trail at)))
+
+(def ^:private longest-trail 100)
+(declare tidy)
 
 (rf/reg-event-fx
- :resource/select
+ :document/open ; and maybe the heading to go to
+ (fn [_ [_ id part]]
+   (when (string? id)
+     {:document/land {:id id :on-result [:document/landed (when (string? part) part)]}
+      :dispatch      [:panel/detach :documents]}))) ; or to the front, if it is open
+
+(rf/reg-event-fx
+ :document/landed ; what you had gone back from is forgotten, as in a browser
+ (fn [{:keys [db]} [_ part id]]
+   (let [stay? (= id (document db))]
+     {:db       (tidy (update db :documents
+                              (fn [{:keys [trail at visit] :or {trail [] at -1 visit 0} :as documents}]
+                                (let [kept  (subvec trail 0 (if stay? at (inc at)))
+                                      trail (vec (take-last longest-trail (conj kept {:id id :part part})))]
+                                  (cond-> (assoc documents :trail trail :at (dec (count trail)) :visit (inc visit))
+                                    (not stay?) (assoc :editing? false))))))
+      :dispatch [:document/read id]})))
+
+(defn- elsewhere? [id] (boolean (re-find #"^(issue|pr|github-file|web):" id)))
+
+(rf/reg-event-fx
+ :document/read ; what is elsewhere is kept apart from what an inspector shows of it
  (fn [{:keys [db]} [_ id]]
+   (if (elsewhere? id)
+     {:db             (update-in db [:documents :remote] #(when (= id (:id %)) %))
+      :document/fetch {:id id :on-result [:document/fetched id]}}
+     {:dispatch [:resource/inspect id]})))
+
+(rf/reg-event-db
+ :document/fetched
+ (fn [db [_ id found]]
+   (cond-> db (= id (document db)) (assoc-in [:documents :remote] (assoc found :id id)))))
+
+(rf/reg-event-fx
+ :document/step ; back or forward by `n`
+ (fn [{:keys [db]} [_ n]]
+   (let [{:keys [trail at]} (:documents db) to (+ at n)]
+     (when-let [{:keys [id]} (when (not= to at) (get trail to))]
+       {:db       (tidy (update db :documents #(-> % (assoc :at to :editing? false) (update :visit inc))))
+        :dispatch [:document/read id]}))))
+
+(rf/reg-event-fx
+ :document/choose ; on the graph of documents: also goes there, if it is one
+ (fn [{:keys [db]} [_ id]]
+   (let [to (cond (nil? id) nil
+                  (str/starts-with? id "github:") (str "github-file:" (subs id (count "github:")) "@:")
+                  :else id)]
+     (cond-> {:fx [[:dispatch [:resource/select id :documents]]]}
+       (and to (nil? (:linking db))) (update :fx conj [:dispatch [:document/open to]])))))
+
+(rf/reg-event-db :document/edit (fn [db [_ on?]] (assoc-in db [:documents :editing?] (boolean on?))))
+
+;; --- selection ---------------------------------------------------------------
+
+(defn- in-view
+  "Ids of what is selected, in an inspector or read as a document, of which there is live detail."
+  [{:keys [selected shown] :as db}]
+  (into #{} (remove nil?) (list* selected (document db) (vals shown))))
+
+(defn- tidy [db] (update db :inspections select-keys (in-view db)))
+
+(defn- show
+  "Selects `id`, or nothing, and has the inspectors that take from `source` show it."
+  [{:keys [selected shown held] :as db} id source]
+  (let [ids  (inspectors/receivers (:inspectors db) held source)
+        mine (some-> source inspectors/panel->id shown)]
+    (-> db
+        (assoc :linking nil :shown (if id (into shown (map #(vector % id)) ids) (reduce dissoc shown ids)))
+        (cond->
+          id (assoc :selected id)
+          ;; emptying an inspector leaves alone what was since selected elsewhere
+          (nil? id) (assoc :held (reduce disj held ids))
+          (and (nil? id) (or (nil? mine) (= mine selected))) (assoc :selected nil :focus nil))
+        tidy)))
+
+(rf/reg-event-fx
+ :resource/select ; `source` is the panel it was clicked in
+ (fn [{:keys [db]} [_ id source]]
    (let [{:keys [from rel]} (:linking db)]
      (if (and from id (not= from id))
        {:db (assoc db :linking nil)
         :fx [[:dispatch [:command/run {:command/type :knowledge/relate
                                        :from from :rel rel :to id}]]]}
-       (cond-> {:db (cond-> (assoc db :selected id :inspection nil :linking nil)
-                      (nil? id) (assoc :focus nil))}
+       (cond-> {:db (show db id source)}
          (and id (nil? (:cursor db))) (assoc :dispatch [:resource/inspect id]))))))
 
 (rf/reg-event-fx
@@ -388,8 +522,7 @@
  :resource/inspected
  (fn [db [_ id result]]
    (cond-> db
-     (= id (:selected db))
-     (assoc :inspection (assoc result :id id :draft (get-in db [:drafts id]))))))
+     ((in-view db) id) (assoc-in [:inspections id] (assoc result :id id)))))
 
 (rf/reg-event-db
  :draft/keep
@@ -410,11 +543,11 @@
 (rf/reg-event-fx
  :command/done
  (fn [{:keys [db]} [_ command {:keys [error ok]}]]
-   (let [id (:selected db)]
+   (let [id (:resource/id command)]
      (cond
        error {:db (assoc db :toast {:error? true :text error})}
-       ;; e.g. a new commit changes what the open repo's inspector should say
-       (and ok id (= id (:resource/id command))) {:dispatch [:resource/inspect id]}))))
+       ;; e.g. a new commit changes what an inspector with the repo in it should say
+       (and ok ((in-view db) id)) {:dispatch [:resource/inspect id]}))))
 
 (rf/reg-event-db :toast/error (fn [db [_ text]] (assoc db :toast {:error? true :text text})))
 (rf/reg-event-db :toast/dismiss (fn [db _] (assoc db :toast nil)))
@@ -422,7 +555,14 @@
 ;; --- graph views -------------------------------------------------------------
 
 (rf/reg-event-db :saved/restore (fn [db [_ k value]] (assoc db k value)))
-(rf/reg-event-db :graph/add (fn [db [_ from]] (update db :graphs graphs/add from)))
+
+(rf/reg-event-db
+ :graph/add
+ (fn [db [_ from]]
+   (let [after (graphs/add (:graphs db) from)]
+     (cond-> (assoc db :graphs after)
+       (not= after (:graphs db))
+       (update :inspectors inspectors/tie-like (graphs/panel (:id (peek after))) (graphs/panel from))))))
 
 (rf/reg-event-db
  :graph/close
@@ -430,13 +570,14 @@
    (cond-> db
      (spare-graph? db (graphs/panel id))
      (-> (update :graphs (partial filterv #(not= id (:id %))))
+         (update :inspectors inspectors/untie (graphs/panel id))
          (update :workspaces (partial mapv #(desktop/without-panel % (graphs/panel id))))))))
 
 (defn- change-graph
   "A graph view has a number, or the id of what it is about on the map of workspaces."
   [db id f & args]
   (if (string? id)
-    (update-in db [:subviews id] #(apply f (or % (graphs/about id)) args))
+    (update-in db [:subviews id] #(apply f (or % (graphs/subview id)) args))
     (update db :graphs #(apply graphs/change % id f args))))
 
 (defn- reg-change!
@@ -468,6 +609,43 @@
        (:on? changes)
        (assoc :query/retry (:query (graphs/by-id (:rules graph) rule)))))))
 
+;; --- inspectors --------------------------------------------------------------
+
+(defn- source-panels [db] (map first (inspectors/sources (:graphs db))))
+
+(rf/reg-event-fx
+ :inspector/add ; in a window of its own, for what is clicked in `source`
+ (fn [{:keys [db]} [_ source]]
+   (when (some #{source} (source-panels db))
+     (let [all (inspectors/add (:inspectors db) source)]
+       {:db       (assoc db :inspectors all)
+        :dispatch [:panel/detach (inspectors/panel (:id (peek all)))]}))))
+
+(rf/reg-event-db
+ :inspector/tie
+ (fn [db [_ id source on?]]
+   (let [known (source-panels db)]
+     (cond-> db
+       (some #{source} known) (update :inspectors inspectors/tie id source on? known)))))
+
+(rf/reg-event-db
+ :inspector/hold
+ (fn [db [_ id on?]]
+   (if (and on? (get-in db [:shown id])) (update db :held conj id) (update db :held disj id))))
+
+(rf/reg-event-fx
+ :inspector/remove
+ (fn [{:keys [db]} [_ id]]
+   (let [panel (inspectors/panel id)]
+     (when (inspector? db panel)
+       (cond-> {:db (-> db
+                        (update :inspectors (partial filterv #(not= id (:id %))))
+                        (update :shown dissoc id)
+                        (update :held disj id)
+                        (update :workspaces (partial mapv #(desktop/without-panel % panel)))
+                        tidy)}
+         ((:detached db) panel) (assoc :window/close [panel]))))))
+
 ;; --- shared by all graph views -----------------------------------------------
 
 (rf/reg-event-db :filter/search (fn [db [_ text]] (assoc db :search text)))
@@ -475,4 +653,6 @@
 (rf/reg-event-db
  :problems/focus ; picking the same group again lets go of it
  (fn [db [_ focus]]
-   (assoc db :focus (when (not= focus (:focus db)) focus) :search "" :selected nil)))
+   (-> db
+       (assoc :focus (when (not= focus (:focus db)) focus) :search "" :selected nil)
+       tidy)))

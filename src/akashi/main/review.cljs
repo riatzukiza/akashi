@@ -1,7 +1,8 @@
 (ns akashi.main.review
   "A closer look at one thing on GitHub: what was written, and the code it is about.
   Fetched when you select it, never recorded. Bodies are HTML as GitHub rendered it."
-  (:require [akashi.main.github :as github :refer [gh graphql ms parse]]
+  (:require [akashi.main.conversations :as conversations]
+            [akashi.main.github :as github :refer [gh graphql ms parse]]
             [clojure.string :as str]))
 
 (def ^:private said "id author{login} createdAt bodyHTML")
@@ -14,14 +15,14 @@
   (str "query($id:ID!){node(id:$id){... on PullRequest{" said "
      additions deletions changedFiles baseRefName headRefName
      reviewThreads(first:100){nodes{" thread-fields "}}
-     comments(last:50){nodes{" said "}}
-     reviews(last:50){nodes{" said " state}}
+     comments(first:100){pageInfo{hasNextPage endCursor} nodes{" said "}}
+     reviews(first:100){pageInfo{hasNextPage endCursor} nodes{" said " state}}
      commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{
        ... on CheckRun{name conclusion status} ... on StatusContext{context state}}}}}}}}}}"))
 
 (def ^:private node-query
   (str "query($id:ID!){node(id:$id){
-     ... on Issue{" said " comments(last:50){nodes{" said "}}}
+     ... on Issue{" said " comments(first:100){pageInfo{hasNextPage endCursor} nodes{" said "}}}
      ... on IssueComment{" said "}
      ... on PullRequestReview{" said " state comments(first:50){nodes{" said " path line diffHunk}}}
      ... on PullRequestReviewThread{" thread-fields "}
@@ -77,14 +78,22 @@
        (sort-by :at)
        vec))
 
+(defn- whole
+  "`x`, an issue or pull request, with all of what was said there, however much that is."
+  [type {:keys [id comments reviews] :as x}]
+  (.then (js/Promise.all
+          #js [(conversations/all-pages graphql type id :comments {:fields said} comments)
+               (when reviews (conversations/all-pages graphql type id :reviews {:fields (str said " state")} reviews))])
+         (fn [[comments reviews]] (assoc x :comments comments :reviews reviews))))
+
 (defn- check-of [{:keys [name conclusion status context state]}]
   {:name (or name context) :state (words (or (not-empty conclusion) status state))})
 
 (defn- pull [repo number node]
   (.then (js/Promise.all
-          #js [(graphql pull-query {:id node})
+          #js [(.then (graphql pull-query {:id node}) #(whole "PullRequest" (:node %)))
                (gh "api" (str "repos/" repo "/pulls/" number "/files?per_page=100"))])
-         (fn [[{pr :node} files]]
+         (fn [[pr files]]
            {:look {:talk    (into [(comment-of pr)] (talk-of pr))
                    :changes {:additions (:additions pr) :deletions (:deletions pr)
                              :total (:changedFiles pr)
@@ -95,8 +104,8 @@
                                                        :contexts :nodes]))}})))
 
 (defn- written [kind node]
-  (.then (graphql node-query {:id node})
-         (fn [{x :node}]
+  (.then (.then (graphql node-query {:id node}) #(if (= :issue kind) (whole "Issue" (:node %)) (:node %)))
+         (fn [x]
            {:look (cond
                     (= :issue kind)  {:talk (into [(comment-of x)] (talk-of x))}
                     (= :review kind) {:talk    [(comment-of x)]
@@ -114,12 +123,25 @@
             :steps (vec (for [{:keys [number name] :as step} steps]
                           {:number number :name name :state (state step)}))}))))
 
+(defn commit-text
+  "As `git show --stat` has it."
+  [{:keys [sha commit files]}]
+  (let [width (reduce max 0 (map (comp count :filename) files))]
+    (str sha "\n" (get-in commit [:author :name]) ", " (get-in commit [:author :date]) "\n\n" (:message commit) "\n\n"
+         (str/join "\n" (for [{:keys [filename additions deletions]} files
+                              :let [n     (+ additions deletions)
+                                    marks (fn [k c] (str/join (repeat (if (> n 40) (js/Math.ceil (/ (* 40 k) n)) k) c)))]]
+                          (str " " (.padEnd filename width) " | " (.padStart (str n) 4) " " (marks additions "+") (marks deletions "-")))))))
+
 (defn inspect [{:keys [attrs] :resource/keys [kind]}]
   (let [{:github/keys [repo node run alert number advisory file]} attrs
         at    #(str "repos/" repo "/" %)
         field (fn [endpoint jq] (gh "api" (at endpoint) "--jq" jq))]
     (case kind
-      :pull-request (pull repo number node)
+      :pull-request (if node
+                      (pull repo number node)
+                      (.then (field (str "pulls/" number) ".node_id") #(pull repo number (str/trim %))))
+      :commit       (.then (gh "api" (at (str "commits/" (:git/sha attrs)))) (comp commit-text parse))
       (:issue :comment :review :thread) (written kind node)
       :run          (.then (gh "api" (at (str "actions/runs/" run "/jobs?per_page=100")))
                            (fn [json] {:look {:jobs (jobs-of (parse json))}}))

@@ -2,7 +2,7 @@
   "The window's line to the main process, which holds all data. A window only has
   copies of the views it shows, for as long as it shows them."
   (:require [akashi.patch :as patch]
-            [cljs.reader :as reader]
+            [akashi.wire :as wire]
             [reagent.core :as r]))
 
 (defonce ^:private copies (atom {})) ; {feed-id ratom}
@@ -14,8 +14,8 @@
 
 (defn listen! []
   (.onPatches (bridge)
-              (fn [edn]
-                (doseq [[id p] (reader/read-string edn)]
+              (fn [text]
+                (doseq [[id p] (wire/read-text text)]
                   (some-> (@copies id) (swap! patch/patch p))))))
 
 (defn- watch! [query]

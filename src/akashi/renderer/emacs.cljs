@@ -7,6 +7,7 @@
             [akashi.renderer.parts :refer [detach-button]]
             [akashi.renderer.remote :refer [<sub dispatch!]]
             [akashi.renderer.facts :as facts]
+            [akashi.renderer.ties :as ties]
             [akashi.renderer.tiles :as tiles :refer [tool]]
             [akashi.renderer.zoom :as zoom]
             [clojure.string :as str]
@@ -30,7 +31,7 @@
      [tool :trash "Close this buffer" {:class "danger" :on-click #(run! :buffer/close)}]]))
 
 (defn- graph-tool [{:keys [id graph?]}]
-  (when graph? [tool :commit "Show it on the graph" {:on-click #(dispatch! [:resource/select id])}]))
+  (when graph? [tool :commit "Show it on the graph" {:on-click #(dispatch! [:resource/select id :emacs])}]))
 
 (defn- panes
   "What to choose a window by: its frame, and what is in it."
@@ -41,6 +42,7 @@
 (defn- bar [{:keys [all past?]} focus node buffer path zoom!]
   [:header.bar-above
    [tiles/crumbs "Emacs" (first focus) path zoom!]
+   [ties/of-view :emacs]
    (cond
      past? [:p.muted "As it was at this point in time."]
 
@@ -186,6 +188,7 @@
                         :else               "Emacs isn't running here, or its server isn't. M-x server-start starts that.")
           :looks  (cond-> {:contents (<sub [:emacs/contents])
                            :selected (<sub [:selected])
+                           :source   :emacs
                            :noun     ""
                            :nothing  #(nothing (by (:buffer %)) past?)
                            :facts    #(some-> (by (:buffer %)) about)

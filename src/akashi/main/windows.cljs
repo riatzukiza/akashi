@@ -5,8 +5,10 @@
             ["path" :as path]
             ["url" :as url]
             [akashi.graphs :as graphs]
+            [akashi.inspectors :as inspectors]
             [akashi.main.feeds :as feeds]
             [akashi.main.session :as session]
+            [akashi.wire :as wire]
             [cljs.reader :as reader]
             [clojure.string :as str]
             [re-frame.core :as rf]
@@ -22,15 +24,19 @@
 (def ^:private shapes
   {:main      {:title "Akashi" :width 1440 :height 900 :minWidth 960 :minHeight 600}
    :sidebar   {:title "Akashi: Overview" :width 320 :height 900 :minWidth 220 :minHeight 300}
-   :inspector {:title "Akashi: Inspector" :width 440 :height 900 :minWidth 280 :minHeight 300}
    :reader    {:title "Akashi: Closer look" :width 1100 :height 950 :minWidth 420 :minHeight 300}
    :desktop   {:title "Akashi: Workspaces" :width 1000 :height 700 :minWidth 320 :minHeight 240}
    :emacs     {:title "Akashi: Emacs" :width 1100 :height 750 :minWidth 320 :minHeight 240}
+   :documents {:title "Akashi: Documents" :width 1300 :height 900 :minWidth 420 :minHeight 300}
    :activity  {:title "Akashi: Activity" :width 1200 :height 800 :minWidth 320 :minHeight 240}
+   :race      {:title "Akashi: Race to Zero" :width 1200 :height 850 :minWidth 320 :minHeight 300}
+   :layout    {:title "Akashi: Layout" :width 1200 :height 850 :minWidth 520 :minHeight 300}
    :timeline  {:title "Akashi: Timeline" :width 1000 :height 130 :minWidth 400 :minHeight 110}})
 
 (defn- shape [k]
   (or (shapes k)
+      (when-let [id (inspectors/panel->id k)]
+        {:title (str "Akashi: " (inspectors/title id)) :width 440 :height 900 :minWidth 280 :minHeight 300})
       {:title (str "Akashi: Graph " (graphs/panel->id k))
        :width 1200 :height 900 :minWidth 420 :minHeight 300}))
 
@@ -93,8 +99,8 @@
       (.setWindowOpenHandler contents (fn [_] #js {:action "deny"}))
       (.on contents "will-navigate" (fn [^js e] (.preventDefault e)))
       ;; a page that reloads starts without copies, like a new one
-      (.on contents "did-start-navigation"
-           (fn [^js e] (when (and (.-isMainFrame e) (not (.-isSameDocument e))) (feeds/close! id))))
+      ;; Not when it is only about to: what is prevented above starts too, and the page stays
+      (.on contents "did-navigate" #(feeds/close! id))
       (.on contents "render-process-gone" #(feeds/close! id))
       (.on contents "destroyed" #(feeds/close! id))
       (.catch (.loadURL w (str page-url "#" (name k)))
@@ -121,7 +127,7 @@
    (fn [id patches]
      (when-let [^js contents (.fromId webContents id)]
        (when-not (.isDestroyed contents)
-         (.send contents "akashi:patches" (pr-str patches))))))
+         (.send contents "akashi:patches" (wire/write patches))))))
   (handle! "akashi:watch" (fn [window [id query]] (feeds/watch! window id query)))
   (handle! "akashi:unwatch" feeds/unwatch!)
   (handle! "akashi:dispatch"
