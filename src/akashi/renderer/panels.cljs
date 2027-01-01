@@ -4,6 +4,7 @@
   (:require [akashi.inspectors :as inspectors]
             [akashi.renderer.desktop :as desktop]
             [akashi.renderer.activity :as activity]
+            [akashi.renderer.discord :as discord]
             [akashi.renderer.documents :as documents]
             [akashi.renderer.emacs :as emacs]
             [akashi.renderer.editor :refer [editor]]
@@ -148,6 +149,7 @@
    [desktop/section]
    [emacs/section]
    [documents/section]
+   [discord/section]
    [activity/section]
    [race/section]
    [playground/section]
@@ -234,6 +236,11 @@
       (:race :case :solution)
       (when page [[:open (str "Open on racetozero.dev: " page) (cmd :race/open)]])
 
+      (:server :channel :message :attachment)
+      (cond->> [[:open "Open in Discord" (cmd :discord/open)]]
+        (= :attachment kind) (cons [:fetch "Open this file in your browser" (cmd :discord/open-file)])
+        true                 (cons [:read "Show in the Discord view" [:discord/show id]]))
+
       (:site :page)
       (when-let [url (:web/url entity)]
         (cond->> [[:open (str "Open in your browser: " url) (cmd :github/open-link :url url)]]
@@ -266,7 +273,7 @@
 
 (def ^:private has-detail
   #{:file :process :repo :branch :commit :container :window
-    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert :race :case :solution})
+    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert :race :case :solution :message})
 
 (defn- toolbar
   "Every action in one row. Those that need text open a form under it, one at a time.
@@ -560,4 +567,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :emacs emacs/panel :documents documents/panel :activity activity/panel :race race/panel :layout playground/panel :sidebar sidebar :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :documents documents/panel :discord discord/panel :activity activity/panel :race race/panel :layout playground/panel :sidebar sidebar :timeline timeline :reader reader})

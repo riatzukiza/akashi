@@ -9,6 +9,7 @@
             [akashi.main.commands :as commands]
             [akashi.main.conversations :as conversations]
             [akashi.main.deps :as deps]
+            [akashi.main.discord :as discord]
             [akashi.main.docker :as docker]
             [akashi.main.documents :as documents]
             [akashi.main.emacs :as emacs]
@@ -18,6 +19,7 @@
             [akashi.main.github :as github]
             [akashi.main.graphs :as saved]
             [akashi.main.i3 :as i3]
+            [akashi.main.messages :as messages]
             [akashi.main.processes :as processes]
             [akashi.main.race :as race]
             [akashi.main.remote :as remote]
@@ -178,6 +180,8 @@
 
 (defn- start-adapters! []
   (conversations/open! (path/join (.getPath app "userData") "github"))
+  (try (messages/open! (path/join (.getPath app "userData") "discord" "messages.db"))
+       (catch :default e (rf/dispatch [:toast/error (str "What was read from Discord can't be opened: " (ex-message e))])))
   (sync-roots!)
   (reset! pollers
           {:processes (util/poller 4000
@@ -200,6 +204,14 @@
                                      (fn [state detail]
                                        (set-status! :github (cond-> {:state state}
                                                               detail (assoc :detail detail))))))
+           :discord   (util/poller 1000
+                                   #(when (messages/open?)
+                                      (discord/poll!
+                                       (fn [state detail]
+                                         (set-status! :discord (cond-> {:state state}
+                                                                 detail (assoc :detail detail)))))))
+           ;; apart from reading, as the graph takes longer to take it in
+           :messages  (util/poller 10000 discord/record!)
            :race      (util/poller 30000
                                    #(-> (race/poll!)
                                         (.then (fn [] (set-status! :race {:state :ok})))

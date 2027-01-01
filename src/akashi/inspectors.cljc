@@ -32,7 +32,7 @@
   "[panel name] of every view that things can be clicked in."
   [graphs]
   (into (mapv (juxt (comp graphs/panel :id) :name) graphs)
-        [[:sidebar "Overview"] [:desktop "Workspaces"] [:emacs "Emacs"] [:documents "Documents"]
+        [[:sidebar "Overview"] [:desktop "Workspaces"] [:emacs "Emacs"] [:documents "Documents"] [:discord "Discord"]
          [:activity "Activity"] [:race "Race to Zero"] [:layout "Layout"]]))
 
 (defn takes?

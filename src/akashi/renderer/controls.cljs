@@ -139,12 +139,12 @@
 ;; --- kinds -------------------------------------------------------------------
 
 (defn- kinds-shown [graph hidden]
-  (let [documents? (= "documents" graph) ; that has only a few kinds to begin with
-        counts     (<sub [(if documents? :documents/kinds :kind-counts)])]
+  (let [few    ({"documents" :documents/kinds "discord" :discord/kinds} graph) ; these have only a few kinds to begin with
+        counts (<sub [(or few :kind-counts)])]
     [:section
      [:h2 "Show"]
      [:div.actions
-      (for [[label shown] (when-not documents? kinds/presets)
+      (for [[label shown] (when-not few kinds/presets)
             :let [others (remove shown kinds/order)
                   only?  (= hidden (set others))]]
         ^{:key label}
@@ -152,7 +152,7 @@
                   :on-click     #(dispatch! [:graph/hide graph (when-not only? others)])}
          (if only? "Show everything" label)])]
      [:ul.kinds
-      (for [k kinds/order :when (or (not documents?) (contains? counts k))]
+      (for [k kinds/order :when (or (not few) (contains? counts k))]
         ^{:key k}
         [:li
          [:label

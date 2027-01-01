@@ -47,7 +47,10 @@
   "The graph view that has an id and not a number, as it is to begin with. That of all documents
   has no windows to start from but the one you read, and shows everything until you limit it."
   [id]
-  (if (= "documents" id) (assoc (blank id) :name "Documents" :reach nil) (about id)))
+  (case id
+    "documents" (assoc (blank id) :name "Documents" :reach nil)
+    "discord"   (assoc (blank id) :name "Discord")
+    (about id)))
 
 (defn panel
   "What its window is called."
@@ -126,7 +129,7 @@
     ;; have the links from and to a node, see `links`
     [(plain ?x)
      [(get-else $ ?x :resource/kind :none) ?kind]
-     [(contains? #{:person :github-repo :repo :category :site} ?kind) ?hub] [(not ?hub)]]
+     [(contains? #{:person :github-repo :repo :category :site :server :channel :member} ?kind) ?hub] [(not ?hub)]]
     ;; itself, what is linked to it, and what is linked to that. Not by way of what nearly
     ;; everything is linked to, nor from a file to every commit that ever changed it
     [(close ?a ?b) [(identity ?a) ?b]]
@@ -189,6 +192,9 @@
    ["Your open pull requests that wait for you" :color
     (str "[?node :github/yours? true]\n[?node :github/waits-for ?what]\n[(contains? " (pr-str health/authors-move) " ?what)]")]
    ["Open pull requests that can be merged" :color "[?node :github/waits-for \"nobody\"]"]
+   ["Discord: issues and pull requests that were talked about" :color "(link ?edge ?message \"mentions\" ?node)\n[?node :github/number ?n]"]
+   ["Discord: messages about what you select" :only "(link ?edge ?node \"mentions\" ?selected)"]
+   ["Discord: shared files over 1 MB" :color "[?node :discord/size ?size]\n[(> ?size 1000000)]"]
    ["Race to Zero: cases where you hold the record" :color "[?node :resource/kind :case]\n[?node :race/yours? true]"]
    ["Race to Zero: cases where your record was beaten" :color "[?node :race/beaten? true]"]
    ["Race to Zero: your solutions that aren't merged" :color

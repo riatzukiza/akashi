@@ -39,6 +39,11 @@
    :shortcut     {:color "#f5d76e" :size 5  :label "Shortcuts you use"}
    :site         {:color "#a9d6ff" :size 9  :label "Websites"}
    :page         {:color "#6f9fce" :size 4  :label "Web pages"}
+   :server       {:color "#5865f2" :size 12 :label "Discord servers"}
+   :channel      {:color "#8b95f7" :size 8  :label "Discord channels"}
+   :message      {:color "#a3a9d6" :size 4  :label "Discord messages"}
+   :attachment   {:color "#d6a3c9" :size 4  :label "Discord files"}
+   :member       {:color "#c4b5fd" :size 7  :label "Discord members"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def problem-color {:failing "#ff4b4b" :stopped "#c98a2b"})
@@ -47,7 +52,8 @@
   [:directory :file :process :repo :branch :commit :container :image :missing
    :project :package :namespace
    :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert
-   :race :case :solution :category :desktop :window :frame :buffer :layer :elisp :command :shortcut :site :page :note])
+   :race :case :solution :category :desktop :window :frame :buffer :layer :elisp :command :shortcut :site :page
+   :server :channel :message :attachment :member :note])
 
 (def presets
   [["Only dependencies" #{:project :package :namespace}]
@@ -55,4 +61,5 @@
                     :workflow :run :runner :alert}]
    ["Only Race to Zero" #{:race :case :solution :category :issue :pull-request :person}]
    ["Only documents" #{:directory :file :site :page :github-repo :issue :pull-request}]
+   ["Only Discord" #{:server :channel :message :attachment :member :site :page :github-repo :issue :pull-request :commit}]
    ["Only what you use" #{:layer :command :shortcut :desktop}]])

@@ -8,7 +8,7 @@ state.
 
 ## Run it
 
-Needs Node 22.12+, Java 21+, and `git`. Docker is optional, and so is the GitHub
+Needs Node 22.13+, Java 21+, and `git`. Docker is optional, and so is the GitHub
 CLI, `gh`, logged in with `gh auth login`.
 
 ```sh
@@ -349,6 +349,30 @@ inspector opens a file there too.
 
 What is to come, such as documents that are elsewhere, is in `docs/document-view.md`.
 
+## Discord
+
+With the token of a bot in the environment variable `DISCORD_BOT_TOKEN` when Akashi starts, it
+reads what that bot can see on Discord. "Discord" in the sidebar opens a window with the servers
+and channels, the messages of one or of all, and a graph of what they lead to.
+
+- The whole history is read in the background, all channels back in time together, as quickly as
+  Discord allows. It can be stopped at any moment: the next time Akashi goes on from there.
+  After that it asks every minute what is new.
+- The bot needs to be let into a channel, with "Read Message History", and "Message Content
+  Intent" turned on in Discord's developer portal. Without that messages come in empty, so
+  Akashi says so and doesn't begin.
+- On the graph are the servers, channels and threads, and the messages that link to something or
+  have a file, with who wrote them. They are linked to the issues, pull requests, commits,
+  repositories and web pages they mention, also when written like `owner/name#12`. The
+  inspector of a pull request so shows where it was talked about. They come in 250 at a time.
+- All messages, also those without links, can be searched, with the names of files.
+- The text of messages is only in `discord/messages.db` beside the log, which only you can read,
+  and never in the log. The token isn't kept anywhere.
+- Files are not downloaded. Click one to have it opened in your browser.
+- Messages that were changed or deleted after they were read stay as they were. Direct messages
+  aren't read, as Discord has no list of them for bots, nor private threads in which the bot isn't
+  if it may not manage threads.
+
 ## Editing and reviewing
 
 Select a file to edit it in the inspector, or press ⤢ there for a window of its own that
@@ -540,7 +564,7 @@ every solution to those. They are recognised by their remotes, so there is nothi
 ## What is recorded
 
 The log contains file paths, process names, commit subjects and authors, container
-names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states, names of branches and checks, merge rules and user names from GitHub, names and costs from Race to Zero, and your notes, tags and commit messages, in plain
+names, the programs that windows belong to, workspace names and layouts, the modes of what is open in Emacs and how its frames are split, package and namespace names, titles, labels, states, names of branches and checks, merge rules and user names from GitHub, names of servers, channels, members and files on Discord, names and costs from Race to Zero, and your notes, tags and commit messages, in plain
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
