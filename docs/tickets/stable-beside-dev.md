@@ -25,7 +25,7 @@ Built on the branch `stable-daemon`, and not yet reviewed. What is ticked was se
 
 - [ ] After logging in to i3 it runs, without a window in the way.
 - [ ] `pm2 restart akashi-dev` and a change in the checkout leave it alone, and the other way around.
-- [ ] Installing a new version and going back both keep the log. Seen for installing.
+- [x] Installing a new version and going back both keep the log.
 
 ## Constraints
 
