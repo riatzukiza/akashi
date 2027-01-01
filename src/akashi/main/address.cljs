@@ -26,7 +26,8 @@
         (when-not (some #{".." "."} (str/split p #"/"))
           {:kind :file :slug slug :ref ref :path p})))))
 
-(defn picture? [p] (boolean (re-find #"(?i)\.(png|jpe?g|gif|webp|svg|avif|ico|mp4|mov|pdf|zip)$" p)))
+(defn picture? [p] (boolean (re-find #"(?i)\.(png|jpe?g|gif|webp|svg|avif|ico|mp4|mov|zip)$" p)))
+(defn pdf? [p] (boolean (re-find #"(?i)\.pdf$" (str p))))
 (defn decoded [s] (try (js/decodeURIComponent s) (catch :default _ s)))
 
 (defn- github-address
@@ -42,7 +43,7 @@
                  (nil? what)                                      (file-id slug "" "")
                  (and (= "issues" what) a (re-matches #"\d+" a))  (str "issue:" slug "#" a)
                  (and (= "pull" what) a (re-matches #"\d+" a))    (str "pr:" slug "#" a)
-                 (and (#{"blob" "tree"} what) a)
+                 (and (#{"blob" "tree" "raw"} what) a)
                  (let [p (decoded (str/join "/" deeper))]
                    (when-not (picture? p) (file-id slug (decoded a) p))))]
       (when (parse id)

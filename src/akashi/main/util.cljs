@@ -21,16 +21,17 @@
       #(js/clearTimeout @timer))))
 
 (defn exec
-  "Runs a program without a shell, with :input as what it reads, if given. Resolves to stdout.
+  "Runs a program without a shell, with :input as what it reads, if given. Resolves to stdout,
+  and fails if that is over :most characters.
   Doesn't leave the :timeout to execFile: after a pause longer than that, it throws away what
   a program that had finished said, and calls that a success."
   ([program args] (exec program args nil))
-  ([program args {:keys [timeout merge-stderr? env input] :or {timeout 15000}}]
+  ([program args {:keys [timeout merge-stderr? env input most] :or {timeout 15000 most (* 16 1024 1024)}}]
    (js/Promise.
     (fn [resolve reject]
       (let [call-off (atom nil)
             child    (cp/execFile program (clj->js args)
-                                  #js {:maxBuffer (* 16 1024 1024) :env (or env js/process.env)}
+                                  #js {:maxBuffer most :env (or env js/process.env)}
                                   (fn [err stdout stderr]
                                     (@call-off)
                                     (if err

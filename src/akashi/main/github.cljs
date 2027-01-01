@@ -38,11 +38,11 @@
 
 (defonce ^:private token-rejected? (atom false))
 
-(defn gh
+(defn- run-gh
   "An expired token in the environment hides a login that works, so once GitHub
   rejects it, gh's own login is used."
-  [& args]
-  (let [run      #(util/exec "gh" args {:timeout 60000 :env %})
+  [options args]
+  (let [run      #(util/exec "gh" args (assoc options :env %))
         env      js/process.env
         fallback #(run (without-tokens env))]
     (if @token-rejected?
@@ -53,6 +53,9 @@
                          (or (.-GH_TOKEN env) (.-GITHUB_TOKEN env)))
                   (do (reset! token-rejected? true) (fallback))
                   (throw e)))))))
+
+(defn gh [& args] (run-gh {:timeout 60000} args))
+(defn gh-large "The same, for an answer of up to 64 MB." [& args] (run-gh {:timeout 90000 :most (* 64 1024 1024)} args))
 
 (defn parse [json] (js->clj (js/JSON.parse json) :keywordize-keys true))
 

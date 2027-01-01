@@ -20,7 +20,7 @@
 (defn section []
   [:section
    [:h2.with-button [:span.grow "Documents"] [detach-button :documents]]
-   [:p.muted "Read your Markdown files and follow the links between them."]])
+   [:p.muted "Read your Markdown files and PDFs, and follow the links between them."]])
 
 (defn- command! [type id & {:as more}]
   (dispatch! [:command/run (merge {:command/type type :resource/id id} more)]))

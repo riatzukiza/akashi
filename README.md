@@ -319,10 +319,10 @@ repositories, issues and pull requests on GitHub.
 in the middle, what links to it on its left, what it links to on its right. "Read" in the
 inspector opens a file there too.
 
-- It finds all Markdown files in the folders you added, also those the graph has no room for,
+- It finds all Markdown files and PDFs in the folders you added, also those the graph has no room for,
   and looks for changes only while the window is open. What git ignores is left out.
 - Click a link or a neighbour to go there; Alt+Left and Alt+Right go back and forward. Ctrl+K
-  finds a document by the words in its title or path.
+  finds a document by the words in its title or path, for a PDF by those in its path.
 - A link to a file that doesn't exist yet is dashed. Go there to create it.
 - "Edit" opens the editor described below in place of the text.
 - Links to issues, pull requests, files and READMEs on GitHub open here as well, read-only,
@@ -343,9 +343,9 @@ inspector opens a file there too.
   go to it, without cookies or scripts. What can't be shown so and anything on
   your own machine or network opens in your browser, after a question. Pictures from the web are
   not loaded and become links.
-- PDFs up to 40 MB, from the web or in your folders, show as their pages, with text you can
-  select and links that work. Forms and scripts in them do not. Those on GitHub still open in
-  your browser.
+- PDFs up to 40 MB, from the web, on GitHub or in your folders, show as their pages, with text you can
+  select and links that work. Forms and scripts in them do not. One in Git LFS opens in your
+  browser.
 
 What is to come, such as documents that are elsewhere, is in `docs/document-view.md`.
 
