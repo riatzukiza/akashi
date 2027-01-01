@@ -21,7 +21,7 @@
 
 (defn- receive! [window patches]
   (swap! messages conj [window (set (keys patches))])
-  (doseq [[id p] (wire/read-text (wire/write patches))]
+  (doseq [[id p] (let [receive (wire/receiver) got (volatile! nil)] (wire/write! patches #(vreset! got (receive %))) @got)]
     (swap! shown update-in [window id] patch/patch p)))
 
 (defn- stand-in!

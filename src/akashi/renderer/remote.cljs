@@ -13,10 +13,11 @@
 (defn dispatch! [event] (.dispatch (bridge) (pr-str event)))
 
 (defn listen! []
-  (.onPatches (bridge)
-              (fn [text]
-                (doseq [[id p] (wire/read-text text)]
-                  (some-> (@copies id) (swap! patch/patch p))))))
+  (let [receive (wire/receiver)]
+    (.onPatches (bridge)
+                (fn [text]
+                  (doseq [[id p] (receive text)]
+                    (some-> (@copies id) (swap! patch/patch p)))))))
 
 (defn- watch! [query]
   (let [id (swap! last-id inc)

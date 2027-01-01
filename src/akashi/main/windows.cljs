@@ -140,7 +140,7 @@
    (fn [id patches]
      (when-let [^js contents (.fromId webContents id)]
        (when-not (.isDestroyed contents)
-         (.send contents "akashi:patches" (wire/write patches))))))
+         (wire/write! patches #(.send contents "akashi:patches" %))))))
   (handle! "akashi:watch" (fn [window [id query]] (feeds/watch! window id query)))
   (handle! "akashi:unwatch" feeds/unwatch!)
   (handle! "akashi:dispatch"
