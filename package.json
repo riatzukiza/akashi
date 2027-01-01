@@ -10,6 +10,7 @@
     "dev": "node scripts/dev.mjs",
     "start": "electron .",
     "build": "node scripts/pdf.mjs && shadow-cljs release main rebuild renderer",
+    "stable": "node scripts/akashi.mjs install",
     "test": "shadow-cljs compile test && node out/test.js",
     "olympiad": "node scripts/olympiad.mjs",
     "olympiad:app": "node scripts/app.mjs"
@@ -44,6 +45,7 @@
     "d3-hierarchy": "^3.1.3",
     "dompurify": "^3.5.2",
     "graphology": "^0.26.0",
+    "graphql": "^17.2.0",
     "linkedom": "^0.18.15",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",

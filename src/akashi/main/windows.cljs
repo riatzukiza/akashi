@@ -14,6 +14,14 @@
             [re-frame.core :as rf]
             [re-frame.db :as db]))
 
+(def stays?
+  "Whether the app goes on without windows, for what asks for the graph, see api.cljs. It then starts without
+  one as well, and starting it again opens one."
+  (= "1" (.. js/process -env -AKASHI_DAEMON)))
+
+(def ^:private app-name "What windows are called after, to tell two that run apart."
+  (or (not-empty (.. js/process -env -AKASHI_NAME)) "Akashi"))
+
 (defonce ^:private windows (atom {})) ; :main or the panel it shows, to BrowserWindow
 
 (def ^:private page-url
@@ -62,17 +70,19 @@
 
 (defn- closed! [k]
   (swap! windows dissoc k)
-  (if (= :main k)
-    (.quit app) ; panels are no use without the graph
-    (rf/dispatch [:panel/attach k])))
+  (cond
+    (not= :main k) (rf/dispatch [:panel/attach k])
+    stays?         (doseq [^js w (vals @windows)] (.close w)) ; panels are no use without the graph
+    :else          (.quit app)))
 
 (defn- keep-drafts!
-  "Closing the main window ends the app, and with it what was typed but not saved."
+  "Closing the main window ends the app, and with it what was typed but not saved. An app that
+  stays still has it, until it ends."
   [^js w ^js e]
   (when-let [ids (seq (keys (:drafts @db/app-db)))]
     (when (zero? (.showMessageBoxSync
                   dialog w
-                  #js {:type "warning" :buttons #js ["Cancel" "Discard and quit"]
+                  #js {:type "warning" :buttons #js ["Cancel" (if stays? "Close anyway" "Discard and quit")]
                        :defaultId 0 :cancelId 0
                        :message (str "Unsaved changes in "
                                      (str/join ", " (map #(path/basename %) ids)))}))
@@ -103,7 +113,7 @@
     (do (when (.isMinimized w) (.restore w))
         (.focus w))
     (let [w (BrowserWindow.
-             (clj->js (assoc (shape k)
+             (clj->js (assoc (update (shape k) :title str/replace-first "Akashi" app-name)
                              :backgroundColor "#12161c"
                              :webPreferences {:preload          (path/join js/__dirname "preload.js")
                                               :contextIsolation true

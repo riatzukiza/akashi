@@ -83,6 +83,11 @@
 
 ;; --- asking ------------------------------------------------------------------
 
+(def hubs
+  "Kinds that nearly everything is linked to, so that a way through them says little. The rule
+  `plain` has them as well."
+  #{:person :github-repo :repo :category :site :server :channel :member})
+
 (def vocabulary
   "Rules any query can use, besides all that DataScript offers."
   '[;; the text of an attribute matches a pattern, whatever the case
