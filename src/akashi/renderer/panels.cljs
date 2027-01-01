@@ -4,6 +4,7 @@
   (:require [akashi.inspectors :as inspectors]
             [akashi.renderer.desktop :as desktop]
             [akashi.renderer.activity :as activity]
+            [akashi.renderer.documents :as documents]
             [akashi.renderer.emacs :as emacs]
             [akashi.renderer.editor :refer [editor]]
             [akashi.renderer.facts :as facts]
@@ -146,6 +147,7 @@
    [problems]
    [desktop/section]
    [emacs/section]
+   [documents/section]
    [activity/section]
    [race/section]
    [playground/section]
@@ -183,7 +185,7 @@
   "What can be done to it, as [icon label command], [icon label event], or
   [icon label form] with the keyword of one of the `forms`."
   [{:resource/keys [id kind label] :docker/keys [status] :git/keys [current?]
-    :process/keys [zombie?] :github/keys [url] page :race/url} emacs?]
+    :process/keys [zombie?] :github/keys [url] page :race/url :as entity} emacs?]
   (let [cmd (fn [type & {:as more}] (merge {:command/type type :resource/id id} more))]
     (case kind
       (:file :directory)
@@ -191,7 +193,8 @@
                 [:edit "Rename" :rename]
                 [:trash "Move to trash" (cmd :file/trash)]]
         (and emacs? (= :file kind)) (cons [:buffer "Open in Emacs" (cmd :file/edit)])
-        true                        (cons [:open "Open" (cmd :file/open)]))
+        true                        (cons [:open "Open" (cmd :file/open)])
+        (re-find #"(?i)\.(md|markdown|mdx)$" label) (cons [:read "Read, and follow its links" [:document/open id]]))
 
       :buffer
       [[:eye "Show it in Emacs" [:emacs/show id]]
@@ -225,10 +228,16 @@
 
       (:commit :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert)
       (when url
-        [[:open (str "Open on GitHub: " url) (cmd :github/open)]])
+        (cond->> [[:open (str "Open on GitHub: " url) (cmd :github/open)]]
+          (#{:issue :pull-request} kind) (cons [:read "Read, and follow its links" [:document/open id]])))
 
       (:race :case :solution)
       (when page [[:open (str "Open on racetozero.dev: " page) (cmd :race/open)]])
+
+      (:site :page)
+      (when-let [url (:web/url entity)]
+        (cond->> [[:open (str "Open in your browser: " url) (cmd :github/open-link :url url)]]
+          (= :page kind) (cons [:read "Read, and follow its links" [:document/open id]])))
 
       :desktop
       [[:eye "Go there" [:desktop/show label]]]
@@ -421,7 +430,7 @@
       (not= id (:id found))   [:p.muted {:role "status"} "Loading…"]
       error                   [:p.problem error]
       (and text version (not read-only) (not= who owner))
-      [:p.muted (str "It is open to edit in " (inspectors/title owner) ".")]
+      [:p.muted (str "It is open to edit in " (if (= :documents owner) "Documents" (inspectors/title owner)) ".")]
       look                    ^{:key id} [review/look id look]
       (and text (or version read-only))
       [editor {:id id :name (or path file label) :text text :version version
@@ -485,7 +494,7 @@
 ;; --- in a window of its own: a closer look ------------------------------------
 
 (defn- reader []
-  (let [{:keys [live? entity problem]} (<sub [:inspector :reader])
+  (let [{:keys [live? entity problem editor]} (<sub [:inspector :reader])
         {:resource/keys [kind]} entity]
     [:aside.reader
      (if-not (and kind live? (has-detail kind))
@@ -501,7 +510,7 @@
                {:on-click #(command! {:command/type :github/open :resource/id (:resource/id entity)})}])]
            (when problem [problem-line problem])
            [fact-chips said]]
-          [:div.detail [detail :reader :reader entity]]]))]))
+          [:div.detail [detail :reader (or editor :reader) entity]]]))]))
 
 ;; --- bottom: time ------------------------------------------------------------
 
@@ -551,4 +560,4 @@
        [:p "Add a folder to see its files and repositories, and which processes and containers use them."]
        [:button.primary {:on-click #(command! {:command/type :workspace/add-root})} "Add folder…"]])))
 
-(def panels {:desktop desktop/panel :emacs emacs/panel :activity activity/panel :race race/panel :layout playground/panel :sidebar sidebar :timeline timeline :reader reader})
+(def panels {:desktop desktop/panel :emacs emacs/panel :documents documents/panel :activity activity/panel :race race/panel :layout playground/panel :sidebar sidebar :timeline timeline :reader reader})

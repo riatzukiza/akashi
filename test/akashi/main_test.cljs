@@ -12,9 +12,11 @@
             [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.log :as log]
+            [akashi.main.markdown :as markdown]
             [akashi.main.mounts :as mounts]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
+            [akashi.markdown :as reading]
             [akashi.main.util :as util]
             [cljs.test :refer [async deftest is testing]]
             [clojure.string :as str]))
@@ -627,3 +629,63 @@
            (disj (:edges (store/resource (id "b.cljs"))) ["defined in" (files/file-id (path/join root "b.cljs"))]))
         "the macros needing b is no circle")
     (rm dir)))
+
+(deftest links-in-markdown-are-read
+  (is (= ["b.md" "x y.png" "s.svg" "c.md" "ref.md#x" "a_(b).md" "d(.md"]
+         (:urls (reading/links (str "[a](b.md \"title\") ![i](<x y.png>) [![s](s.svg)](c.md) `[n](no.md)`\n\n"
+                             "```\n[n](no.md)\n```\n\n[r]: ref.md#x\n\n[p](a_(b).md) [e](d\\(.md) [again](b.md)\n"))))))
+
+(deftest links-in-markdown-lead-somewhere
+  (let [dir   (tmp) repo (path/join dir "repo") p (path/join repo "docs/a.md")
+        file  #(files/file-id (path/join repo %))
+        links (fn [text] (fs/writeFileSync p text) (:ids (markdown/targets dir p files/file-id)))]
+    (fs/mkdirSync (path/join repo "docs") #js {:recursive true})
+    (fs/mkdirSync (path/join repo ".git"))
+    (is (= #{(file "docs/b.md") (file "src") (file "docs/x y.md")}
+           (links "[b](b.md#part) [src](../src/) [x](x%20y.md) [self](a.md) [here](#part)")))
+    (is (= #{(file "top.md") (file "docs/b.md")}
+           (links (str "[top](/top.md) [whole path](" repo "/docs/b.md)"))))
+    (is (= #{"github:o/n" "pr:o/n#8" "issue:o/n#7" "pr:o/n#7" "github-file:o/n@main:a.md"}
+           (links (str "[r](https://github.com/O/n) [p](https://github.com/o/n/pull/8/files#x) "
+                       "https://github.com/o/n/issues/7. [f](https://github.com/o/n/blob/main/a.md)"))))
+    (is (= #{"web:https://example.org/a.md"} (links "[w](https://example.org/a.md) [m](mailto:a@b.org) me@b.org www.b.org [bad](//b.org/x)")))
+    (is (nil? (markdown/targets dir (path/join repo "a.txt") files/file-id)))
+    (fs/symlinkSync p (path/join repo "link.md"))
+    (is (nil? (markdown/targets dir (path/join repo "link.md") files/file-id)))
+    (rm dir)))
+
+(deftest wiki-links-are-read
+  (is (= {:urls ["u.md"] :names ["One" "two words" "a/b" "pic.png" "cell"]}
+         (reading/links (str "[[One]] [[two words#part|shown]] [[a/b]] ![[pic.png]] [[#here]] [[one two]](u.md) `[[x y]]`\n\n"
+                              "```clojure\n(let [[a b] c] [[d]])\n```\n\n|a|b|\n|-|-|\n|[[cell\\|text]]|c|\n")))))
+
+(deftest wiki-links-mean-the-closest-file
+  (let [index (markdown/by-name ["/w/a/note.md" "/w/b/Note.md" "/w/b/c/x.md" "/w/pic.png" "/w/note.txt"])
+        from  (partial markdown/named index)]
+    (is (= "/w/a/note.md" (from "/w/a/x.md" "note")))
+    (is (= "/w/b/Note.md" (from "/w/b/c/x.md" "NOTE")))
+    (is (= "/w/b/Note.md" (from "/w/a/x.md" "b/note")))
+    (is (= "/w/a/note.md" (from "/w/a/x.md" "note.md")))
+    (is (= "/w/pic.png" (from "/w/a/x.md" "pic.png")))
+    (is (nil? (from "/w/a/x.md" "pic")))
+    (is (nil? (from "/w/a/x.md" "other/note")))))
+
+(deftest wiki-links-follow-the-files
+  (async done
+    (let [dir    (tmp) root (with-store dir)
+          id     #(files/file-id (path/join root %))
+          write! (fn [p text] (fs/writeFileSync (path/join root p) text))
+          links  (fn [] (into #{} (keep (fn [[rel to]] (when (= "links to" rel) to)))
+                              (:edges (store/resource (id "a.md")))))
+          shows  (fn [expected]
+                   (.then (until 5000 #(= expected (links))) (fn [_] (is (= expected (links))))))]
+      (write! "a.md" "[[b]] [[later]] [c](c.md)")
+      (write! "b.md" "")
+      (files/sync-roots! (path/join dir "private") (fn [_ _]))
+      (-> (shows #{(id "b.md") (id "c.md")})
+          (.then (fn [] (write! "later.md" "") (shows #{(id "b.md") (id "c.md") (id "later.md")})))
+          (.then (fn [] (fs/unlinkSync (path/join root "b.md")) (shows #{(id "c.md") (id "later.md")})))
+          (.then (fn [] (write! "a.md" "[[later]]") (shows #{(id "later.md")})))
+          (.then (fn [] (write! "a.md" "") (shows #{})))
+          (.catch #(is (nil? %)))
+          (.finally (fn [] (files/stop!) (rm dir) (done)))))))

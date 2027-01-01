@@ -10,6 +10,7 @@
             [akashi.main.conversations :as conversations]
             [akashi.main.deps :as deps]
             [akashi.main.docker :as docker]
+            [akashi.main.documents :as documents]
             [akashi.main.emacs :as emacs]
             [akashi.main.feeds :as feeds]
             [akashi.main.files :as files]
@@ -19,6 +20,7 @@
             [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
             [akashi.main.race :as race]
+            [akashi.main.remote :as remote]
             [akashi.main.session :as session]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
@@ -62,7 +64,7 @@
    :reveal (fn [p] (.showItemInFolder shell p))
    :trash  (fn [p] (.trashItem shell p))})
 
-(defn- after-command! [{:command/keys [type]}]
+(defn- after-command! [{:command/keys [type] :resource/keys [id]}]
   (case (namespace type)
     "workspace" (sync-roots!)
     "process"   (poke! :processes)
@@ -71,7 +73,8 @@
     "window"    (poke! :i3)
     "buffer"    (poke! :emacs)
     "activity"  (rf/dispatch [:activity/forgotten])
-    "file"      (when (= :file/edit type) (poke! :emacs))
+    ("file" "document") (do (when (= :file/edit type) (poke! :emacs))
+                            (some-> (documents/id->path id) documents/look!))
     nil))
 
 (rf/reg-fx
@@ -104,6 +107,38 @@
   (-> promise
       (.then #(poke! :i3))
       (.catch #(rf/dispatch [:toast/error (str "i3 didn't do that: " (ex-message %))]))))
+
+(rf/reg-fx
+ :document/land
+ (fn [{:keys [id on-result]}]
+   (if-let [id (documents/landing id)]
+     (do (documents/look! (documents/id->path id))
+         (rf/dispatch (conj on-result id)))
+     (rf/dispatch [:toast/error "This can't be shown here. Your browser may open it."]))))
+
+(rf/reg-fx
+ :document/fetch ; one that is elsewhere
+ (fn [{:keys [id on-result]}]
+   (-> (remote/fetch id)
+       (.catch (fn [e] {:error (ex-message e)}))
+       (.then #(rf/dispatch (conj on-result (dissoc % :about)))))))
+
+(rf/reg-fx :document/scan (fn [_] (poke! :documents)))
+
+(defonce ^:private documents-read (atom 0)) ; when they last were
+
+(defn- follow-documents!
+  "Closely while someone looks at them, and now and then for the graph."
+  []
+  (when (or (contains? (:detached @db/app-db) :documents)
+            (< 60000 (- (js/Date.now) @documents-read)))
+    (reset! documents-read (js/Date.now))
+    (.then (documents/scan!)
+           (fn [changed]
+             ;; the watchers come first, or what they report would go from us to them each time
+             (when (< 30 (js/process.uptime)) (documents/record!))
+             (when-let [id (session/document @db/app-db)]
+               (when (changed (documents/id->path id)) (rf/dispatch [:resource/inspect id])))))))
 
 (rf/reg-fx :desktop/send (fn [commands] (or-toast! (i3/send! commands))))
 (rf/reg-fx :desktop/rename
@@ -159,6 +194,7 @@
                                   :on-change #(rf/dispatch [:desktop/seen %])})
            :emacs     (util/poller 3000 #(emacs/poll! (fn [live] (rf/dispatch [:emacs/seen live]))))
            :activity  (util/poller 5000 learn!)
+           :documents (util/poller 4000 follow-documents!)
            :github    (util/poller 5000
                                    #(github/poll!
                                      (fn [state detail]

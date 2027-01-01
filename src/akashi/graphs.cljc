@@ -43,6 +43,12 @@
   [id]
   (assoc (blank id) :reach 2))
 
+(defn subview
+  "The graph view that has an id and not a number, as it is to begin with. That of all documents
+  has no windows to start from but the one you read, and shows everything until you limit it."
+  [id]
+  (if (= "documents" id) (assoc (blank id) :name "Documents" :reach nil) (about id)))
+
 (defn panel
   "What its window is called."
   [id]
@@ -167,6 +173,9 @@
     "(or [(ground ?selected) ?node]\n    (inside ?node ?selected))"]
    ["Files changed in the last day" :color "(recent ?node :file/modified 24)"]
    ["Files over 100 KB" :color "[?node :file/size ?size]\n[(> ?size 100000)]"]
+   ["Files that Markdown files link to" :color "(link ?edge ?from \"links to\" ?node)"]
+   ["Web pages that files link to" :color "[?node :resource/kind :page]"]
+   ["All that links to a website" :color "[?site :resource/label \"arxiv.org\"]\n(link ?in ?page \"in\" ?site)\n(link ?edge ?node \"links to\" ?page)"]
    ["Files by path" :hide "(has ?node :file/path \"/test/\")"]
    ["Clones that are behind their default branch" :color "[?node :resource/kind :repo]\n[?node :git/behind-default ?behind]\n[(> ?behind 0)]"]
    ["Clones that GitHub has newer commits for" :color "[?node :git/out-of-date? true]"]

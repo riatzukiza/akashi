@@ -14,14 +14,18 @@
 
 ;; --- what people wrote -------------------------------------------------------
 
-(defn- clean
+(defn clean
   "GitHub sanitized it already, but it is still what strangers wrote. Pictures would be
-  loaded from elsewhere, so they become links."
+  loaded from elsewhere, so they become links. An id could pass for one of ours, so it
+  becomes data-part."
   [html]
   (let [^js box (.sanitize DOMPurify html
                            #js {:RETURN_DOM true
                                 :FORBID_TAGS #js ["style" "svg" "form" "button" "iframe" "video" "audio" "source"]
-                                :FORBID_ATTR #js ["style" "id"]})]
+                                :FORBID_ATTR #js ["style"]})]
+    (doseq [^js el (array-seq (.querySelectorAll box "[id]"))]
+      (.setAttribute el "data-part" (.-id el))
+      (.removeAttribute el "id"))
     (doseq [^js img (array-seq (.querySelectorAll box "img"))]
       (let [alt (.getAttribute img "alt")
             in-link? (.closest img "a")
@@ -233,8 +237,8 @@
      (for [c talk] ^{:key (:id c)} [said id c])
      (for [t threads] ^{:key (:id t)} [thread id (assoc t :alone? alone?) true])]))
 
-(defn- pull-request [{:keys [files]}]
-  (let [tab (r/atom (if (seq files) :files :talk))]
+(defn- pull-request [{:keys [files tab]}]
+  (let [tab (r/atom (or tab (if (seq files) :files :talk)))]
     (fn [{:keys [talk files changes threads checks] :as look} id]
       [:div.review
        [:div.tabs {:role "tablist"}

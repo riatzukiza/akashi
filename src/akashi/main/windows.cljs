@@ -27,6 +27,7 @@
    :reader    {:title "Akashi: Closer look" :width 1100 :height 950 :minWidth 420 :minHeight 300}
    :desktop   {:title "Akashi: Workspaces" :width 1000 :height 700 :minWidth 320 :minHeight 240}
    :emacs     {:title "Akashi: Emacs" :width 1100 :height 750 :minWidth 320 :minHeight 240}
+   :documents {:title "Akashi: Documents" :width 1300 :height 900 :minWidth 420 :minHeight 300}
    :activity  {:title "Akashi: Activity" :width 1200 :height 800 :minWidth 320 :minHeight 240}
    :race      {:title "Akashi: Race to Zero" :width 1200 :height 850 :minWidth 320 :minHeight 300}
    :layout    {:title "Akashi: Layout" :width 1200 :height 850 :minWidth 520 :minHeight 300}

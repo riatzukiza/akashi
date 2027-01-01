@@ -301,6 +301,54 @@ is needed.
 - **Namespaces** are Clojure and ClojureScript files, linked to the namespaces and
   packages they require. Macros are a separate link, "uses macros from". Clojure's and ClojureScript's own are left out.
 
+## Links in Markdown
+
+A Markdown file points at what it links to: other files and folders, pictures, and
+repositories, issues and pull requests on GitHub.
+
+- Only what is on the graph is drawn. A link to a file that doesn't exist yet shows once it does.
+- A path that starts with `/` is looked up from the top of the repository, as on GitHub.
+- `[[Wiki links]]` are looked up by name among all files in the folder you added, whatever the
+  case; `[[folder/name]]`, `[[name#heading]]` and `[[name|text]]` work too. If several files have
+  the name, it is the closest one.
+- Links in code are left out, as are files over 1 MB and those git ignores.
+
+## Documents
+
+"Documents" in the sidebar opens a window to read Markdown files in and move through them: one
+in the middle, what links to it on its left, what it links to on its right. "Read" in the
+inspector opens a file there too.
+
+- It finds all Markdown files in the folders you added, also those the graph has no room for,
+  and looks for changes only while the window is open. What git ignores is left out.
+- Click a link or a neighbour to go there; Alt+Left and Alt+Right go back and forward. Ctrl+K
+  finds a document by the words in its title or path.
+- A link to a file that doesn't exist yet is dashed. Go there to create it.
+- "Edit" opens the editor described below in place of the text.
+- Links to issues, pull requests, files and READMEs on GitHub open here as well, read-only,
+  with the links in them and your own files that link to them. They are fetched through `gh`
+  when you go there, asked for again after two minutes, and never recorded. Paste an address
+  into the search, or type `owner/name` or `owner/name#12`, to go to one.
+- What links to the document and what it links to is drawn as a graph around it, with the links
+  among those. Point at one to see what it is linked to, or click it to go there. The toolbar
+  also has the graph of all documents, with the open one lit up, and plain lists.
+- Websites and their pages are on the graph as soon as a Markdown file links to them, in every
+  graph view, as are the files, issues and repositories on GitHub that one links to. Their
+  addresses go in the log, but not those with a key in them. Nothing is fetched for it, and
+  which pages you read isn't recorded.
+- A link to a file on GitHub that you have a copy of, in a repository in a folder you added,
+  opens your copy, which may differ. The toolbar goes from one to the other. Links to another
+  branch or an old version open that.
+- Web pages open here too, as only the part that is there to be read. One is fetched when you
+  go to it, without cookies or scripts. What can't be shown so and anything on
+  your own machine or network opens in your browser, after a question. Pictures from the web are
+  not loaded and become links.
+- PDFs up to 40 MB, from the web or in your folders, show as their pages, with text you can
+  select and links that work. Forms and scripts in them do not. Those on GitHub still open in
+  your browser.
+
+What is to come, such as documents that are elsewhere, is in `docs/document-view.md`.
+
 ## Editing and reviewing
 
 Select a file to edit it in the inspector, or press ⤢ there for a window of its own that

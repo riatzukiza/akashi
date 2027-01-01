@@ -3,7 +3,7 @@
   moment on the timeline, the selection, the filters. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :window/look, :desktop/send, :desktop/rename, :desktop/gather and
+  :window/open, :window/close, :window/look, :document/land, :document/fetch, :document/scan, :desktop/send, :desktop/rename, :desktop/gather and
   :emacs/act, :activity/record and :activity/forget, are registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
@@ -38,6 +38,7 @@
     :workspaces/open :workspaces/close
     :desktop/show :window/look :window/focus :window/move :window/layout :window/float
     :emacs/go :emacs/show :emacs/split :emacs/unsplit
+    :document/open :document/choose :document/step :document/edit
     :activity/record})
 
 (def ^:private stride 1000)
@@ -140,6 +141,8 @@
    :workspaces   []      ; those remembered, see desktop.cljc
    :desktop      nil     ; the workspaces i3 shows right now, nil without i3
    :emacs        nil     ; {:all frames :buffers [...] :version}, see emacs.cljc, nil when it isn't running
+   :documents    {:trail [] :at -1 :visit 0} ; where you went in the view of documents, as {:id :part}, and which
+                         ; of those it shows, how many times you went anywhere, :remote, what was fetched of one that is elsewhere, and :editing?
    :recording    {:on? false} ; whether what you do is recorded, kept for the next time
    :activity     (sorted-map) ; {n entry}, the last ones, see activity.cljc
    :usage        nil     ; what is used of Spacemacs, as activity/report has it
@@ -187,9 +190,10 @@
 (rf/reg-event-fx
  :panel/detach
  (fn [{:keys [db]} [_ panel]]
-   (when (or (#{:sidebar :timeline :reader :desktop :emacs :activity :race :layout} panel)
+   (when (or (#{:sidebar :timeline :reader :desktop :emacs :documents :activity :race :layout} panel)
              (inspector? db panel) (spare-graph? db panel))
-     {:db (update db :detached conj panel) :window/open panel})))
+     (cond-> {:db (update db :detached conj panel) :window/open panel}
+       (= :documents panel) (assoc :document/scan true)))))
 
 (defn- forget-views [subviews gone?] (into {} (remove (comp gone? key)) subviews))
 (defn- of-emacs? [id] (boolean (re-find #"^(frame:|pane:|buffer:|con:Frame )" id)))
@@ -203,6 +207,7 @@
  (fn [db [_ panel]]
    (-> db
        (update :detached disj panel)
+       (cond-> (= :documents panel) (assoc-in [:documents :editing?] false))
        ;; filters set on a map are for as long as that is open
        (cond-> (#{:desktop :emacs} panel)
          (update :subviews forget-views #(= (= :emacs panel) (of-emacs? %)))))))
@@ -412,12 +417,75 @@
    (let [{:keys [events cursor]} db]
      {:fx [[:graph/forget] [:graph/show [(or events []) (or cursor (count events))]]]})))
 
+;; --- documents ---------------------------------------------------------------
+
+(defn document
+  "The id of the one that is shown."
+  [{{:keys [trail at]} :documents}]
+  (:id (get trail at)))
+
+(def ^:private longest-trail 100)
+(declare tidy)
+
+(rf/reg-event-fx
+ :document/open ; and maybe the heading to go to
+ (fn [_ [_ id part]]
+   (when (string? id)
+     {:document/land {:id id :on-result [:document/landed (when (string? part) part)]}
+      :dispatch      [:panel/detach :documents]}))) ; or to the front, if it is open
+
+(rf/reg-event-fx
+ :document/landed ; what you had gone back from is forgotten, as in a browser
+ (fn [{:keys [db]} [_ part id]]
+   (let [stay? (= id (document db))]
+     {:db       (tidy (update db :documents
+                              (fn [{:keys [trail at visit] :or {trail [] at -1 visit 0} :as documents}]
+                                (let [kept  (subvec trail 0 (if stay? at (inc at)))
+                                      trail (vec (take-last longest-trail (conj kept {:id id :part part})))]
+                                  (cond-> (assoc documents :trail trail :at (dec (count trail)) :visit (inc visit))
+                                    (not stay?) (assoc :editing? false))))))
+      :dispatch [:document/read id]})))
+
+(defn- elsewhere? [id] (boolean (re-find #"^(issue|pr|github-file|web):" id)))
+
+(rf/reg-event-fx
+ :document/read ; what is elsewhere is kept apart from what an inspector shows of it
+ (fn [{:keys [db]} [_ id]]
+   (if (elsewhere? id)
+     {:db             (update-in db [:documents :remote] #(when (= id (:id %)) %))
+      :document/fetch {:id id :on-result [:document/fetched id]}}
+     {:dispatch [:resource/inspect id]})))
+
+(rf/reg-event-db
+ :document/fetched
+ (fn [db [_ id found]]
+   (cond-> db (= id (document db)) (assoc-in [:documents :remote] (assoc found :id id)))))
+
+(rf/reg-event-fx
+ :document/step ; back or forward by `n`
+ (fn [{:keys [db]} [_ n]]
+   (let [{:keys [trail at]} (:documents db) to (+ at n)]
+     (when-let [{:keys [id]} (when (not= to at) (get trail to))]
+       {:db       (tidy (update db :documents #(-> % (assoc :at to :editing? false) (update :visit inc))))
+        :dispatch [:document/read id]}))))
+
+(rf/reg-event-fx
+ :document/choose ; on the graph of documents: also goes there, if it is one
+ (fn [{:keys [db]} [_ id]]
+   (let [to (cond (nil? id) nil
+                  (str/starts-with? id "github:") (str "github-file:" (subs id (count "github:")) "@:")
+                  :else id)]
+     (cond-> {:fx [[:dispatch [:resource/select id :documents]]]}
+       (and to (nil? (:linking db))) (update :fx conj [:dispatch [:document/open to]])))))
+
+(rf/reg-event-db :document/edit (fn [db [_ on?]] (assoc-in db [:documents :editing?] (boolean on?))))
+
 ;; --- selection ---------------------------------------------------------------
 
 (defn- in-view
-  "Ids of what is selected or in an inspector, of which there is live detail."
-  [{:keys [selected shown]}]
-  (into #{} (remove nil?) (cons selected (vals shown))))
+  "Ids of what is selected, in an inspector or read as a document, of which there is live detail."
+  [{:keys [selected shown] :as db}]
+  (into #{} (remove nil?) (list* selected (document db) (vals shown))))
 
 (defn- tidy [db] (update db :inspections select-keys (in-view db)))
 
@@ -509,7 +577,7 @@
   "A graph view has a number, or the id of what it is about on the map of workspaces."
   [db id f & args]
   (if (string? id)
-    (update-in db [:subviews id] #(apply f (or % (graphs/about id)) args))
+    (update-in db [:subviews id] #(apply f (or % (graphs/subview id)) args))
     (update db :graphs #(apply graphs/change % id f args))))
 
 (defn- reg-change!

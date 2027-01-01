@@ -38,3 +38,23 @@
     (is (= [["see" false "c"] ["in" true "b"] ["like" true "a"] ["in" false "c"]]
            (map (juxt :rel :out? (comp :id :other)) (views/links db (index/build db) "a"))))
     (is (empty? (views/links db (index/build db) "z")))))
+
+(deftest the-graph-of-documents
+  (let [edges {"1" {:from "a" :rel "links to" :to "web:x"} "2" {:from "web:x" :rel "in" :to "site:x"}
+               "3" {:from "a" :rel "in" :to "dir"} "4" {:from "p" :rel "child of" :to "q"} "5" {:from "z" :rel "in" :to "dir"}}]
+    (is (= #{"a" "web:x" "site:x" "dir"} (views/with-homes (views/linked-documents edges) edges)))))
+
+(deftest documents-around-one
+  (let [db (projection/replay
+            projection/empty-db
+            (for [[id edges] {"a:1" [["links to" "git:x"] ["in" "dir:"]] "a:2" [["links to" "own:x"]] "git:x" [["copied to" "own:x"]]
+                              "own:x" [["links to" "b:1"]] "b:1" [["links to" "b:2"]] "b:2" [] "dir:" []}]
+              {:event/type :resource/observed :event/at 1
+               :event/data {:resource/id id :resource/kind :file :resource/label id :attrs {} :edges (set edges)}}))]
+    (is (= #{"own:x" "git:x" "a:1" "a:2" "b:1"} (:nodes (views/around-document db "own:x"))) "also by way of its copy on GitHub")
+    (is (= 4 (count (:edges (views/around-document db "own:x")))))
+    (is (nil? (views/around-document db "dir:")))
+    (is (= #{"dir:"} (:nodes (views/lit-documents db "dir:"))) "one without links is still there")
+    (is (nil? (views/lit-documents db nil)))
+    (is (= #{"own:x" "git:x" "a:1" "a:2" "b:1" "b:2"} (views/documents-within db "own:x" 2)))
+    (is (= #{"b:2" "b:1"} (views/documents-within db "b:2" 1)))))

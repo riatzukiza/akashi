@@ -9,7 +9,9 @@
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.inspectors :as inspectors]
+            [akashi.main.documents :as documents]
             [akashi.main.index :as index]
+            [akashi.main.remote :as remote]
             [akashi.main.session :as session]
             [akashi.patch :as patch]
             [akashi.projection :as projection]
@@ -30,6 +32,7 @@
     :inspector :inspectors :inspection :timeline :linking :toast :detached
     :workspaces/list :workspaces/map :workspaces/contents :look
     :emacs/summary :emacs/map :emacs/contents
+    :documents/view :documents/remote :documents/found :documents/picture :documents/pdf :documents/kinds
     :recording :activity :activity/chains :activity/hot :usage
     :race/board :race/totals})
 
@@ -134,7 +137,7 @@
 ;; --- app-db ------------------------------------------------------------------
 
 (doseq [k [:events :cursor :status :selected :inspections :drafts :shown :held :linking
-           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :recording :activity :usage :look]]
+           :search :focus :toast :detached :subviews :workspaces :desktop :emacs :documents :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
 (rf/reg-sub :earliest :<- [:events] (fn [events _] (projection/earliest events)))
@@ -236,6 +239,33 @@
       (let [db @session/graph]
         (into {} (keep (fn [id] (when-let [c (contents/of-window db id)] [id c]))) @ids))))))
 
+;; --- documents ---------------------------------------------------------------
+
+(rf/reg-sub-raw
+ :documents/view ; the one shown with what it is linked to, and where you came from
+ (fn [_ _]
+   (let [page (reaction (let [{:keys [trail at]} @(rf/subscribe [:documents])]
+                          (some->> (:id (get trail at)) (documents/page @documents/library))))
+         among (reaction (some->> @page (documents/among @documents/library)))]
+     (reaction
+      (let [{:keys [trail at visit editing?]} @(rf/subscribe [:documents])
+            {:keys [id] :as shown} @page]
+        {:page     shown
+         :among    @among
+         :known    (let [nodes @(rf/subscribe [:nodes-by-id])] (some #(when (contains? nodes %) %) [id (some-> id remote/on-graph)]))
+         :part     (:part (get trail at))
+         :visit    visit
+         :editing? (boolean editing?)
+         :trail    (mapv #(documents/label (:id %)) trail)
+         :at       at
+         :ready?   (some? @documents/library)
+         :progress @documents/progress})))))
+
+(rf/reg-sub :documents/remote :<- [:documents] (fn [documents _] (:remote documents)))
+(rf/reg-sub-raw :documents/found (fn [_ [_ text]] (reaction (documents/found @documents/library text))))
+(rf/reg-sub-raw :documents/picture (fn [_ [_ id]] (reaction (documents/picture id))))
+(rf/reg-sub-raw :documents/pdf (fn [_ [_ id]] (reaction (or (documents/pdf id) :none))))
+
 ;; --- activity ----------------------------------------------------------------
 
 (rf/reg-sub :activity/causes :<- [:activity] (fn [entries _] (activity/causes (vals entries))))
@@ -312,7 +342,7 @@
  :<- [:graphs/all] :<- [:subviews]
  (fn [[graphs subviews] [_ id]]
    (if (string? id)
-     (or (get subviews id) (graphs/about id))
+     (or (get subviews id) (graphs/subview id))
      (graphs/by-id graphs id))))
 
 (rf/reg-sub
@@ -370,13 +400,81 @@
      ;; no longer asked by any view, so the next to ask starts afresh
      (ratom/add-on-dispose! (fn [_] (swap! too-slow disj query))))))
 
+(defn- tied
+  "The links of one relation that have this at an end."
+  [db rel id]
+  (when-let [e (d/entid db [:resource/id id])]
+    (for [end [:edge/from :edge/to], {link :e} (d/datoms db :avet end e)
+          :let [link (d/entity db link)] :when (= rel (:edge/rel link))]
+      link)))
+
+(defn- ends [link] [(:resource/id (:edge/from link)) (:resource/id (:edge/to link))])
+
+(defn- links-of
+  "The links between documents that have this one at an end, or a copy of it: what links to a file
+  on GitHub links to your own."
+  [db id]
+  (let [copies (tied db "copied to" id)]
+    (concat copies (mapcat #(tied db "links to" %) (into #{id} (mapcat ends) copies)))))
+
+(defn documents-within
+  "Ids of the documents at most `n` links away from one."
+  [db id n]
+  (loop [n n, found #{id}, edge #{id}]
+    (if (or (zero? n) (empty? edge))
+      found
+      (let [next (into #{} (comp (mapcat #(links-of db %)) (mapcat ends) (remove found)) edge)]
+        (recur (dec n) (into found next) next)))))
+
+(defn with-homes
+  "Those, and the folder, website or repository each is in."
+  [ids edges]
+  (into ids (keep (fn [[_ {:keys [from rel to]}]] (when (and (= "in" rel) (contains? ids from)) to))) edges))
+
+(defn linked-documents
+  "Ids of all that something links to or that links to something."
+  [edges]
+  (persistent! (reduce-kv (fn [ids _ {:keys [from rel to]}] (if (or (= "links to" rel) (= "copied to" rel)) (-> ids (conj! from) (conj! to)) ids))
+                          (transient #{}) edges)))
+
+(rf/reg-sub :documents/current :<- [:documents/view] (fn [{:keys [known]} _] known)) ; its id on the graph
+
+(rf/reg-sub-raw
+ :documents/shown ; ids of what the graph of documents shows
+ (fn [_ _]
+   (let [reach (reaction (:reach @(rf/subscribe [:graph/controls "documents"])))]
+     (reaction
+      (let [edges @(rf/subscribe [:graph/drawn])]
+        (with-homes (let [id @(rf/subscribe [:documents/current])]
+                      (cond (and id @reach) (documents-within @session/graph id @reach)
+                            @reach          #{}
+                            id              (conj (linked-documents edges) id)
+                            :else           (linked-documents edges)))
+                    edges))))))
+
+(rf/reg-sub
+ :documents/kinds ; how many of each that graph has before filters
+ :<- [:nodes-by-id] :<- [:documents/shown]
+ (fn [[nodes shown] _] (frequencies (keep #(:kind (get nodes %)) shown))))
+
 (rf/reg-sub-raw
  :reach/found ; ids of what is close enough to the windows a graph view is about
  (fn [_ [_ id]]
-   (let [reach (reaction (:reach @(rf/subscribe [:graph/controls id])))]
-     ;; nothing when those windows are gone: without an answer it would be the whole graph
-     (reaction (when @reach
-                 (or (contents/within @session/graph @(rf/subscribe [:frame/windows id]) @reach) #{}))))))
+   (if (= "documents" id)
+     (rf/subscribe [:documents/shown])
+     (let [reach (reaction (:reach @(rf/subscribe [:graph/controls id])))]
+       ;; nothing when those windows are gone: without an answer it would be the whole graph
+       (reaction (when @reach
+                   (or (contents/within @session/graph @(rf/subscribe [:frame/windows id]) @reach) #{})))))))
+
+(defn around-document [db id]
+  (when-let [links (when id (seq (links-of db id)))]
+    {:nodes (into #{id} (mapcat ends) links) :edges (into #{} (map :edge/id) links)}))
+
+(defn lit-documents
+  "The one you read and what is linked to it, if anything is."
+  [db id]
+  (or (around-document db id) (when id {:nodes #{id} :edges #{}})))
 
 (rf/reg-sub-raw
  :rules/found ; the rules of a graph view that are on and have an answer
@@ -399,7 +497,9 @@
    (reaction
     (graphs/marks
      (cond->> @(rf/subscribe [:rules/found id])
-       (string? id) (cons {:does :light :found (contents/around @session/graph @(rf/subscribe [:frame/windows id]))}))))))
+       (= "documents" id) (cons {:does :light :found (lit-documents @session/graph @(rf/subscribe [:documents/current]))})
+       (and (string? id) (not= "documents" id))
+       (cons {:does :light :found (contents/around @session/graph @(rf/subscribe [:frame/windows id]))}))))))
 
 (rf/reg-sub-raw
  :graph/found ; for the controls: {rule-id {:nodes n :edges n} or {:error text}}
@@ -620,10 +720,11 @@
 
 (rf/reg-sub
  :editing ; {resource-id who}, of all that show it the one that may have it in an editor
- :<- [:selected] :<- [:shown] :<- [:detached]
- (fn [[selected shown detached] _]
+ :<- [:selected] :<- [:shown] :<- [:detached] :<- [:documents]
+ (fn [[selected shown detached {:keys [trail at editing?]}] _]
    (cond-> (into {} (map (fn [[who id]] [id who])) (sort-by (comp - key) shown))
-     (and selected (contains? detached :reader)) (assoc selected :reader))))
+     (and selected (contains? detached :reader)) (assoc selected :reader)
+     editing? (assoc (:id (get trail at)) :documents))))
 
 (rf/reg-sub
  :inspection ; what a resource is right now, with what you typed in it so far

@@ -5,6 +5,7 @@
             ["crypto" :as crypto]
             ["path" :as path]
             [akashi.main.ignore :as ignore]
+            [akashi.main.markdown :as markdown]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [clojure.string :as str]))
@@ -33,6 +34,9 @@
   [p]
   (try (fs/realpathSync p) (catch :default _ nil)))
 
+(defn- linked [snapshot ids]
+  (update snapshot :edges into (map #(vector "links to" %)) ids))
+
 (defn- describe [root p]
   (when-let [stat (try (fs/lstatSync p) (catch :default _ nil))]
     (let [dir? (.isDirectory stat)]
@@ -55,17 +59,27 @@
 (defn lineage
   "Snapshots of a file or folder that isn't watched, as git ignores it or there are too many,
   and of the folders it is in, up to one that is. With only their paths, so that they
-  differ from what the watcher says if it finds them after all."
-  [p]
-  (when-let [root (root-of p)]
-    (->> (iterate #(when (not= root %) (path/dirname %)) p)
-         (take-while #(and % (not= :files (:source (store/resource (file-id %))))))
-         (map #(some-> (describe root %) (update :attrs select-keys [:file/path])))
-         (remove nil?))))
+  differ from what the watcher says if it finds them after all. Not those that documents.cljs
+  has, which knows more of them, unless it is what asks: then `theirs` is only #{:files}."
+  ([p] (lineage p #{:files :documents}))
+  ([p theirs]
+   (when-let [root (root-of p)]
+     (->> (iterate #(when (not= root %) (path/dirname %)) p)
+          (take-while #(and % (not (theirs (:source (store/resource (file-id %)))))))
+          (map #(some-> (describe root %) (update :attrs select-keys [:file/path])))
+          (remove nil?)))))
 
 (defn- known-under [root]
   (filter #(util/inside? root (get-in % [:attrs :file/path]))
           (store/resources-from :files)))
+
+(defn- with-names
+  "Snapshots of the files with [[wiki links]], linked to what those mean among `paths`.
+  `wikis` is {path {:snapshot :names}}."
+  [wikis paths]
+  (let [index (markdown/by-name paths)]
+    (for [[p {:keys [snapshot names]}] wikis]
+      (linked snapshot (into [] (comp (keep #(markdown/named index p %)) (remove #{p}) (map file-id)) names)))))
 
 (defn- watch-root! [root private-dir on-status on-rules-changed]
   (let [seen    (atom #{})
@@ -74,6 +88,7 @@
         closed? (atom false)
         full?   (atom false)
         repos   (atom #{root})
+        wikis   (atom {}) ; what `with-names` takes
         hidden  (atom (ignore/existing root))
         ;; someone who adds an ignored folder by hand wants to see what is in it
         filter? (not (ignore/ignored? root))
@@ -99,11 +114,28 @@
                     (doseq [p ignored-paths]
                       (swap! seen disj p)
                       (.unwatch watcher p))
-                    (let [news (map (juxt identity #(when-not (ignored-paths %) (describe root %)))
-                                    paths)]
+                    (let [news  (vec (for [p paths
+                                           :let [s (when-not (ignored-paths p) (describe root p))
+                                                 {:keys [ids names]} (when s (markdown/targets root p file-id))]]
+                                       {:path p :snapshot (some-> s (linked ids)) :names names}))
+                          here  (filter :snapshot news)
+                          gone  (into #{} (comp (remove :snapshot) (map :path)) news)
+                          ;; what a name means can only change when a file comes or goes
+                          named? (some (fn [{:keys [path names snapshot]}]
+                                         (or (seq names) (not= (some? snapshot) (some? (store/resource (file-id path))))))
+                                       news)]
+                      (swap! wikis #(reduce (fn [m {:keys [path names] :as new}]
+                                              (if (seq names) (assoc m path new) (dissoc m path)))
+                                            % news))
                       (store/update! :files
-                                     (keep second news)
-                                     (keep (fn [[p s]] (when-not s (file-id p))) news)))))
+                                     (concat (map :snapshot (remove (comp seq :names) here))
+                                             (when (and named? (seq @wikis))
+                                               (with-names @wikis
+                                                 (->> (concat (known-under root) (map :snapshot here))
+                                                      (filter #(= :file (:resource/kind %)))
+                                                      (into #{} (comp (map #(get-in % [:attrs :file/path]))
+                                                                      (remove gone)))))))
+                                     (map file-id gone)))))
         ;; batching turns a burst of writes to one file into one event a second
         flush!  (fn []
                   (when (and @ready? (seq @pending))

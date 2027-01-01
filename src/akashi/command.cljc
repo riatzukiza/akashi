@@ -25,6 +25,7 @@
                                         #"^(?!\.{1,2}$)[^/\\\x00]{1,255}$"]])
    ;; :version is what the text was based on, so that newer content is never overwritten
    :file/write            (conj on-resource [:version :string] [:text [:string {:max 2000000}]])
+   :document/create       on-resource ; a Markdown file that something links to
    :process/signal        (conj on-resource
                                 [:signal [:enum "SIGINT" "SIGTERM" "SIGKILL" "SIGSTOP" "SIGCONT"]])
    :window/close          on-resource
@@ -58,11 +59,13 @@
                       (remove #(= {:closed true} %) entries))])))
 
 (defn for-log
-  "Without the contents of files and what people wrote on GitHub, which are never recorded."
-  [{:command/keys [type] :as command}]
+  "Without the contents of files, what people wrote on GitHub and which pages you read, which
+  are never recorded."
+  [{:command/keys [type] :resource/keys [id] :as command}]
   (case type
     :file/write       (dissoc command :text)
-    :github/open-link (dissoc command :url)
+    :github/open-link (cond-> (dissoc command :url)
+                        (str/starts-with? id "web:") (dissoc :resource/id))
     command))
 
 (def ^:private explain-command (m/explainer Command))
