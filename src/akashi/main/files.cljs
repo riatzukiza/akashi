@@ -85,6 +85,14 @@
     (for [[p {:keys [snapshot names]}] wikis]
       (linked snapshot (into [] (comp (keep #(markdown/named index p %)) (remove #{p}) (map file-id)) names)))))
 
+;; Paths that the watcher told of since `touched!` was last asked.
+(defonce ^:private touched (atom #{}))
+
+(defn touched!
+  "The paths of what came, went or changed since this was last asked."
+  []
+  (let [paths @touched] (reset! touched #{}) paths))
+
 (defn- watch-root! [root private-dir on-status on-rules-changed]
   (let [seen    (atom #{})
         pending (atom #{})
@@ -152,6 +160,7 @@
         timer   (js/setInterval flush! 1000)
         note!   (fn [p]
                   (swap! pending conj p)
+                  (when @ready? (swap! touched conj p))
                   (when (and @ready? filter? (= ".gitignore" (path/basename p)))
                     (on-rules-changed root)))]
     (doto watcher

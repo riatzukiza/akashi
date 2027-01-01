@@ -443,6 +443,9 @@ that is behind.
 - A repository *pins* one commit of each submodule. Its inspector lists how far each of those is behind
   the default branch of the submodule. That may be on purpose, so it is not a problem. It is unknown for a
   submodule that isn't cloned, is shallow, or doesn't have the commit.
+- A repository where nothing happened for two minutes is asked about every half to whole minute, and within
+  seconds once git writes to it or a file changes that Akashi watches. So only a change to a file that isn't
+  watched, or to a branch that isn't checked out and has a `/` in its name, can take that long to show.
 - Commits you made without a branch are there as long as you have them checked out, the last 30.
 - "Add a rule…" has examples for clones that are behind and submodules pinned to an old commit.
 

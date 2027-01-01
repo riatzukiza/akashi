@@ -59,20 +59,23 @@
 (defn- repo-id [repo] (str "repo:" repo))
 (defn- commit-id [repo sha] (str "commit:" repo "#" sha))
 
-(defn- git-dir
-  "Where git keeps the settings and history of a repository, or nil if that can't be told. For a
-  submodule or worktree `.git` is a file that says where, and a worktree shares those of another."
+(defn- git-dirs
+  "Where git keeps what is checked out in a repository, and where its settings and history, or nil
+  if that can't be told. For a submodule or worktree `.git` is a file that says where, and a
+  worktree shares the latter with another."
   [repo]
   (try
     (let [at (path/join repo ".git")]
       (if (.isDirectory (fs/statSync at))
-        at
+        [at at]
         (let [dir    (path/resolve repo (second (re-find #"^gitdir: (.+)" (fs/readFileSync at "utf8"))))
               shared (path/join dir "commondir")]
-          (if (fs/existsSync shared)
-            (path/resolve dir (str/trim (fs/readFileSync shared "utf8")))
-            dir))))
+          [dir (if (fs/existsSync shared)
+                 (path/resolve dir (str/trim (fs/readFileSync shared "utf8")))
+                 dir)])))
     (catch :default _ nil)))
+
+(defn- git-dir "Where the settings and history are." [repo] (second (git-dirs repo)))
 
 (defn- modified
   "When a file was last written, or nil if it isn't there or may not be looked at."
@@ -113,9 +116,20 @@
 (defn- describe-log [repo log]
   (->> (str/split log #"\u001e") (remove str/blank?) (map #(describe-commit repo %))))
 
+(defonce ^:private complaints (atom {})) ; {[repo message] when that last went wrong}
+
+(defn- complain!
+  "Says what went wrong, but not again and again while it stays like that."
+  [repo e]
+  (let [k [repo (.-message e)] now (js/Date.now) before (@complaints k)]
+    (swap! complaints assoc k now)
+    (when-not (and before (< (- now before) 3600000))
+      (js/console.error "git:" repo (.-message e)))))
+
 ;; By repository: what its refs were, the :shas of its history then, newest first, and in
 ;; :found by sha what a commit is, or nil if it wasn't here. Also its :refs-now as of :refs-at, what
-;; the commit :pins-of has as :pins, and in :apart by [from to] how many commits are between those.
+;; the commit :pins-of has as :pins, in :apart by [from to] how many commits are between those, and
+;; the snapshots that were :told of its commits for what was then :told-for.
 (defonce ^:private older (atom {}))
 
 (def ^:private trust-ms "What can change without a trace is asked again now and then." 60000)
@@ -123,7 +137,7 @@
 (defn- or-unknown
   "For a question that is asked besides the others, whose answers are still good if it fails."
   [promise repo known]
-  (.catch promise (fn [e] (js/console.error "git:" repo (.-message e)) known)))
+  (.catch promise (fn [e] (complain! repo e) known)))
 
 (defn- shas-in [text] (vec (remove str/blank? (str/split-lines text))))
 
@@ -167,16 +181,37 @@
            (transient {})
            commit-ids)))
 
+(defonce ^:private led-to (atom {})) ; {source [version commits-by-repo]}
+
+(defn- once-per-version
+  "What `f` makes of all that a source told. Made again once that changed, and the same object if
+  it is equal nevertheless."
+  [k source f]
+  (let [now (store/version source) [before known] (@led-to k)]
+    (if (= now before)
+      known
+      (let [made (f) made (if (= made known) known made)]
+        (swap! led-to assoc k [now made])
+        made))))
+
 (defn- wanted
   "By repository, the commits that something on the graph leads to, like a pull request."
   []
-  (by-repo (mapcat store/commits-from [:github :race :discord])))
+  (let [each (mapv (fn [source] (once-per-version source source #(by-repo (store/commits-from source))))
+                   [:github :race :discord])
+        [before known] (@led-to :all)]
+    (if (and before (every? true? (map identical? before each)))
+      known
+      (let [all (apply merge-with into each)]
+        (swap! led-to assoc :all [each all])
+        all))))
 
 (defn- pinned
   "By submodule, the commits of it that the repositories around it pin."
   []
-  (by-repo (for [{:keys [edges]} (store/resources-from :git [:repo]), [rel to] edges :when (= "pins" rel)]
-             to)))
+  (once-per-version :pins :git
+                    #(by-repo (for [{:keys [edges]} (store/resources-from :git [:repo]), [rel to] edges :when (= "pins" rel)]
+                                to))))
 
 (defn- fetched-at [repo]
   (some-> (git-dir repo) (modified "FETCH_HEAD")))
@@ -358,39 +393,64 @@
                             (edges "has conflicts in" conflicts)
                             (edges "has changes in" changes)))))
 
+(defn- newest
+  "The commit that GitHub said last is the newest. Whether that is here only git can tell, so it is
+  said of the clone."
+  [remotes]
+  (some-> (origin remotes) github/repo-id store/resource (get-in [:attrs :github/head])))
+
+(defn- told-commits
+  "Snapshots of the commits on all branches and tags, and those others. The same vector as before
+  if nothing they depend on changed, as there can be tens of thousands."
+  [repo refs head others pinned]
+  (let [now [refs head others pinned (fetched-at repo)] {:keys [told told-for]} (@older repo)]
+    (if (= now told-for)
+      (js/Promise.resolve told)
+      (-> (history repo refs head)
+          (.then (fn [shas] (commits repo refs (distinct (concat shas others (keys pinned))))))
+          (.then (fn [found]
+                   (let [found (into [] (map (fn [{{:git/keys [sha]} :attrs :as commit}]
+                                               (let [n (get pinned sha)]
+                                                 (cond-> commit n (assoc-in [:attrs :git/behind-default] n)))))
+                                     found)]
+                     (swap! older update repo assoc :told found :told-for now)
+                     found)))))))
+
+(defn- look-at
+  "What git says of one repository: in :here itself and its branches, in :commits all on those, on
+  the branches of its remotes and under its tags, and others that something else leads to: those
+  `wanted`, and as a submodule those `pinned`."
+  [repo wanted pinned]
+  (.then
+   (js/Promise.all
+    #js [(git repo "status" "--porcelain=v2" "--branch" "-z") (all-refs repo) (remotes repo)])
+   (fn [[status refs remotes]]
+     (let [{:keys [sha] :as status} (parse-status status)
+           branches (filter #(str/starts-with? (first %) "refs/heads/") (map nul-split (str/split-lines refs)))
+           [_ tip :as default] (default-branch refs)
+           newest   (newest remotes)]
+       (-> (js/Promise.all (into-array (for [sha pinned] (.then (behind repo sha tip) #(vector sha %)))))
+           (.then (fn [pinned]
+                    (js/Promise.all
+                     #js [(told-commits repo refs sha
+                                        (-> (into #{} (map second) branches) (into wanted) (into (when newest [newest])))
+                                        (into {} pinned))
+                          (behind repo sha tip)
+                          (submodules repo sha)])))
+           (.then (fn [[commits behind-default submodules]]
+                    {:here    (into [(describe-repo repo status
+                                                    {:remotes remotes :default default :behind-default behind-default :submodules submodules
+                                                     :out-of-date? (when newest (nil? (get-in @older [repo :found newest])))})]
+                                    (map #(describe-branch repo %))
+                                    branches)
+                     :commits commits})))))))
+
 (defn scan
-  "Snapshots for one repository, its branches and all commits on those, on the branches of its
-  remotes and under its tags, and others that something else leads to: those `wanted`, and as a
-  submodule those `pinned`."
-  ([repo] (scan repo (get (wanted) repo) (get (pinned) repo)))
-  ([repo wanted pinned]
-   (-> (js/Promise.all
-        #js [(git repo "status" "--porcelain=v2" "--branch" "-z") (all-refs repo) (remotes repo)])
-       (.then
-        (fn [[status refs remotes]]
-          (let [{:keys [sha] :as status} (parse-status status)
-                branches (filter #(str/starts-with? (first %) "refs/heads/") (map nul-split (str/split-lines refs)))
-                [_ tip :as default] (default-branch refs)
-                ;; what GitHub said last. Whether that is here only git can tell, so it is said of the clone
-                newest   (some-> (origin remotes) github/repo-id store/resource (get-in [:attrs :github/head]))]
-            (.then
-             (js/Promise.all
-              #js [(.then (history repo refs sha)
-                          (fn [shas]
-                            (commits repo refs (distinct (concat shas (map second branches) wanted pinned (when newest [newest]))))))
-                   (behind repo sha tip)
-                   (submodules repo sha)
-                   (js/Promise.all (for [sha pinned] (.then (behind repo sha tip) #(vector sha %))))])
-             (fn [[commits behind-default submodules pinned]]
-               (let [pinned (into {} pinned)]
-                 (concat
-                  [(describe-repo repo status
-                                  {:remotes remotes :default default :behind-default behind-default :submodules submodules
-                                   :out-of-date? (when newest (nil? (get-in @older [repo :found newest])))})]
-                  (map #(describe-branch repo %) branches)
-                  (for [{{:git/keys [sha]} :attrs :as commit} commits :let [n (pinned sha)]]
-                    (cond-> commit n (assoc-in [:attrs :git/behind-default] n)))
-                  (changed-files (take recent commits))))))))))))
+  "Snapshots for one repository, its branches, its commits and what those changed."
+  [repo]
+  (.then (look-at repo (get (wanted) repo) (get (pinned) repo))
+         (fn [{:keys [here commits]}]
+           (concat here commits (changed-files (take recent commits))))))
 
 (defn- repos []
   (->> (files/known :directory)
@@ -400,24 +460,125 @@
   (->> (concat (store/of-repo :git repo)
                (->> (store/resources-from :git [:file :directory])
                     (filter #(util/inside? repo (get-in % [:attrs :file/path])))))
-       (map #(dissoc % :source))))
+       (mapv #(dissoc % :source))))
+
+;; --- which to ask about -------------------------------------------------------
+
+(def ^:private busy-ms "One where something happened is asked about each time for this long." 120000)
+
+(defn- quiet-ms
+  "How long to leave one alone where nothing seems to happen: half a minute to a minute, not the
+  same for all, so that they don't all have their turn at once."
+  [repo]
+  (+ 30000 (mod (hash repo) 30000)))
+
+;; {repo {:marks :leads :asked-at :busy-at, and what was found: :here :commits}}
+(defonce ^:private looked (atom {}))
+
+(defn- marks
+  "When git last wrote what it writes for about everything it does."
+  [repo]
+  (let [[own shared] (git-dirs repo)]
+    (when own
+      (into (mapv #(modified own %) ["HEAD" "index" "logs/HEAD"])
+            (map #(modified shared %))
+            ["FETCH_HEAD" "config" "packed-refs" "shallow" "refs/heads" "refs/tags" "refs/remotes" "refs/remotes/origin"]))))
+
+(defn- around
+  "Those of these repositories that any of the paths is in."
+  [repos paths]
+  (let [repos (set repos)]
+    (loop [folders (into #{} (map path/dirname) paths) seen #{}]
+      (let [new (into #{} (remove seen) folders)]
+        (if (empty? new)
+          (into #{} (filter repos) (into seen paths))
+          (recur (into #{} (map path/dirname) new) (into seen new)))))))
+
+(defn- look-if-due!
+  "Asks git, or not if nothing seems to have happened and it was asked a short while ago. Changes
+  that leave no trace, as in a file that isn't watched, are seen the next time."
+  [repo touched? leads]
+  (let [now    (js/Date.now)
+        marks  (marks repo)
+        before (@looked repo)
+        ;; one that can't be read has no marks
+        news?  (or touched? (nil? before) (not= marks (:marks before)) (not= leads (:leads before)))
+        busy-at (if news? now (:busy-at before))]
+    (if (or news? (< (- now busy-at) busy-ms) (<= (quiet-ms repo) (- now (:asked-at before))))
+      (-> (js/Promise.resolve)
+          (.then #(apply look-at repo leads))
+          ;; one unreadable repo must not look like a deleted one
+          (.catch (fn [e]
+                    (complain! repo e)
+                    (or (not-empty (select-keys before [:here :commits])) {:here (last-known repo) :commits []})))
+          (.then (fn [{:keys [here commits]}]
+                   (let [same? (= here (:here before))]
+                     (swap! looked assoc repo
+                            {:marks marks :leads leads :asked-at now
+                             :busy-at (if (and same? (identical? commits (:commits before))) busy-at now)
+                             :here    (if same? (:here before) here)
+                             :commits commits})))))
+      (js/Promise.resolve nil))))
+
+;; --- recording ----------------------------------------------------------------
+
+;; What was recorded last, in :parts by [repo what], and the :version of all that git told since then.
+(defonce ^:private recorded (atom nil))
+
+(defonce ^:private files-of (atom {})) ; {repo [what they depend on, snapshots]}
+
+(defn- shown-files
+  "For the commits of a repository, `changed-files`. Those also depend on what others tell of,
+  which is another one if `now` is."
+  [repo commits now]
+  (let [[before of known] (@files-of repo)]
+    (if (and (= now before) (identical? of commits))
+      known
+      (let [files (vec (changed-files (take recent commits))) files (if (= files known) known files)]
+        (swap! files-of assoc repo [now commits files])
+        files))))
+
+(defn- ids [snapshots] (let [found (js/Set.)] (run! #(.add found (:resource/id %)) snapshots) found))
+(defn- by-id [parts] (vals (into {} (comp cat (map (juxt :resource/id identity))) parts)))
+
+(defn- record!
+  "Only what is in parts that are not the same vector as the last time, as long as nobody else
+  told of anything that was git's."
+  [parts]
+  (let [{before :parts :keys [version]} @recorded
+        changed (into {} (remove (fn [[k part]] (identical? part (get-in before [k :part])))) parts)
+        dropped (remove #(contains? parts %) (keys before))
+        now     (reduce-kv (fn [m k part] (assoc m k {:part part :ids (ids part)}))
+                           (apply dissoc before dropped)
+                           changed)]
+    (reset! recorded nil) ; if this fails all is compared the next time
+    (cond
+      (not= version (store/version :git))
+      (store/reconcile! :git (store/unclaimed :git (by-id (vals parts))))
+
+      (or (seq changed) (seq dropped))
+      (let [there (map :ids (vals now))
+            gone  (into #{}
+                        (comp (mapcat #(es6-iterator-seq (.values ^js (get-in before [% :ids]))))
+                              (remove (fn [id] (some (fn [^js ids] (.has ids id)) there))))
+                        (concat dropped (filter before (keys changed))))]
+        (store/update! :git (store/unclaimed :git (by-id (vals changed))) gone)))
+    (reset! recorded {:parts now :version (store/version :git)})))
 
 (defn poll! []
-  (-> (let [wanted (wanted) pinned (pinned)]
-        (util/in-turns 3
-                       (fn [repo]
-                         ;; one unreadable repo must not look like a deleted one
-                         (.catch (.then (js/Promise.resolve) #(scan repo (get wanted repo) (get pinned repo)))
-                                 (fn [e]
-                                   (js/console.error "git:" repo (.-message e))
-                                   (last-known repo))))
-                       (repos)))
-      (.then (fn [found]
-               (->> (mapcat identity found)
-                    (into {} (map (juxt :resource/id identity)))
-                    vals
-                    (store/unclaimed :git)
-                    (store/reconcile! :git))))))
+  (let [repos  (vec (repos))
+        wanted (wanted) pinned (pinned)
+        touched (around repos (files/touched!))]
+    (.then (util/in-turns 3 (fn [repo] (look-if-due! repo (contains? touched repo) [(get wanted repo) (get pinned repo)]))
+                          repos)
+           (fn []
+             (doseq [state [looked files-of]] (swap! state select-keys repos))
+             (let [now [(mapv store/version [:files :documents :git]) (store/roots)]]
+              (record! (into {}
+                            (mapcat (fn [repo]
+                                      (let [{:keys [here commits]} (@looked repo)]
+                                        {[repo :here] here [repo :commits] commits [repo :files] (shown-files repo commits now)})))
+                            repos)))))))
 
 (defn inspect [{:keys [attrs] :resource/keys [kind]}]
   (let [{:git/keys [repo sha branch]} attrs]
