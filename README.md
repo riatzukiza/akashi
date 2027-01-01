@@ -29,6 +29,18 @@ when you press Enter, which you need after editing window options or startup cod
 Compile errors show in the window or the terminal. It keeps its own log in `.dev/`.
 Arguments after `--` go to Electron.
 
+Or keep it running with [pm2](https://pm2.keymetrics.io) instead, without a terminal:
+
+```sh
+pm2 start ecosystem.config.js   # from a terminal on your desktop, as it opens a window
+pm2 logs akashi-dev             # compile errors, and what the app says
+pm2 restart akashi-dev          # also after you closed the window
+pm2 send 0 ''                   # the same as Enter: restarts only the app. 0 is its id in `pm2 list`
+pm2 stop akashi-dev             # waits until the graph is saved
+```
+
+After logging in again, use `pm2 restart akashi-dev --update-env`, or it looks for the old display.
+
 On some Linux systems Electron aborts with "SUID sandbox helper binary was found, but
 is not configured correctly". Fix it once per Electron install:
 

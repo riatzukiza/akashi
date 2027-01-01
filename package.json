@@ -6,7 +6,7 @@
   "description": "An event-sourced graph of local resources and what you know about them",
   "main": "app/main.js",
   "scripts": {
-    "dev": "node scripts/pdf.mjs && node scripts/dev.mjs",
+    "dev": "node scripts/dev.mjs",
     "start": "electron .",
     "build": "node scripts/pdf.mjs && shadow-cljs release main renderer",
     "test": "shadow-cljs compile test && node out/test.js"
