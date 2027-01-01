@@ -47,7 +47,9 @@
     (is (= {:resembles {"b" (/ 8 12)} :kept 0.8} (found "d")) "the one it improves on is known already")
     (is (= "d" (ffirst (:resembles (found "e")))) "the most alike")
     (is (every? empty? (map found ["a" "f" "tiny" "g"])))
-    (is (not (contains? found "none")))))
+    (is (not (contains? found "none"))))
+  (is (every? empty? (vals (plans/relate [(solution "tiny" 1 "T-1" (range 4)) (solution "more" 2 "A-1" (range 5))])))
+      "a small one is like others by chance, also when it was first"))
 
 (deftest cases-that-are-alike
   (let [member (fn [c] {:case_id c :spec_version 1})]

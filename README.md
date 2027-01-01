@@ -533,7 +533,7 @@ every solution to those. They are recognised by their remotes, so there is nothi
 - Select a race or case to read its contract, or a solution for its notes and Safe Bean.
 - All this is as of when you last fetched the clones: Akashi doesn't fetch, asks nothing of
   the site and submits nothing. Costs are what the metadata claims; for an open pull request
-  that isn't on a local branch, what its name ends in.
+  that isn't on a local branch, what its name ends in. Once it is merged, its cost is unknown until you fetch.
 - It looks every 30 seconds, at up to 5,000 files beside the clones.
 - "Add a rule…" has examples for the cases you hold, those you lost and what isn't merged yet.
 

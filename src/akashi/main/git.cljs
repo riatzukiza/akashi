@@ -176,11 +176,16 @@
                  [rel to] edges :when (= "pins" rel)]
              to)))
 
+(defn- fetched-at [repo]
+  (some-> (git-dir repo) (path/join "FETCH_HEAD") (fs/statSync #js {:throwIfNoEntry false}) .-mtimeMs))
+
 (defn- commits
   "Snapshots of those with these `shas`, whichever branch they are on. A commit never changes,
-  so each is read once. One that isn't here is looked for again when `refs` did change."
+  so each is read once. One that isn't here is looked for again when `refs` did change, or
+  something was fetched, which needn't change those."
   [repo refs shas]
-  (let [before (@older repo)
+  (let [refs   [refs (fetched-at repo)]
+        before (@older repo)
         known  (cond->> (:found before) (not= refs (:refs before)) (into {} (filter val)))
         unread (remove #(contains? known %) shas)]
     (.then (js/Promise.all

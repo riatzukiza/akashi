@@ -60,7 +60,10 @@
     (let [{:keys [best longest found? hits judges]}
           (first (sort-by (juxt (complement :found?) :best #(- (/ (:hits %) (max 1 (:judges %)))) (comp - :judges))
                           (map evidence (vals (group-by :method runs)))))]
-      {:race/tried         (if found? (verdict to-beat best hits judges) "only equalled")
+      {:race/tried         (cond found?                         (verdict to-beat best hits judges)
+                                  ;; the record they began at was broken since
+                                  (and to-beat (< to-beat best)) "fell short"
+                                  :else                          "only equalled")
        :race/tried-best    best
        :race/tried-hits    hits
        :race/tried-runs    judges

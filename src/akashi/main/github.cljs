@@ -386,6 +386,12 @@
        :github/waits-also       (some-> more vec)}
       (merge {:github/waits-for "unknown" :github/decision decision} (select-keys before live-attrs)))))
 
+(defn- at-commit?
+  "Whether a branch of a clone points to a commit. Of a pull request from `main` to `main` the one is
+  in a fork, and the `main` of a clone is mostly the other."
+  [clone branch sha]
+  (contains? (:edges (store/resource (str "branch:" clone "#" branch))) ["points to" (str "commit:" clone "#" sha)]))
+
 (defn describe-pull
   [slug clones {:keys [number title state isDraft viewerDidAuthor headRefName headRefOid
                        baseRefName below mergeCommit files closingIssuesReferences comments reviews
@@ -410,7 +416,9 @@
                               (mapcat #(to-commit clones "has commit" (:oid %)) its)
                               (for [sha lone?] ["has commit" (lone-commit-id slug sha)])
                               ;; someone else's may have the name of one of yours
-                              (when (and viewerDidAuthor headRefName) (in-clones clones "comes from" #(str "branch:" % "#" headRefName)))
+                              (when (and viewerDidAuthor headRefName)
+                                (in-clones (cond->> clones (= headRefName baseRefName) (filter #(at-commit? % headRefName headRefOid)))
+                                           "comes from" #(str "branch:" % "#" headRefName)))
                               (mapcat #(to-file clones "changes" (:path %)) (:nodes files))
                               (for [{:keys [number repository]} (:nodes closingIssuesReferences)]
                                 ["closes" (issue-id (:nameWithOwner repository) number)])))]

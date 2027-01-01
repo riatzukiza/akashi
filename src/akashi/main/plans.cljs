@@ -179,7 +179,7 @@
                              (for [[j n] (es6-iterator-seq (.entries counts))
                                    :let  [other (ordered j)
                                           share (/ n (- (+ (count parts) (count (:parts (:plan other)))) n))]
-                                   :when (<= alike share)]
+                                   :when (and (<= alike share) (<= enough (count (:parts (:plan other)))))]
                                {:id (:id other) :at j :share share :home? (= (home s) (home other))}))
                      same  (first (sort-by :at (filter #(= 1 (:share %)) found)))
                      best  (fn [home?] (first (sort-by (juxt (comp - :share) :at) (filter #(= home? (:home? %)) found))))

@@ -91,6 +91,24 @@
   {:entries (for [i (range l), k (range n), j (range m)]
               (let [e [(+ (* i n) k) (+ (* k m) j) (+ (* i m) j)]] (conj (mapv e sides) 1)))})
 
+(deftest all-parts-turn-the-same-way
+  (let [c      (shapes/classifier)
+        turned #(:turned (shapes/shape c {:entries %}))
+        two    [[0 0 0 1] [0 1 1 1] [1 2 2 1] [1 3 3 1] [1 4 4 1]]]
+    (is (= (turned two) (turned (map (fn [[a b o k]] [b a o k]) two)) (turned (map (fn [[a b o k]] [o a b k]) two))))
+    (is (not= (turned two) (turned [[0 0 0 1] [1 0 1 1] [2 1 2 1] [2 2 3 1] [2 3 4 1]])) "here only one of the two is")))
+
+(deftest giving-up-in-time
+  (let [ring  (fn [n from] (for [i (range n)] [(+ from i) (+ from (mod (inc i) n))]))
+        part  (fn [edges] (first (@#'shapes/parts {:nodes (into {} (for [e edges, v e] [v "x"])) :edges (for [[a b] edges] [a b 1])})))
+        asked (atom 0)
+        known (@#'shapes/interner)
+        hub   (fn [& rings] (part (mapcat (fn [r] (concat r (for [[a] r] [:hub a]))) rings)))]
+    (with-redefs [shapes/patience 5
+                  shapes/refine (let [refine @#'shapes/refine] (fn [& args] (swap! asked inc) (apply refine args)))]
+      (is (false? (@#'shapes/same-part? known (hub (ring 20 0) (ring 20 100)) (hub (ring 40 0))))))
+    (is (>= 10 @asked) "nothing is worked out after that")))
+
 (deftest which-side-is-the-output
   (let [c    (shapes/classifier)
         of   #(shapes/shape c (apply bilinear %))

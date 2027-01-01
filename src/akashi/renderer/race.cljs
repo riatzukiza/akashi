@@ -173,11 +173,11 @@
    [:table
     [:thead [:tr [:th "Who"] [:th "Points"] [:th "Proved"] [:th "Records held"] [:th "In review"]]]
     [:tbody
-     (for [{:keys [login yours? points proved records claims last]} people]
+     (for [{:keys [login id yours? points proved records claims last]} people
+           :let [about {:title (when-let [t (ago last)] (str "Last merged " t))}]]
        ^{:key login}
        [:tr {:class (when yours? "yours")}
-        [:td [:button.link {:title (when-let [t (ago last)] (str "Last merged " t))
-                            :on-click #(select! (str "person:" (str/lower-case login)))}
+        [:td [(if id :button.link :span) (cond-> about id (assoc :on-click #(select! id)))
               login (when yours? " (you)")]]
         [:td (number points)] [:td (number proved)] [:td (number records)]
         [:td (if (pos? claims) [:span.claimed (str "+" claims)] "")]])]]])
@@ -210,7 +210,8 @@
         (< known to-beat) ["ok" (str known " is known") "The best cost that anyone found for this, in the races or not"]
         :else             ["off" "no better known" "It is at the best cost that anyone found for this, in the races or not"]))
 
-(def ^:private few "Lines to begin with. A narrow panel shows the first eight of them." 40)
+(def ^:private few "Lines to begin with." 40)
+(def ^:private fewer "Of those, what a narrow panel shows." 8)
 
 (defn- prospects [_ _]
   (r/with-let [all? (r/atom false)]
@@ -229,7 +230,7 @@
                                          ["ok" "more to find" "Few runs of a search agreed on the best cost. The next, longer or better one went below it 17 of 40 times."])
                                        (chance-of c))]]
           ^{:key id}
-          [:li {:class (when (and (<= 8 i) (not @all?)) "extra")}
+          [:li {:class (when (and (<= fewer i) (not @all?)) "extra")}
            [:div
             [:button.link {:on-click #(select! id)} [:strong label]]
             (for [{:keys [id label]} sisters]
@@ -254,8 +255,8 @@
                  (for [[i {:keys [id label]}] (map-indexed vector (take 6 others))]
                    ^{:key id} [:<> (when (pos? i) ", ") [:button.link {:on-click #(select! id)} label]])
                  (when (< 6 (count others)) (str " and " (- (count others) 6) " more"))])])])]
-       (when (< few (count found))
-         [:button.quiet {:aria-pressed @all? :on-click #(swap! all? not)}
+       (when (< fewer (count found))
+         [:button.quiet {:class (when (<= (count found) few) "if-narrow") :aria-pressed @all? :on-click #(swap! all? not)}
           (if @all? "Show fewer" (str "Show " (min 100 (count found))))])])))
 
 (def ^:private why-short
@@ -428,8 +429,8 @@
     (let [{:keys [totals cases classes] :as board} (<sub [:race/board])
           selected (<sub [:selected])
           case-of  (when selected
-                     (some (fn [{:keys [id steps claims] :as c}]
-                             (when (or (= id selected) (some #(= selected (:id %)) steps) (some #(= selected (:id %)) claims)) c))
+                     (some (fn [{:keys [id steps claims passed] :as c}]
+                             (when (or (= id selected) (some #(= selected (:id %)) steps) (some #(= selected (:id %)) claims) (some #{selected} passed)) c))
                            cases))]
       [:aside.desktop.race
        [:header.bar-above

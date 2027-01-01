@@ -165,17 +165,18 @@
   (let [tries (volatile! 0)
         links (fn [part name-of] (into #{} (for [[i to] (map-indexed vector (:next part)), [j k] to] [(name-of i) (name-of j) k])))]
     (letfn [(lay [ca cb]
-              (let [[ca :as ra] (refine number a ca) [cb :as rb] (refine number b cb)]
-                (and (<= (vswap! tries inc) patience)
-                     (= (summary ra) (summary rb))
-                     (let [twins (->> (frequencies ca) (filter #(< 1 (val %))) (sort-by (juxt val key)) ffirst)]
-                       (if-not twins
-                         (= (links a #(aget ca %)) (links b #(aget cb %)))
-                         (let [mark (number (str "picked " twins))
-                               pick (fn [colors i] (let [c (.slice colors)] (aset c i mark) c))
-                               ia   (.indexOf ca twins)]
-                           (some #(lay (pick ca ia) (pick cb %))
-                                 (filter #(= twins (aget cb %)) (range (.-length cb))))))))))]
+              ;; counted first, as refining is what takes long
+              (when (<= (vswap! tries inc) patience)
+                (let [[ca :as ra] (refine number a ca) [cb :as rb] (refine number b cb)]
+                  (when (= (summary ra) (summary rb))
+                    (let [twins (->> (frequencies ca) (filter #(< 1 (val %))) (sort-by (juxt val key)) ffirst)]
+                      (if-not twins
+                        (= (links a #(aget ca %)) (links b #(aget cb %)))
+                        (let [mark (number (str "picked " twins))
+                              pick (fn [colors i] (let [c (.slice colors)] (aset c i mark) c))
+                              ia   (.indexOf ca twins)]
+                          (some #(lay (pick ca ia) (pick cb %))
+                                (filter #(= twins (aget cb %)) (range (.-length cb)))))))))))]
       (let [start (fn [part] (into-array (map number (:labels part))))]
         (boolean (lay (start a) (start b)))))))
 
@@ -246,13 +247,15 @@
 
 (defn- turned
   "What a bilinear problem is whichever of its three sides are the inputs and which is the output.
-  A plan for one is a plan for all, with the sides swapped in each multiplication."
+  A plan for one is a plan for all, with the sides swapped in each multiplication. So all its
+  parts have to be turned the same way, which takes telling the two sides of inputs apart."
   [classify {:keys [entries] :as spec}]
   (when entries
-    (->> [[0 1 2] [1 2 0] [2 0 1]]
+    (->> [[0 1 2] [1 2 0] [2 0 1] [1 0 2] [0 2 1] [2 1 0]]
          (map (fn [sides]
-                (let [g (second (problem true (assoc spec :entries (for [e entries] (conj (mapv #(nth e %) sides) (nth e 3))))))]
-                  (pr-str (sort (map classify (parts g)))))))
+                (let [g    (second (problem true (assoc spec :entries (for [e entries] (conj (mapv #(nth e %) sides) (nth e 3))))))
+                      side (fn [[kind of :as id] label] (if (= :i kind) (str label " " (name (first of))) label))]
+                  (pr-str (sort (map classify (parts (update g :nodes #(into {} (map (fn [[id label]] [id (side id label)])) %)))))))))
          sort
          first)))
 

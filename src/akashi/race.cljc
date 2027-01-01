@@ -85,14 +85,17 @@
      :worked   (when (and worked-at (< (:at record 0) worked-at)) {:at worked-at :in worked-in})
      :saved    (when (and record reference (pos? reference)) (/ (- reference (:cost record)) reference))
      :lost?    (boolean (and (not (:yours? record)) (some #(and (merged? %) (:race/yours? %)) solutions)))
-     :claims   claims}))
+     :claims   claims
+     ;; merged, but no better than what was there by then
+     :passed   (let [took (into #{} (map :id) steps)]
+                 (into [] (comp (filter merged?) (map :resource/id) (remove took)) solutions))}))
 
-(defn- describe-people [cases solutions]
+(defn- describe-people [cases solutions people]
   (let [records (frequencies (keep (comp :by :record) cases))]
     (->> (for [[who own] (group-by :race/by solutions) :when who
                ;; those about how to search have no case, and earn nothing
                :let [proved (filter #(and (merged? %) (:race/case %)) own)]]
-           {:login who :yours? (boolean (some :race/yours? own))
+           {:login who :id (get people who) :yours? (boolean (some :race/yours? own))
             :proved (count proved) :points (* points (count proved))
             :records (get records who 0) :cases (count (distinct (map of-case proved)))
             :claims (count (filter #(= "open" (:race/state %)) own))
@@ -270,8 +273,9 @@
 
 (defn board
   "Everything the panel shows. `entities` are the races, cases and solutions, `pulls` what is
-  known of a pull request by its number, `links` which of the entities are alike."
-  [entities pulls links]
+  known of a pull request by its number, `links` which of the entities are alike, and `people` the
+  ids of those who are on the graph, by what solutions call them."
+  [entities pulls links & [people]]
   (let [kind      (group-by :resource/kind entities)
         solutions (:solution kind)
         by-case   (group-by of-case solutions)
@@ -288,7 +292,7 @@
                 :proved  (count (filter #(and (merged? %) (:race/case %)) solutions))
                 :review  (count (filter #(= "open" (:state %)) claims))
                 :local   (count (remove #(= "open" (:state %)) claims))}
-       :people (describe-people cases solutions)
+       :people (describe-people cases solutions people)
        :recent (->> (for [c cases, s (:steps c)] (assoc s :case (:label c) :case-id (:id c)))
                     (sort-by (comp - :at)) (take 40) vec)
        :transfers (let [id-of   (into {} (map (juxt of-case :resource/id)) (:case kind))

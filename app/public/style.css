@@ -579,7 +579,9 @@ button.recording { border-color: var(--danger); }
 @container (min-width: 1100px) {
   .now-in-race { grid-template: "claims rest" auto "next rest" minmax(240px, 1fr) / minmax(0, 2fr) minmax(0, 1fr); }
 }
+.if-narrow { display: none; }
 @container (max-width: 640px) {
+  .if-narrow { display: revert; }
   .now-in-race { display: block; }
   .now-in-race > * { max-height: none; overflow: visible; margin-bottom: 12px; }
   .contest { grid-template-columns: minmax(0, 1fr) auto; }

@@ -403,3 +403,16 @@
 (deftest other-problems
   (is (= :failing (:severity (health/problem {:github/alert "dependabot" :github/severity "high"}))))
   (is (= :stopped (:severity (health/problem {:github/alert "dependabot" :github/severity "low"})))))
+
+(deftest whose-main-it-is
+  (let [dir   (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))
+        from  (fn [head]
+                (let [pull {:number 1 :title "x" :state "MERGED" :viewerDidAuthor true :headRefName head :baseRefName "main" :headRefOid "abc"}]
+                  (set (keep (fn [[rel to]] (when (= "comes from" rel) to)) (:edges (first (github/describe-pull "o/n" ["/w/n" "/w/fork"] pull)))))))]
+    (store/open! (path/join dir "events.edn"))
+    (store/reconcile! :git (for [[clone sha] [["/w/n" "other"] ["/w/fork" "abc"]]]
+                             (store/snapshot (str "branch:" clone "#main") :branch "main" {} [["points to" (str "commit:" clone "#" sha)]])))
+    (is (= #{"branch:/w/n#fix" "branch:/w/fork#fix"} (from "fix")))
+    (is (= #{"branch:/w/fork#main"} (from "main")) "from a fork, so not any branch of that name")
+    (store/open! (path/join dir "empty.edn"))
+    (fs/rmSync dir #js {:recursive true})))

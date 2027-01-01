@@ -241,3 +241,20 @@
                    (is (true? (get-in repo [:attrs :git/detached?])))))
           (.finally (fn [] (set! util/exec exec) (set! js/console.error error)))
           (finish root done)))))
+
+(deftest what-is-fetched-without-a-branch
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "events.edn"))
+          [from] (source! root)
+          dir  (clone! root from "clone")
+          _    (git! from "checkout" "-q" "-b" "theirs")
+          sha  (commit! from "From a pull request")
+          seen #(contains? (subjects %) "From a pull request")]
+      (git! from "update-ref" "refs/pull/1/head" sha)
+      (store/reconcile! :github [(store/snapshot "pr:x#1" :pull-request "x" {} [["ends at" (str "commit:" dir "#" sha)]])])
+      (-> (git/scan dir)
+          (.then #(is (not (seen %)) "not here yet"))
+          (.then (fn [] (git! dir "fetch" "-q" "origin" "refs/pull/1/head") (git/scan dir)))
+          (.then #(is (seen %) "though no branch changed"))
+          (finish root done)))))

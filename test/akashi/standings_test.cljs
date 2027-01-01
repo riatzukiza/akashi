@@ -24,6 +24,23 @@
     (is (= (/ 9 40) saved)))
   (is (= 40 (:to-beat (one-case))) "the reference, without any"))
 
+(deftest those-that-took-no-record
+  (is (= ["late"] (:passed (one-case (solution "a" "merged" 31 1 "me") (solution "late" "merged" 33 3 "me") (solution "c" "open" 30 4 "me"))))))
+
+(deftest who-can-be-shown
+  (let [db   (projection/replay
+              projection/empty-db
+              (for [[id kind attrs edges] [["person:ann" :person {} []]
+                                           ["s1" :solution {:race/race "O02" :race/by "Ann"} [["written by" "person:ann"]]]
+                                           ["s2" :solution {:race/race "O02" :race/by "Ada Lovelace"} []]]]
+                {:event/type :resource/observed :event/at 1 :event/source :race
+                 :event/data {:resource/id id :resource/kind kind :resource/label id :attrs attrs :edges (set edges)}}))
+        people (:people (views/race-facts db))]
+    (is (= {"Ann" "person:ann"} people))
+    (is (= {"Ann" "person:ann" "Ada Lovelace" nil}
+           (into {} (map (juxt :login :id))
+                 (:people (race/board [the-case (solution "a" "merged" 35 1 "Ann") (solution "b" "merged" 31 2 "Ada Lovelace")] {} [] people)))))))
+
 (deftest claims-are-judged-not-believed
   (let [{:keys [claims record]}
         (one-case (solution "a" "merged" 31 1 "you")

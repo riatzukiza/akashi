@@ -115,12 +115,20 @@
 
 (defn- facts-of [db e] (into {} (map (juxt :a :v)) (d/datoms db :eavt e)))
 
+(defn- written-by [db id]
+  (some #(let [link (d/entity db (:e %))] (when (= "written by" (:edge/rel link)) (:resource/id (:edge/to link))))
+        (d/datoms db :avet :edge/from (d/entid db [:resource/id id]))))
+
 (defn race-facts
   "All there is about Race to Zero, for race/board."
   [db]
   (let [found (into [] (comp (map #(facts-of db (:e %))) (filter #(= :present (:resource/state %))))
                     (d/datoms db :aevt :race/race))]
     {:entities found
+     ;; git may only know the name of someone, which is no login
+     :people   (into {} (for [[who own] (group-by :race/by (filter #(= :solution (:resource/kind %)) found)) :when who
+                              :let [id (some #(written-by db (:resource/id %)) own)] :when id]
+                          [who id]))
      :pulls    (into {} (for [{:race/keys [pr] :as s} found :when (and pr (race/claim? s))
                               :let [e (d/entid db [:resource/id (race/pr-id pr)])] :when e]
                           [pr (facts-of db e)]))
@@ -131,7 +139,7 @@
 
 ;; apart, so that the board is only worked out again when any of this changed
 (rf/reg-sub-raw :race/facts (fn [_ _] (reaction (race-facts @session/graph))))
-(rf/reg-sub :race/board :<- [:race/facts] (fn [{:keys [entities pulls links]} _] (race/board entities pulls links)))
+(rf/reg-sub :race/board :<- [:race/facts] (fn [{:keys [entities pulls links people]} _] (race/board entities pulls links people)))
 (rf/reg-sub :race/totals :<- [:race/board] (fn [board _] (:totals board)))
 
 ;; --- app-db ------------------------------------------------------------------

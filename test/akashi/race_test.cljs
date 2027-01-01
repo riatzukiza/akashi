@@ -43,6 +43,8 @@
 (deftest solutions-in-the-history
   (async done
     (let [dir (tmp)
+          additions @#'race/additions
+          read #(additions dir "ann@example.com" "--branches")
           git! (fn [& args] (cp/execFileSync "git" (clj->js (into ["-C" dir "-c" "user.name=Ann" "-c" "user.email=ann@example.com"
                                                                   "-c" "commit.gpgsign=false"] args))
                                              #js {:stdio "ignore"}))
@@ -59,17 +61,23 @@
       (write! (path/join dir "submissions" "O02" "v1" "junk" "metadata.json") "{not json")
       (add! "a-31" 31 "[O02] a-31 (#74)")
       (add! "b-30" 30 "two (#1) of them")
-      (-> (git/git dir "log" "-p" "--no-color" "--no-renames" "--src-prefix=a/" "--dst-prefix=b/" "--diff-filter=A"
-                   @#'race/log-format "--" "--branches" "--" "submissions/*/metadata.json" "submissions/*/candidate.sbean" "submissions/*/notes.md")
-          (.then (fn [text]
-                   (let [[b a :as found] (race/parse-log text "ann@example.com")]
+      (-> (read)
+          (.then (fn [found]
+                   (let [[b a] found]
                      (is (= 2 (count found)) "what isn't metadata is left out")
                      (is (= [74 31 "[O02] a-31" "submissions/O02/v1/a-31" true]
                             ((juxt :pr :cost :title :folder :yours?) a)))
                      (is (= [["annealing" "beam search"] "WREN" 3] ((juxt :methods :agent (comp count :parts)) a)))
                      (is (string? (:branch a)) "where it can be found")
                      (is (= {:form "tiles" :parts #{"tile(0, 1)"}} (:plan a)))
-                     (is (nil? (:pr b)) "only at the end of the subject"))))
+                     (is (nil? (:pr b)) "only at the end of the subject"))
+                   (write! (path/join dir "submissions" "O02" "v1" "a-31" "metadata.json") (meta-json "O02-1" "a-31" 29 "baseline"))
+                   (git! "commit" "-am" "Better")
+                   (.then (read)
+                          (fn [[_ a :as again]]
+                            (is (= 2 (count again)))
+                            (is (= 29 (:cost a)) "as it was changed since")
+                            (is (= (dissoc (second found) :cost) (dissoc a :cost)) "and still from when it was added")))))
           (.catch #(is (nil? %)))
           (.then (fn [] (fs/rmSync dir #js {:recursive true}) (done)))))))
 
@@ -208,6 +216,33 @@
     (is (empty? (store/unclaimed :race [(s "old")])))
     (store/reconcile! :race [])
     (is (= "new" (:resource/label (store/resource id))))
+    (fs/rmSync dir #js {:recursive true})))
+
+(deftest what-was-merged-costs-what-it-says
+  (let [dir  (tmp)
+        pull (fn [n state] (store/snapshot (str "pr:x#" n) :pull-request "x"
+                                           {:github/repo standings/agents :github/branch "b" :github/state state :github/number n}
+                                           [["changes" (str "file:/c/submissions/O02/v1/a" n "-35/candidate.sbean")]]))]
+    (store/open! (path/join dir "events.edn"))
+    (store/reconcile! :github [(pull 1 "open") (pull 2 "merged") (pull 3 "closed")])
+    (is (= {"solution:O02/v1/a1-35" 35 "solution:O02/v1/a2-35" nil} (update-vals (@#'race/pulls) :cost))
+        "a name will do for a claim, not for a record")
+    (store/open! (path/join dir "empty.edn"))
+    (fs/rmSync dir #js {:recursive true})))
+
+(deftest the-same-record-everywhere
+  (let [all (for [id ["b" "a"]] (solution id 31 :state "merged" :at 1))]
+    (is (= "a" (:submission (get (race/records all) ["O02-1" 1]))))
+    (is (= :first (get (race/took all) "solution:O02/v1/a")))))
+
+(deftest notes-alone-are-read-again
+  (let [dir  (tmp) at #(path/join dir %)
+        read #(first (@#'race/staged [(at "metadata.json")]))]
+    (write! (at "metadata.json") (meta-json "O02-1" "a" 31 "baseline"))
+    (is (= [nil ["metadata.json"]] ((juxt :methods :parts) (read))))
+    (write! (at "notes.md") "- **Method:** beam search\n")
+    (is (= [["beam search"] ["metadata.json" "notes.md"]] ((juxt :methods :parts) (read))))
+    (@#'race/staged [])
     (fs/rmSync dir #js {:recursive true})))
 
 (deftest only-its-own-site-is-opened

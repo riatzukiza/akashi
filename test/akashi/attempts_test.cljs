@@ -37,7 +37,9 @@
       (is (= ["found better" 7 0 2] (says 8 (concat (from 8 7 8) (runs 8 60 9 60)))))
       (is (= ["rarely equalled" 7 0 2] (says 7 (concat (from 8 7 8) (runs 8 60 9 60))))))
     (testing "alone they say little"
-      (is (= ["only equalled" 8 0 0] (says 8 (from 8 8 8)))))))
+      (is (= ["only equalled" 8 0 0] (says 8 (from 8 8 8)))))
+    (testing "and fell short once someone broke that record"
+      (is (= ["fell short" 8 0 0] (says 7 (from 8 8 8)))))))
 
 (deftest methods-judge-apart
   (let [by (fn [method & costs] (for [c costs] {:cost c :seconds 60 :method method}))]

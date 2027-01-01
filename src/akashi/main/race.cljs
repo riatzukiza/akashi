@@ -58,38 +58,47 @@
    :methods     (classes/methods-in submission notes)
    :agent       (classes/agent-in title notes)})
 
+(defn- files-in
+  "{path {:text :new?}} of a patch that shows all of each file."
+  [patch]
+  (into {} (for [file (rest (str/split patch #"(?m)^diff --git "))
+                 :let [[about text] (split-with #(not (str/starts-with? % "@@")) (str/split-lines file))
+                       p (some #(second (re-find #"^\+\+\+ b/(.+)$" %)) about)]
+                 :when p]
+             [p {:new? (boolean (some #(str/starts-with? % "new file mode") about))
+                 :text (str/join "\n" (keep #(when (re-find #"^[+ ]" %) (subs % 1)) text))}])))
+
 (defn parse-log
-  "`git log -p` in `log-format`, of commits that add solutions. Newest first."
+  "`git log -p` in `log-format`, of commits that add or change solutions. Newest first. One
+  solution for each commit that added it, with its files as they were changed last."
   [text my-email]
-  (for [record (rest (str/split text #"\u001e"))
-        :let [[sha at email author subject source patch] (str/split record #"\u0000" 7)]
-        :let [added (into {} (for [file (rest (str/split patch #"(?m)^diff --git "))
-                                   :let [p (second (re-find #"(?m)^\+\+\+ b/(.+)$" file))] :when p]
-                               [p (->> (str/split-lines file)
-                                       (drop-while #(not (str/starts-with? % "@@")))
-                                       (keep #(when (str/starts-with? % "+") (subs % 1)))
-                                       (str/join "\n"))]))]
-        [p text] added
-        :when (= "metadata.json" (path/basename p))
-        :let [found (metadata text) folder (path/dirname p)
-              texts (into {} (for [part parts :let [text (added (str folder "/" part))] :when text] [part text]))
-              title (str/replace subject #" \(#\d+\)$" "")]
-        :when found]
-    (assoc (merge found (written (:submission found) title texts))
-           :sha sha :at (* 1000 (js/parseInt at 10))
-           :folder folder :parts (vec (keys texts))
-           ;; the first that leads there, if several do. The main one was asked for by its full name
-           :branch (when-not (str/starts-with? source "refs/") source)
-           :login (login-of email) :author author
-           :yours? (= my-email email)
-           :title title
-           ;; how GitHub ends the subject of a squashed pull request
-           :pr (some-> (re-find #"\(#(\d+)\)$" subject) second js/parseInt))))
+  (let [commits (vec (for [record (rest (str/split text #"\u001e"))]
+                       (update (str/split record #"\u0000" 7) 6 files-in)))
+        newest  (reduce (fn [m [p {:keys [text]}]] (if (contains? m p) m (assoc m p text)))
+                        {} (mapcat peek commits))]
+    (for [[sha at email author subject source files] commits
+          [p {:keys [new? text]}] files
+          :when (and new? (= "metadata.json" (path/basename p)))
+          :let [found (or (metadata (newest p)) (metadata text)) folder (path/dirname p)
+                texts (into {} (for [part parts :let [text (newest (str folder "/" part))] :when text] [part text]))
+                title (str/replace subject #" \(#\d+\)$" "")]
+          :when found]
+      (assoc (merge found (written (:submission found) title texts))
+             :sha sha :at (* 1000 (js/parseInt at 10))
+             :folder folder :parts (vec (keys texts))
+             ;; the first that leads there, if several do. The main one was asked for by its full name
+             :branch (when-not (str/starts-with? source "refs/") source)
+             :login (login-of email) :author author
+             :yours? (= my-email email)
+             :title title
+             ;; how GitHub ends the subject of a squashed pull request
+             :pr (some-> (re-find #"\(#(\d+)\)$" subject) second js/parseInt)))))
 
 (defn- additions [clone my-email & which]
   (-> (apply git clone "log" "-p" "--no-color" "--no-ext-diff" "--no-textconv" "--no-renames"
              "--src-prefix=a/" "--dst-prefix=b/" "--no-relative"
-             "--diff-filter=A" log-format (concat which ["--"] (map #(str "submissions/*/" %) parts)))
+             ;; all of a file that was changed, not only the lines that were
+             "--diff-filter=AM" "--unified=1000000" log-format (concat which ["--"] (map #(str "submissions/*/" %) parts)))
       (.then #(doall (parse-log % my-email)))))
 
 (defn- main-ref
@@ -197,7 +206,7 @@
                    (into found (comp (filter #(.isFile ^js %)) (map at)) entries)
                    (+ seen (count entries)))))))))
 
-(defonce ^:private staged-cache (atom {})) ; path to [when modified, metadata and plan]
+(defonce ^:private staged-cache (atom {})) ; path to [when each part was modified, metadata and plan]
 
 (defn- modified [p] (try (.-mtimeMs (fs/statSync p)) (catch :default _ nil)))
 (defn- text-in [p] (try (fs/readFileSync p "utf8") (catch :default _ nil)))
@@ -207,8 +216,7 @@
   [paths]
   (let [read (into {} (for [p paths
                             :when (= "metadata.json" (path/basename p))
-                            :let [bean (path/join (path/dirname p) "candidate.sbean")
-                                  at   [(modified p) (modified bean)]
+                            :let [at   (mapv #(modified (path/join (path/dirname p) %)) parts) ; the metadata first
                                   old  (@staged-cache p)]
                             :when (first at)]
                         [p (if (= at (first old))
@@ -281,8 +289,9 @@
            {:id (solution-id race version submission)
             :race race :version (js/parseInt version) :submission submission
             :case  (case-in (:github/title attrs))
-            ;; by convention the name ends in it, and there is nothing else to go by yet
-            :cost  (when-not (str/starts-with? race "OPT-") (some-> (re-find #"-(\d+)$" submission) second js/parseInt))
+            ;; by convention the name ends in it, and there is nothing else to go by yet. That will do
+            ;; for a claim, but not for a record: the cost of what was merged is known once it is fetched
+            :cost  (when-not (or (= "merged" (:github/state attrs)) (str/starts-with? race "OPT-")) (some-> (re-find #"-(\d+)$" submission) second js/parseInt))
             :pr    (:github/number attrs) :state (:github/state attrs)
             :login (:github/author attrs) :at (:github/created attrs)
             :yours? (:github/yours? attrs)}])))
@@ -315,7 +324,7 @@
   (->> solutions
        (filter #(and (= "merged" (:state %)) (:case %) (:cost %)))
        (group-by (juxt :case :version))
-       (into {} (map (fn [[k found]] [k (first (sort-by (juxt :cost :at) found))])))))
+       (into {} (map (fn [[k found]] [k (first (sort-by (juxt :cost :at :id) found))])))))
 
 (defn took
   "By id of each solution that was merged, the one that it took the record from, or :first."
