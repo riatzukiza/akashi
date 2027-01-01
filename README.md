@@ -26,6 +26,9 @@ npm run dev                     # compiles, opens the app, updates it on save
 npm test
 ```
 
+To see whether the app is still as quick as it should be, run the trials of
+[Olympiad](#olympiad): `npm run olympiad`.
+
 `npm run dev` hot reloads the interface, styles and main-process code while keeping
 your selection and graph layout. It restarts the app when `app/preload.js` changes, or
 when you press Enter, which you need after editing window options or startup code.
@@ -623,14 +626,75 @@ own: see [Activity](#activity).
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.
 
+## Olympiad
+
+Tests say whether the app does the right thing, and the trials of Olympiad whether it does it quickly
+enough. They measure, and fail if what they measured isn't within bounds.
+
+```sh
+npm run olympiad                                # all of them
+npm run olympiad -- github                      # those with that in their name
+npm run olympiad -- --level unit --tag layout   # or by level, tag, suite: see --help
+npm run olympiad -- --last-failed -v            # those that were outside, with all that was measured
+npm run olympiad -- github-trial/nothing --profile   # where its time goes
+npm run olympiad -- --coverage                  # which functions no trial measures; -v names them
+npm run olympiad:app                            # builds the app for the e2e trials, after each change
+```
+
+There are three levels. `unit` is about functions by themselves, `integration` about some of the app
+with made-up repositories and answers of GitHub, and `e2e` about all of it, on a screen that nobody sees,
+which needs `Xvfb`. All of it happens in new folders with made-up data. The app in an `e2e` trial
+finds none of your programs but `git`, though it does list your processes, as it always does. Each
+trial has a process of its own, and one runs at a time.
+
+The trials are in `trials/`, in namespaces that end in `-trial`. A trial looks like code, and is data:
+
+```clojure
+(defaction ask-git "One round of looking at all clones." [] (git/poll!))
+
+(deftrial nothing-new
+  "Where nothing happened for a while nobody is asked."
+  {:level :integration :tags #{:git :idle}}
+  (given [dir   (world/folder)
+          repos (world/clones dir {:repos 12 :commits 1500})]
+    (world/ask-git))
+  (perform
+    (sample :again {:times 15 :warmup 3} (world/ask-git)))
+  (cleanup (world/clean-up dir))
+  (expect (<= (median :again :cpu-ms) 5)
+          (= (sum :again :events) 0)))
+```
+
+What it does is done by actions, which are functions made with `defaction`. Around them go `sample`,
+which measures, `let`, `repeat`, `parallel`, `until`, `record`, `pause` and `gc`. Measured are `:wall-ms`,
+`:cpu-ms`, `:blocked-ms` (the longest that nothing else got a turn), `:gc-ms`, `:heap-mb` and what the code
+counts with `tally!`. A bound can be about a number, or about another measurement, as in `(<= (median
+:at-once :wall-ms) (median :one-by-one :wall-ms))`, which holds on any computer. Prefer those, and counts.
+Times are made comparable first: each trial finds out how fast the computer is just then.
+
+As trials are data, a choice of them can be a file, to change and to run elsewhere:
+
+```sh
+npm run olympiad -- --tag github --export plan.edn
+npm run olympiad -- --plan plan.edn
+```
+
+Such a plan can only name actions that are in the code (`--actions` lists them). `--explain` says what it
+would do. `--save-baseline` keeps what was measured, and `--compare` fails what takes a quarter longer than
+then, or as much as `--tolerance` says. `--junit`, `--json` and `--edn` write the results to a file.
+
+`olympiad/` has Olympiad itself, which knows nothing of Akashi.
+
 ## Checks on pull requests
 
-`.github/workflows/checks.yml` runs three jobs: **Test**, **Build** (a release build; in
+`.github/workflows/checks.yml` runs three jobs that are required: **Test**, **Build** (a release build; in
 both, a compiler warning is an error) and **Security** (known vulnerabilities in npm
 packages, and secrets anywhere in the history). Dependabot proposes updates weekly.
+A fourth, **Olympiad**, measures at the levels `unit` and `integration` and is not a requirement, as
+those computers are shared.
 
 `.github/ruleset.json` makes them a requirement: `main` only changes through a pull
-request that is up to date, passes all three and has no open review threads. To apply it:
+request that is up to date, passes those three and has no open review threads. To apply it:
 
     gh api repos/OWNER/akashi/rulesets --input .github/ruleset.json
 

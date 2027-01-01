@@ -10,7 +10,9 @@
     "dev": "node scripts/dev.mjs",
     "start": "electron .",
     "build": "node scripts/pdf.mjs && shadow-cljs release main rebuild renderer",
-    "test": "shadow-cljs compile test && node out/test.js"
+    "test": "shadow-cljs compile test && node out/test.js",
+    "olympiad": "node scripts/olympiad.mjs",
+    "olympiad:app": "node scripts/app.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",

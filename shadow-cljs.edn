@@ -1,4 +1,4 @@
-{:source-paths ["src" "test" "vendor" "node_modules/@eta-mu/clio/src"]
+{:source-paths ["src" "test" "olympiad" "trials" "vendor" "node_modules/@eta-mu/clio/src"]
 
  :dependencies [[reagent/reagent "2.0.1"]
                 [re-frame/re-frame "1.4.7"]
@@ -36,4 +36,12 @@
   :test     {:target    :node-test
              :output-to "out/test.js"
              :ns-regexp "-test$"
+             :compiler-options {:externs ["datascript/externs.js"]}}
+
+  ;; measures the app, see the README
+  :olympiad {:target     :node-test
+             :main       akashi.olympiad/main
+             :output-to  "out/olympiad.js"
+             :ns-regexp  "^akashi\\..*-trial$"
+             :devtools   {:enabled false}
              :compiler-options {:externs ["datascript/externs.js"]}}}}
