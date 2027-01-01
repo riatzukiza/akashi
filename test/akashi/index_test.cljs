@@ -73,3 +73,35 @@
                                        true (patch/patch (:marked before)))))
                 now))
             nil steps)))
+
+(deftest views-that-go-through-much-are-told-of-all-that-matters
+  (let [state (atom 7)
+        rnd   (fn [n] (mod (quot (swap! state #(mod (+ (* % 1103515245) 12345) 2147483648)) 65536) n))
+        pick  (fn [xs] (nth xs (rnd (count xs))))
+        ids   (into ["pr:race#1" "pr:race#2"] (map #(str "x" %)) (range 9))
+        some-of (fn [m] (into {} (remove (fn [_] (pos? (rnd 3)))) m))
+        event (fn []
+                (case (rnd 6)
+                  0 (gone (pick ids))
+                  1 (tie (pick [:knowledge/related :knowledge/unrelated]) (pick ids) (pick ids))
+                  {:event/type :resource/observed :event/at (rnd 9)
+                   :event/data {:resource/id (pick ids) :resource/label (str (rnd 3))
+                                :resource/kind (pick [:file :pull-request :solution :case :person :container])
+                                :attrs (some-of (case (rnd 3)
+                                                  0 {:file/size (rnd 3)}
+                                                  1 {:github/state (pick ["resolved" "open"]) :github/failing? (pick [true false]) :docker/id "d" :process/zombie? true}
+                                                  {:race/race "r" :race/pr (inc (rnd 2)) :race/state (pick ["open" "merged"]) :race/by (pick ["a" "b"]) :race/superseded? true}))
+                                :edges (set (repeatedly (rnd 3) #(vector (pick ["in" "on" "written by" "same problem as"]) (pick ids))))}}))
+        views {:settled views/settled :suspects views/suspects :race (juxt views/race-facts views/claims)}
+        found (fn [db] (update-vals views #(% db)))
+        spared (atom 0)]
+    (loop [n 0 db projection/empty-db before (found projection/empty-db)]
+      (when (< n 1500)
+        (let [{:keys [db-after tx-data]} (d/with db (projection/tx (repeatedly (inc (rnd 2)) event)))
+              about (:about (index/touched index/untouched db-after tx-data))
+              after (found db-after)]
+          (doseq [k (keys views) :when (not (about k))]
+            (swap! spared inc)
+            (when (not= (before k) (after k)) (is (= (before k) (after k)) (str k " at step " n))))
+          (recur (inc n) db-after after))))
+    (is (< 500 @spared))))

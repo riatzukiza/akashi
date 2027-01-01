@@ -57,7 +57,7 @@
     :activity/record})
 
 (def ^:private stride 1000)
-(def ^:private near "From this many events on, building the graph anew is quicker than going on from another." 4000)
+(def near "From this many events on, building the graph anew is quicker than going on from another." 4000)
 
 (defonce ^:private checkpoints
   ;; [position graph] every `stride` events, made once you look at the past. They share what
@@ -140,22 +140,21 @@
 
 (defn load!
   "Reads in the log. Resolves once all that `current-events` returns by then is in. `saved` may
-  give the graph as of an earlier event: {:position :db :index}, given the events."
-  [current-events & [saved]]
+  give the graph as of an earlier event: {:position :db :index}, given the events, or a promise
+  of it. Nothing is
+  read before `ready`, a promise, has resolved."
+  [current-events & [saved ready]]
   (rf/dispatch-sync [:session/start])
   (outdated?)
-  (js/Promise.
-   (fn [resolve reject]
-     (js/setTimeout ; so that windows first get to show something
-      (fn []
-        (try
-          (let [events (current-events)
-                {:keys [position db index]} (when saved (saved events))]
-            (when (and position (<= 0 (- (count events) position) near))
-              (swap! kept assoc :live [position db index]))
-            (rf/dispatch-sync [:session/loaded events]))
-          (resolve)
-          (catch :default e (reject e))))))))
+  (let [later #(js/Promise. (fn [resolve] (js/setTimeout resolve 100)))] ; so that windows first get to show something
+    (-> (js/Promise.resolve ready)
+        (.then later)
+        (.then (fn [] (when saved (saved (current-events)))))
+        (.then (fn [{:keys [position db index]}]
+                 (let [events (current-events)]
+                   (when (and position (<= 0 (- (count events) position) near))
+                     (swap! kept assoc :live [position db index]))
+                   (rf/dispatch-sync [:session/loaded events])))))))
 
 (def initial-db
   {:events       nil     ; the whole log, in order, once it is loaded

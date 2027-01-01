@@ -78,8 +78,26 @@
                                      (str/join ", " (map #(path/basename %) ids)))}))
       (.preventDefault e))))
 
+(defn- load-page!
+  "Resolves once the page is there, or its window is not. Tries again a few times first, as
+  the server of a debug build may be busy."
+  [^js w url tries]
+  (.catch (.loadURL w url)
+          (fn [e]
+            (cond
+              (.isDestroyed w) nil
+              (pos? tries)     (.then (js/Promise. (fn [resolve] (js/setTimeout resolve 1000)))
+                                      #(when-not (.isDestroyed w) (load-page! w url (dec tries))))
+              :else
+              (.showErrorBox dialog "Akashi could not load its page"
+                             (str (ex-message e)
+                                  (when ^boolean js/goog.DEBUG
+                                    "\n\nThis is a debug build. Is `npm run dev` running?")))))))
+
 (defn open!
-  "Opens a window, or brings the one there is to the front."
+  "Opens a window, or brings the one there is to the front. Returns a promise for a new one,
+  which resolves once its page is there. A page that is asked for just before this process is
+  busy for long never comes."
   [k]
   (if-let [^js w (@windows k)]
     (do (when (.isMinimized w) (.restore w))
@@ -104,13 +122,7 @@
       (.on contents "did-navigate" #(feeds/close! id))
       (.on contents "render-process-gone" #(feeds/close! id))
       (.on contents "destroyed" #(feeds/close! id))
-      (.catch (.loadURL w (str page-url "#" (name k)))
-              (fn [e]
-                (when-not (.isDestroyed w)
-                  (.showErrorBox dialog "Akashi could not load its page"
-                                 (str (ex-message e)
-                                      (when ^boolean js/goog.DEBUG
-                                        "\n\nThis is a debug build. Is `npm run dev` running?")))))))))
+      (load-page! w (str page-url "#" (name k)) 3))))
 
 (defn- handle!
   "Registers a channel that takes EDN and that only our own page may call."

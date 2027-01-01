@@ -18,7 +18,7 @@
 
 (def ^:private made-by
   "What is on disk was made by this, or is of no use."
-  (str "1 " (fingerprint "akashi/projection.cljc" "akashi/main/disk.cljs" "akashi/main/index.cljs"
+  (str "1 " (fingerprint "akashi/projection.cljc" "akashi/main/disk.cljs"
                          "datascript/storage.cljs" "me/tonsky/persistent_sorted_set.cljs")))
 
 (def ^:private tables "
@@ -244,10 +244,11 @@
     (fn [text] (or (.get texts text) text))))
 
 (defn saved
-  "The graph that was saved, as {:position :db :index}, or nil when there is none of any use."
-  [events]
+  "The graph that was saved, as {:position :db :index}, or nil when there is none of any use,
+  which one is that lacks more than `near` events."
+  [events near]
   (when (and @open (= made-by (about "made by")))
-    (when-let [n (position events)]
+    (when-let [n (when-let [n (position events)] (when (<= (- (count events) n) near) n))]
       (let [store (new-storage)
             db    (d/restore store)]
         (swap! open assoc :storage store :saved db)

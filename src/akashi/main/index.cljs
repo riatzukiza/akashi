@@ -4,6 +4,7 @@
   few hundred thousand links, and all windows wait for that."
   (:require [akashi.patch :as patch]
             [akashi.projection :as projection]
+            [akashi.race :as race]
             [datascript.core :as d]))
 
 (defn- by-entity [db attr]
@@ -63,28 +64,51 @@
 (defn- put [m k v]
   (cond (nil? v) (dissoc m k) (= v (get m k)) m :else (assoc m k v)))
 
+(def suspicious
+  "{attribute value}: what can make a thing a problem, with any value where that is nil."
+  {:docker/id nil :git/conflicts nil :process/zombie? true :project/duplicates nil :github/alert nil
+   :github/failing? true :github/yours? true :race/overtaken? true})
+
+(def ^:private of-race (conj (set race/kinships) "written by"))
+
+(defn- concerns
+  "Adds to `so-far` which of these views a fact matters to: :settled, :race and :suspects."
+  [so-far {:keys [a v]}]
+  (cond-> so-far
+    (or (keyword-identical? :github/state a) (keyword-identical? :race/superseded? a)
+        (and (keyword-identical? :edge/rel a) (= "on" v)))
+    (conj :settled)
+    (or (= "race" (namespace a)) (and (keyword-identical? :edge/rel a) (of-race v))
+        (and (keyword-identical? :resource/kind a) (= :pull-request v)))
+    (conj :race)
+    (contains? suspicious a) (conj :suspects)))
+
 (defn touched
   "Adds to `so-far`, {:nodes ids :edges keys}, what a transaction with these datoms was about,
-  and :settling? if it can decide what is settled, see views/settled."
+  and to :about the views that go through much of the graph and have to do so again: because of
+  a datom, or because of what else is known of the thing it is about."
   [so-far db tx-data]
-  (reduce (fn [m {:keys [e a v]}]
-            (case a
-              :resource/id (update m :nodes conj v)
-              (:resource/kind :resource/label :resource/state)
-              (if-let [id (value db e :resource/id)] (update m :nodes conj id) m)
-              :edge/id (update m :edges conj v)
-              (:edge/from :edge/to :edge/rel :edge/origin)
-              (if-let [k (value db e :edge/id)] (update m :edges conj k) m)
-              m))
-          (cond-> so-far
-            (some (fn [{:keys [a v]}]
-                    (or (keyword-identical? :github/state a) (keyword-identical? :race/superseded? a)
-                        (and (keyword-identical? :edge/rel a) (= "on" v))))
-                  tx-data)
-            (assoc :settling? true))
+  (reduce (let [seen (js/Set.) ; several facts of one thing come in a row
+                once (fn [m e k attr]
+                       (if (.has seen e)
+                         m
+                         (do (.add seen e)
+                             (if-let [id (value db e attr)] (update m k conj id) m))))]
+            (fn [m {:keys [e a v]}]
+              (case a
+                :resource/id (update m :nodes conj v)
+                (:resource/kind :resource/label :resource/state) (once m e :nodes :resource/id)
+                :edge/id (update m :edges conj v)
+                (:edge/from :edge/to :edge/rel :edge/origin) (once m e :edges :edge/id)
+                m)))
+          (let [things (into #{} (comp (remove #(= "edge" (namespace (:a %)))) (map :e)) tx-data)
+                about  (reduce concerns (:about so-far #{}) tx-data)]
+            (assoc so-far :about (reduce (fn [about e]
+                                           (if (= 3 (count about)) (reduced about) (reduce concerns about (d/datoms db :eavt e))))
+                                         about things)))
           tx-data))
 
-(def untouched {:nodes #{} :edges #{}})
+(def untouched {:nodes #{} :edges #{} :about #{}})
 
 (defn refresh
   "The index for `db`, given an earlier one and all that was touched since. The new :nodes and
@@ -109,22 +133,19 @@
 
 ;; --- of the live graph -------------------------------------------------------
 
-(def ^:private too-many "From here on, as for another moment on the timeline, building it anew is quicker." 20000)
-
 (defonce ^:private state (atom {:db nil :index nil :pending :all}))
 
 (defn note!
   "Takes the report of a transaction on the live graph."
   [{:keys [db-after tx-data]}]
-  (swap! state update :pending
-         #(if (or (= :all %) (< too-many (+ (count tx-data) (count (:edges %)))))
-            :all
-            (touched (or % untouched) db-after tx-data))))
+  ;; However much it is: building it anew reads the whole graph from the disk, and for a large
+  ;; one that is more than fits in memory.
+  (swap! state update :pending #(if (= :all %) :all (touched (or % untouched) db-after tx-data))))
 
 (defn adopt!
   "From now on it is about `db`, whose `index` may be known already."
   [db index]
-  (reset! state {:db (when index db) :index index :pending (when-not index :all) :settling #js {}}))
+  (reset! state {:db (when index db) :index index :pending (when-not index :all) :versions nil}))
 
 (defn from-rows
   "The same as `build`, from the rows that disk.cljs keeps. `nodes` and `links` are js iterators
@@ -163,13 +184,16 @@
     (if (and index (identical? db before))
       index
       (let [index (if (or (nil? index) (= :all pending)) (build db) (refresh index db (or pending untouched)))]
-        (swap! state (fn [{:keys [settling]}]
+        (swap! state (fn [{:keys [versions]}]
                        {:db db :index index :pending nil
-                        :settling (if (or (nil? settling) (= :all pending) (:settling? pending)) #js {} settling)}))
+                        :versions (if (or (nil? before) (= :all pending)) nil (apply dissoc versions (:about pending)))}))
         index))))
 
-(defn settling
-  "Another object whenever what is settled may have changed."
-  [db]
+(defn version
+  "Another object whenever what view `k` finds may have changed, see `concerns`."
+  [db k]
   (of db)
-  (:settling @state))
+  (or (get-in @state [:versions k])
+      (let [version #js {}]
+        (swap! state assoc-in [:versions k] version)
+        version)))

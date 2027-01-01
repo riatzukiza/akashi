@@ -20,6 +20,7 @@
             [akashi.main.github :as github]
             [akashi.main.graphs :as saved]
             [akashi.main.i3 :as i3]
+            [akashi.main.index :as index]
             [akashi.main.messages :as messages]
             [akashi.main.processes :as processes]
             [akashi.main.race :as race]
@@ -28,6 +29,7 @@
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [akashi.main.windows :as windows]
+            [akashi.projection :as projection]
             [re-frame.core :as rf]
             [re-frame.db :as db]))
 
@@ -267,36 +269,50 @@
   (let [{:keys [events cursor]} @db/app-db]
     (when (and (seq events) (nil? cursor))
       (try
+        (index/of @session/graph) ; while what changed is still in memory
         (session/forget-earlier!)
         (disk/save! @session/graph (peek events) {:sweep? true})
         (catch :default e ; the log has it all
           (rf/dispatch [:toast/error (str "The graph can't be saved, so the next start takes longer: " (ex-message e))]))))))
 
-(defn- saved-graph [events]
-  (try
-    (disk/open! (path/join (.getPath app "userData") "graph.db"))
-    (or (disk/saved events) (disk/start-over!))
-    (catch :default e
-      (js/console.error "The saved graph can't be used" e)
-      (try (disk/start-over!) (catch :default _ (disk/close!)))
-      nil)))
+(defn- saved-graph
+  "The graph on disk. If there is none of use it is written first, and then read like any
+  other: a large one and all that is made from it don't fit in memory together. Without a disk
+  that can be written it is made in memory, as the promise then gives nil."
+  [events]
+  (let [load #(disk/saved events session/near)]
+    (-> (js/Promise. (fn [resolve]
+                       (disk/open! (path/join (.getPath app "userData") "graph.db"))
+                       (resolve (try (load) (catch :default e (js/console.error "The saved graph can't be used" e))))))
+        (.then (fn [found]
+                 (or found
+                     (when (seq events)
+                       (disk/start-over!)
+                       (disk/save! (projection/graph events) (peek events) {})
+                       ;; what was made goes from memory once this function is done
+                       (.then (js/Promise. (fn [resolve] (js/setTimeout resolve 50))) load)))))
+        (.catch (fn [e]
+                  (js/console.error "The graph can't be saved" e)
+                  (disk/close!)
+                  nil)))))
 
 (def ^:private save-every "Five minutes. Writing what changed can take a second or two." (* 5 60 1000))
 
 (defn- start! []
   (try
-    (store/open! (path/join (.getPath app "userData") "events.edn"))
     (session/on-change! ::disk #(disk/note! %))
     (windows/listen!)
-    (windows/open! :main)
-    (-> (let [loaded (session/load! store/events saved-graph)] ; which first resets the session
+    (-> (let [page   (windows/open! :main)
+              read!  (fn []
+                       (when-not (store/open?) (store/open! (path/join (.getPath app "userData") "events.edn")))
+                       (store/events))
+              loaded (session/load! read! saved-graph page)] ; which first resets the session
           (keep! :graphs graphs/valid? "graph views")
           (keep! :inspectors inspectors/valid? "inspectors")
           (keep! :workspaces desktop/valid? "workspaces")
           (keep! :recording #(boolean? (:on? %)) "choice to record what you do")
           loaded)
         (.then (fn []
-                 (save-graph!) ; after the first start that takes long, as it has to write it all
                  (js/setInterval #(save-graph!) save-every)
                  (.on app "will-quit" (fn [] (save-graph!) (disk/close!)))
                  (store/listen! (fn [events]

@@ -43,11 +43,11 @@
   (reduce (fn [db batch] (let [report (d/with db (projection/tx batch))] (disk/note! report) (:db-after report)))
           db (partition-all 100 events)))
 
-(defn- again [] (disk/open! (file)) (disk/saved log))
+(defn- again [] (disk/open! (file)) (disk/saved log 4000))
 
 (deftest comes-back-as-it-was
   (disk/open! (file))
-  (is (nil? (disk/saved log)) "nothing there yet")
+  (is (nil? (disk/saved log 4000)) "nothing there yet")
   (let [db (projection/graph log)]
     (disk/save! db (peek log) {})
     (let [{:keys [position index] found :db} (again)]
@@ -88,7 +88,7 @@
     (is (< (+ n 30) (pages)))
     (@#'disk/sweep!)
     (is (< (pages) (+ n 10)))
-    (let [before (facts db) {found :db} (do (disk/open! (file)) (disk/saved (conj log (assoc (seen 4029 "x" "x") :event/at 7))))]
+    (let [before (facts db) {found :db} (do (disk/open! (file)) (disk/saved (conj log (assoc (seen 4029 "x" "x") :event/at 7)) 4000))]
       (is (= 30 (count (filter (fn [[_ a v]] (and (= :resource/label a) (re-find #"^again" (str v)))) before))))
       (is (= before (facts db)) "what is in use stays")
       (is (nil? found) "and a log where that event was at another time isn't this one's"))))
@@ -96,9 +96,10 @@
 (deftest of-another-log-or-damaged
   (disk/open! (file))
   (disk/save! (projection/graph log) (peek log) {})
-  (let [with (fn [events] (disk/open! (file)) (:position (disk/saved events)))
+  (let [with (fn [events] (disk/open! (file)) (:position (disk/saved events 4000)))
         more (conj log (seen 3002 "new" "new"))]
     (is (= (count log) (with more)) "a longer one is fine")
+    (is (nil? (do (disk/open! (file)) (disk/saved more 0))) "unless it is too much longer")
     (is (nil? (with (subvec log 0 2000))) "a shorter one isn't")
     (is (nil? (with (assoc-in log [(dec (count log)) :event/at] 1))) "nor one that went another way")
     (let [marker {:event/seq 0 :event/at 1 :event/source :log :event/type :log/trimmed :event/data {:through 3001 :dropped 3000}}]
@@ -106,7 +107,7 @@
   (disk/close!)
   (fs/writeFileSync (file) "this is no database, but long enough to look at it as one")
   (disk/open! (file))
-  (is (nil? (disk/saved log)) "a damaged one is made anew")
+  (is (nil? (disk/saved log 4000)) "a damaged one is made anew")
   (disk/save! (projection/graph log) (peek log) {})
   (is (= (count log) (:position (again)))))
 
@@ -154,7 +155,7 @@
       (set! disk/put-pages! (fn [waiting] (put waiting) (throw (js/Error. "disk full"))))
       (is (thrown-with-msg? js/Error #"disk full" (disk/save! db (peek log) {})))
       (set! disk/put-pages! put)
-      (let [{:keys [position index]} (do (disk/open! (file)) (disk/saved log))]
+      (let [{:keys [position index]} (do (disk/open! (file)) (disk/saved log 4000))]
         (is (= 1500 position))
         (is (= (index/build (projection/graph half)) index))))
     (let [db (projection/graph log)]

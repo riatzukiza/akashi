@@ -46,6 +46,7 @@
                    :by-source (by-source (:resources known))})))
 
 (defn listen! [f] (reset! listener f))
+(defn open? [] (some? (:file @state)))
 (defn events [] (:events @state))
 (defn roots [] (get-in @state [:known :roots]))
 (defn resource [id] (get-in @state [:known :resources id]))

@@ -63,16 +63,22 @@
               (mapcat (fn [{:race/keys [pr] :resource/keys [id]}] (cond-> [id] pr (conj (race/pr-id pr))))))
         (d/datoms db :aevt :race/state)))
 
-(rf/reg-sub-raw :graph/claims (fn [_ _] (reaction (claims @session/graph))))
-(rf/reg-sub-raw
- :graph/settled ; most changes are about something else
- (fn [_ _]
-   (let [last (atom nil)]
-     (reaction
-      (let [db @session/graph, version (index/settling db)]
-        (when-not (identical? version (:version @last))
-          (reset! last {:version version :found (settled db)}))
-        (:found @last))))))
+(defn- reg-seldom!
+  "A view of the graph that goes through much of it, which is only done again when something
+  changed that it is about. Most changes are about something else."
+  [id k find]
+  (rf/reg-sub-raw
+   id
+   (fn [_ _]
+     (let [last (atom nil)]
+       (reaction
+        (let [db @session/graph, version (index/version db k)]
+          (when-not (identical? version (:version @last))
+            (reset! last {:version version :found (find db)}))
+          (:found @last)))))))
+
+(reg-seldom! :graph/claims :race claims)
+(reg-seldom! :graph/settled :settled settled)
 
 (session/on-change! ::index index/note!)
 (rf/reg-sub-raw :nodes-by-id (fn [_ _] (reaction (:nodes (index/of @session/graph)))))
@@ -111,10 +117,9 @@
               (mapcat (fn [e]
                         (let [id (:v (first (d/datoms db :eavt e :resource/id)))]
                           (map (fn [d] [id (:a d) (:v d)]) (d/datoms db :eavt e))))))
-        {:docker/id nil :git/conflicts nil :process/zombie? true :project/duplicates nil :github/alert nil
-         :github/failing? true :github/yours? true :race/overtaken? true}))
+        index/suspicious))
 
-(rf/reg-sub-raw :graph/suspects (fn [_ _] (reaction (suspects @session/graph))))
+(reg-seldom! :graph/suspects :suspects suspects)
 
 (defn- facts-of [db e] (into {} (map (juxt :a :v)) (d/datoms db :eavt e)))
 
@@ -141,7 +146,7 @@
                         [(:resource/id from) v (:resource/id to)])))}))
 
 ;; apart, so that the board is only worked out again when any of this changed
-(rf/reg-sub-raw :race/facts (fn [_ _] (reaction (race-facts @session/graph))))
+(reg-seldom! :race/facts :race race-facts)
 (rf/reg-sub :race/board :<- [:race/facts] (fn [{:keys [entities pulls links people]} _] (race/board entities pulls links people)))
 (rf/reg-sub :race/totals :<- [:race/board] (fn [board _] (:totals board)))
 
