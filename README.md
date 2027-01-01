@@ -1,4 +1,4 @@
-helloxx# Akashi
+# Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
 Docker containers and images, and with i3 your windows), what your projects depend on, what happens to them on
@@ -47,6 +47,39 @@ pm2 stop akashi-dev             # waits until the graph is saved
 
 After logging in again, use `pm2 restart akashi-dev --update-env`, or it looks for the old display.
 
+### A stable one beside it
+
+The development app restarts and breaks while you work on it. A second Akashi can run beside it: a
+release build of one commit, as a service of systemd, with its own log in `~/.local/share/akashi/home`.
+It needs no window, and other programs can [ask it about the graph](#asking-from-other-programs).
+
+```sh
+npm run stable                  # builds the last commit of this checkout, and installs `akashi`
+npm run stable -- main          # or another commit
+systemctl --user start akashi-stable
+akashi status                   # whether it runs, and what of the graph is there
+akashi open                     # opens its window; closing that leaves it running
+akashi rollback                 # back to the release before
+journalctl --user -u akashi-stable
+```
+
+To start it along with i3, put this in its config:
+
+```
+exec --no-startup-id "systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart akashi-stable.service"
+```
+
+- `npm run stable` only takes what is committed. Releases are in `~/.local/share/akashi/releases`,
+  the last three of them. A new one restarts the service if it runs.
+- It also links the skills in `.claude/skills` into `~/.claude/skills`, so that agents find them
+  whatever they work on.
+- It starts with an empty graph. To go on from that of the development app, copy `journal` and
+  `github` from `.dev` to the new home before the first start. From then on they are apart: a
+  folder, note or tag added in one is not in the other.
+- Both look at the same machine, so that is done twice, and both use up the same GitHub limit.
+- Chromium's sandbox needs a helper that belongs to root. `npm run stable` uses the one of this
+  checkout if it is [set up](#run-it), and otherwise says how to make one for all releases.
+
 On some Linux systems Electron aborts with "SUID sandbox helper binary was found, but
 is not configured correctly". Fix it once per Electron install:
 
@@ -54,6 +87,9 @@ is not configured correctly". Fix it once per Electron install:
 sudo chown root:root node_modules/electron/dist/chrome-sandbox
 sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 ```
+
+`AKASHI_DAEMON=1` lets the app start and go on without a window, `AKASHI_API=1` has it answer other
+programs, and `AKASHI_NAME` is what its windows are called, to tell two apart.
 
 Set `AKASHI_HOME=/some/dir` to keep the event log somewhere other than Electron's
 user data directory, for example to try things out without touching your real log.
@@ -111,6 +147,7 @@ user data directory, for example to try things out without touching your real lo
 | something to do with a window | an event with `reg-window!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/desktop.cljs` |
 | something for Emacs to do | a case in `main/emacs-act.el`, an event with `reg-pane!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/emacs.cljs` |
 | a source of activity | something that calls `take-in!` in `main/activity.cljs`, a lane in `renderer/activity.cljs`, and what can cause it in `causes-of` in `activity.cljc` |
+| a question other programs can ask | the schema and `root` in `main/api.cljs` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## Several graphs
@@ -198,6 +235,29 @@ the overview, the maps, the activity and the race, can send to one inspector.
   that `?selected` means and that the closer look (⤢) shows.
 - A file can be edited in one place at a time; other inspectors with it say where.
 - Which inspectors there are and what they take from is kept in `inspectors.edn` beside the log.
+
+## Asking from other programs
+
+With `AKASHI_API=1`, which the [stable one](#a-stable-one-beside-it) has, Akashi answers
+[GraphQL](https://graphql.org) about the graph as it is now (`api.cljs`).
+
+```sh
+akashi ask '{problems {cause total resources(first: 3) {id label}}}'
+akashi ask 'query($q: String!) {find(where: $q) {totalNodes nodes {id label}}}' \
+  '{"q": "[?node :git/behind-default ?n] [(> ?n 100)]"}'
+akashi schema                   # all there is to ask
+```
+
+- `find` takes the same queries as the rules of a [graph](#several-graphs), and `vocabulary` lists
+  what they can use. `search` goes by name, `path` tells how two things are linked, and `events`
+  what happened to one.
+- It can only be read. Nothing can be changed or run this way.
+- It listens on the file `api.sock` in the data folder, which only your user can open, and on no
+  port. Without `akashi`, use `curl --unix-socket`, with `POST /graphql` or `GET /schema`.
+- What files, messages and recorded keys say is not on the graph, so it isn't in the answers.
+  Your notes are, and names and attributes, many of them written by others: titles, branches, files.
+- All windows wait while it works on an answer, so it stops after 3 seconds or 5000 things.
+- While `status` says that the graph is not `complete`, as after a first start, things are missing.
 
 ## Workspaces
 
