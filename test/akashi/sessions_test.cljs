@@ -17,16 +17,43 @@
   (is (= [[nil "a.clj"]] (sessions/paths-in "cd $X && cat a.clj" "/w")) "no guess where that is")
   (is (= [["/w" "/r/a.clj"]] (sessions/paths-in "cat '/r/a.clj'." "/w"))))
 
+(deftest commits-in-a-command
+  (is (= ["/w"] (sessions/commits-in "git add . && git commit -qm 'x y' && git commit --amend" "/w")))
+  (is (= ["/r/sub" "/o"] (sessions/commits-in "cd /r/sub; git -c user.name='A B' commit -m x; git -C /o commit" "/w")))
+  (is (= [] (sessions/commits-in "git log; git cat-file commit HEAD; git commit-tree x; cd $X && git commit" "/w"))))
+
+(deftest what-a-command-did-shows-once-it-ended
+  (let [disk {:resolve-path (fn [_ p] p) :found (fn [all] (map second all)) :changed? (fn [p from to] (and (= "/b.clj" p) (<= from 15 to)))}
+        add  (fn [s fact] (sessions/add s fact disk))
+        ran  (add {} {:at 10 :cwd "/w" :commands [{:text "cat /a.clj; fix /b.clj; git commit SECRET" :id "t1"}]})
+        does #(update-vals (:files %) first)]
+    (is (= {"/a.clj" "ran a command on" "/b.clj" "ran a command on"} (does ran)))
+    (is (not (str/includes? (pr-str ran) "SECRET")) "nor is the command kept")
+    (is (= ran (add ran {:ended [["other" 20]]})))
+    (let [over (add ran {:ended [["t1" 20]]})]
+      (is (= {"/a.clj" "ran a command on" "/b.clj" "edited"} (does over)))
+      (is (= [["/w" 10 20]] (:made over)))
+      (is (= [] (:open over)))
+      (is (= over (add over {:ended [["t1" 30]]})) "once"))
+    (is (= "ran a command on" (get (does (add ran {:ended [["t1" 12]]})) "/b.clj")) "changed later, by something else")
+    (is (= "edited" (get (does (add ran {:at 20 :ended [[:all 20]]})) "/b.clj")))
+    (is (= "edited" (get (does (add {} {:at 10 :commands [{:text "x /b.clj" :ended 20}]})) "/b.clj")))))
+
+(deftest when-a-tool-ended
+  (is (= [["toolu_1" "2027-01-01T10:00:00.000Z"]]
+         (sessions/claude-ended "{\"type\":\"user\",\"message\":{\"content\":[{\"tool_use_id\":\"toolu_1\",\"type\":\"tool_result\",\"content\":\"x\"}]},\"timestamp\":\"2027-01-01T10:00:00.000Z\"}")))
+  (is (nil? (sessions/claude-ended "{\"type\":\"user\"}"))))
+
 (deftest what-a-tool-did
   (is (= {:touched [["read" "/a"]]} (sessions/did "Read" {:file_path "/a"}) (sessions/did "read" {:path "/a"}) (sessions/did "read_file" {:Path "/a"})))
   (is (= {:touched [["edited" "a.clj"] ["edited" "b c.clj"]]}
          (sessions/did "patch" {:patchText "*** Begin Patch\n*** Update File: a.clj\n@@\n-x\n+*** y\n*** Add File: b c.clj\n+z\n*** End Patch"})))
-  (is (= {:commands [["ls" "/w"]]} (sessions/did "shell" {:command "ls" :workdir "/w"})))
+  (is (= {:commands [{:text "ls" :folder "/w"}]} (sessions/did "shell" {:command "ls" :workdir "/w"})))
   (is (nil? (sessions/did "WebSearch" {:query "x"})))
   (is (nil? (sessions/did "Read" {:file_path 1})) "whatever a model makes up"))
 
 (deftest what-says-more-wins-and-there-is-an-end
-  (let [add  (fn [s touched] (sessions/add s {:touched touched} (fn [_ p] p) (constantly [])))
+  (let [add  (fn [s touched] (sessions/add s {:touched touched} {:resolve-path (fn [_ p] p) :found (constantly []) :changed? (constantly false)}))
         s    (-> {} (add [["edited" "/a"]]) (add [["read" "/a"] ["read" "/b"]]))
         many (reduce #(add %1 [["read" (str "/f" %2)]]) s (range 1000))]
     (is (= {"/a" "edited" "/b" "read"} (update-vals (:files s) first)))

@@ -318,6 +318,22 @@
             (doseq [state [@#'git/looked @#'git/files-of @#'git/older @#'git/led-to]] (reset! state {}))
             (.then (git/poll!) (fn [] (is (= before (count (store/events))) "nothing was missed"))))))
 
+(deftest commits-made-between-two-times
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "journal"))
+          [dir & shas] (source! root)
+          at   (js/parseInt (git! dir "log" "-1" "--format=%ct") 10)
+          ids  (set (map #(git/commit-id dir %) shas))]
+      (is (= [] (git/made-between dir 0 at)) "git wasn't asked about it yet")
+      (store/reconcile! :files [(store/snapshot (str "file:" dir) :directory dir {:file/path dir} [])])
+      (-> (git/poll!)
+          (.then (fn []
+                   (is (= ids (set (git/made-between dir (- at 60) at))))
+                   (is (= [] (git/made-between dir (inc at) (+ at 60))))
+                   (is (= [] (git/made-between dir 0 (- at 60))))))
+          (finish root done)))))
+
 (deftest only-what-changed-is-recorded
   (async done
     (let [root (tmp)

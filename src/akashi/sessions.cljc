@@ -1,6 +1,7 @@
 (ns akashi.sessions
   "What the records of Claude Code, OpenCode and Antigravity say an agent did, as facts that are the
-  same for all of them: {:at :title :cwd :branch :model :pr :touched [[does path]] :commands [[text folder]]}.
+  same for all of them: {:at :title :cwd :branch :model :pr :touched [[does path]] :commands [{:text :folder :id :ended}]
+  :ended [[id at]]}. A command is known by its id until it ended, or for :all by what comes after it.
   None of what was said is in them."
   (:refer-clojure :exclude [short])
   (:require [clojure.string :as str]))
@@ -35,7 +36,7 @@
     (cond
       (and k (string? (k input))) {:touched [[does (k input)]]}
       (and command (string? (command input)))
-      {:commands [[(command input) (let [at (when folder (folder input))] (when (string? at) at))]]}
+      {:commands [{:text (command input) :folder (let [at (when folder (folder input))] (when (string? at) at))}]}
       (#{"patch" "apply_patch"} tool) {:touched (mapv #(vector "edited" %) (patched (or (:patchText input) (:patch input))))})))
 
 (defn- all-of [parts] (apply merge-with into parts))
@@ -58,6 +59,19 @@
       (re-find #"/|\.\w{1,8}$" word) (recur more folder (conj found [folder (str/replace word #"[.,]+$" "")]))
       :else (recur more folder found))))
 
+(defn commits-in
+  "The folders that a shell command runs `git commit` in, like `paths-in`."
+  [command folder]
+  (loop [[[_ to in] & more] (re-seq #"(?:^|[;&|(\n])\s*cd\s+[\"']?([^\s\"';&|)]+)|\bgit((?:\s+-[cC]\s+(?:\"[^\"]*\"|'[^']*'|[^\s\"'])+)*)\s+commit(?![\w-])" command)
+         folder folder, found []]
+    (let [within (fn [to] (cond (re-find #"^-$|[$`*]" to) nil
+                                (re-find #"^[/~]" to) to
+                                folder (str folder "/" to)))]
+      (cond
+        (and (nil? to) (nil? in)) (vec (distinct (remove nil? found)))
+        to   (recur more (within to) found)
+        :else (recur more folder (conj found (if-let [[_ dir] (re-find #"-C\s+[\"']?([^\s\"']+)" in)] (within dir) folder)))))))
+
 ;; --- their records --------------------------------------------------------------
 
 (defn claude-says?
@@ -67,6 +81,15 @@
   (or (str/includes? line "\"type\":\"tool_use\"")
       (boolean (re-find #"^\{\"type\":\"(ai-title|custom-title|pr-link)\"" line))
       (and (< (count line) 20000) (str/includes? line "\"type\":\"user\"") (str/includes? line "\"cwd\""))))
+
+(defn claude-ended
+  "From a line that says what tools answered, [[id time]], without taking it apart either."
+  [line]
+  (when (str/includes? line "\"tool_result\"")
+    (when-let [[_ at] (last (re-seq #"\"timestamp\":\"(\d{4}-[^\"]{10,30})\"" line))]
+      (mapv (fn [[_ id]] [id at]) (re-seq #"\"tool_use_id\":\"([\w-]+)\"" line)))))
+
+(defn- with-id [fact id] (cond-> fact (and id (:commands fact)) (update :commands (partial mapv #(assoc % :id id)))))
 
 (defn claude
   "A fact from a line of Claude Code, or nil."
@@ -82,7 +105,7 @@
              (when (and gitBranch (not= "HEAD" gitBranch)) {:branch gitBranch})
              (when (and (= "assistant" type) (:model message)) {:model (:model message)})
              (when (sequential? content)
-               (all-of (for [{:keys [type name input]} content :when (= "tool_use" type)] (did name input))))))
+               (all-of (for [{:keys [type name input id]} content :when (= "tool_use" type)] (with-id (did name input) id))))))
     nil))
 
 (defn antigravity
@@ -90,7 +113,7 @@
   JSON in JSON."
   [{:keys [created_at model tool_calls]} plain]
   (when (or created_at (seq tool_calls))
-    (merge (when created_at {:at created_at})
+    (merge (when created_at {:at created_at :ended [[:all created_at]]})
            (when model {:model model})
            (all-of (for [{:keys [name args]} tool_calls] (did name (update-vals args plain)))))))
 
@@ -130,13 +153,43 @@
     (into {} (take most) (sort-by (fn [[_ [does n]]] [(if (= "edited" does) 0 1) (- n)]) files))
     files))
 
+(def ^:private most-open "Commands that haven't ended, as far as is known. Some never say so." 20)
+
+(defn- settle
+  "What a command did, now that it is known when it ended: files it names that changed meanwhile it edited,
+  and a commit made meanwhile is its own."
+  [session {:keys [at paths commits]} ended changed?]
+  (let [edited (filter #(changed? % at ended) paths) n (:n session 0)]
+    (cond-> session
+      (seq edited)  (-> (update :files #(reduce (fn [files p] (touch files ["edited" p] n)) % edited))
+                        (assoc :n (inc n)))
+      (seq commits) (update :made (fnil into []) (map #(vector % at ended)) commits))))
+
+(defn- end [{:keys [open] :as session} [id at] changed?]
+  (let [ends? (fn [c] (or (= :all id) (= id (:id c))))]
+    (reduce #(settle %1 %2 at changed?)
+            (cond-> session (some ends? open) (assoc :open (vec (remove ends? open))))
+            (filter ends? open))))
+
 (defn add
   "The session with a fact taken in. `resolve-path` gives the full path for a [folder path] that a tool
-  named, and `found` those in a command that are there."
-  [{:keys [n] :or {n 0} :as session} {:keys [at title cwd branch model pr touched commands]} resolve-path found]
+  named, `found` those in a command that are there, and `changed?` says whether a file was last written
+  between two times."
+  [{:keys [n] :or {n 0} :as session} {:keys [at title cwd branch model pr touched commands ended]} {:keys [resolve-path found changed?]}]
   (let [cwd   (or cwd (:cwd session))
+        session (reduce #(end %1 %2 changed?) session ended)
+        n     (:n session n)
+        ran   (for [{:keys [text folder] :as c} commands :let [folder (or folder cwd)]]
+                (-> (select-keys c [:id :ended]) ; not the text: that was said
+                    (assoc :at at :paths (found (paths-in text folder)) :commits (into [] (keep #(resolve-path cwd %)) (commits-in text folder)))))
         new   (concat (for [[does p] touched :let [p (resolve-path cwd p)] :when p] [does p])
-                      (for [[text folder] commands, p (found (paths-in text (or folder cwd)))] ["ran a command on" p]))]
+                      (for [{:keys [paths]} ran, p paths] ["ran a command on" p]))
+        over? (fn [c] (and (:at c) (:ended c)))
+        after (fn [session]
+                (reduce #(settle %1 %2 (:ended %2) changed?)
+                        (cond-> session
+                          (some (complement over?) ran) (update :open #(vec (take-last most-open (into (vec %) (remove over?) ran)))))
+                        (filter over? ran)))]
     (cond-> (assoc session :n (+ n (count new)))
       title     (assoc :title title)
       cwd       (assoc :cwd cwd)
@@ -146,4 +199,5 @@
       pr        (update :prs (fnil conj #{}) pr)
       (seq new) (assoc :files (fewer (reduce (fn [files [i t]] (touch files t (+ n i))) (:files session {}) (map-indexed vector new)))
                        ;; what it has in hand, for following it
-                       :now   (peek (vec new))))))
+                                              :now   (peek (vec new)))
+      (seq ran) after)))

@@ -617,6 +617,29 @@
         (store/update! :git (news (vals changed)) gone)))
     (reset! recorded {:parts now :version (store/version :git)})))
 
+(defonce ^:private by-time (atom {})) ; {repo [commits [[seconds id], the oldest first]]}, for made-between
+
+(defn- timed [repo]
+  (let [{:keys [commits]} (@looked repo) [before known] (@by-time repo)]
+    (if (identical? commits before)
+      known
+      (let [known (into [] (comp (filter #(instance? Commit %))
+                                 (map (fn [^Commit c] [(js/parseInt (nth (nul-split (.-text c)) 3) 10) (.id c)])))
+                        commits)
+            known (vec (sort-by first known))]
+        (swap! by-time assoc repo [commits known])
+        known))))
+
+(defn made-between
+  "Ids of the commits of a repository made in these seconds, both included."
+  [repo from to]
+  (let [all (or (timed repo) []) ; git may not have been asked about it yet
+        at  (loop [low 0 high (count all)]
+              (if (< low high)
+                (let [mid (quot (+ low high) 2)] (if (< (first (nth all mid)) from) (recur (inc mid) high) (recur low mid)))
+                low))]
+    (into [] (comp (take-while #(<= (first %) to)) (map second)) (subvec all at))))
+
 (defn poll! []
   (let [repos  (vec (repos))
         wanted (wanted) pinned (pinned)

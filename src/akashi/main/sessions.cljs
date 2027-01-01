@@ -7,13 +7,14 @@
             ["os" :as os]
             ["path" :as path]
             [akashi.main.files :as files]
+            [akashi.main.git :as git]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
             [akashi.sessions :as sessions]
             [clojure.string :as str]))
 
-(def ^:private version "Of what is kept. With another one all is read again." 1)
+(def ^:private version "Of what is kept. With another one all is read again." 2)
 (def ^:private piece "Bytes read at a time, so that nobody waits for long." (* 1024 1024))
 (def ^:private longest-line (* 32 1024 1024))
 
@@ -77,10 +78,19 @@
                  (filter #(some-> ^js (when (or (files/root-of %) (original (path/dirname %))) (stat %)) .isFile)))
         found))
 
+(defn- changed-between?
+  "Whether a file was last written then. Of what is long past this finds only the last time."
+  [p from to]
+  (let [at (some-> ^js (stat p) .-mtimeMs)] (boolean (and at from to (<= (- from 50) at (+ to 50))))))
+
+(def ^:private disk {:resolve-path full :found there :changed? changed-between?})
+
 (defn- take-in! [id base fact]
   (when fact
-    (let [fact (cond-> fact (:at fact) (update :at millis))]
-      (swap! state (fn [s] (-> (update-in s [:sessions id] #(sessions/add (merge base %) fact full there))
+    (let [fact (-> fact
+                   (cond-> (:at fact) (update :at millis))
+                   (cond-> (:ended fact) (update :ended (partial mapv (fn [[id at]] [id (millis at)])))))]
+      (swap! state (fn [s] (-> (update-in s [:sessions id] #(sessions/add (merge base %) fact disk))
                                (assoc :dirty? true)))))))
 
 ;; --- files that only grow ------------------------------------------------------------
@@ -142,7 +152,9 @@
            (let [new? (nil? (get-in @state [:sessions id]))
                  base (assoc base :program "claude" :file file)
                  base (if (and new? (:parent base)) (assoc base :title (helper-title file)) base)]
-             (new-lines! file #(when (sessions/claude-says? %) (take-in! id base (sessions/claude (parse %)))))))
+             (new-lines! file #(let [ended (when (seq (get-in @state [:sessions id :open])) (sessions/claude-ended %))]
+                                 (when (seq ended) (take-in! id base {:ended ended}))
+                                 (when (sessions/claude-says? %) (take-in! id base (sessions/claude (parse %))))))))
          (claude-files dir)))
 
 (defn- claude-live
@@ -170,11 +182,13 @@
   (with-db file
     (fn [q]
       (doseq [[id session seen] some-of-them
-              ^js r (q "select m.time_created at, m.time_updated updated, json_extract(p.value, '$.name') tool, json_extract(p.value, '$.state.input') input
+              ^js r (q "select m.time_created at, m.time_updated updated, json_extract(p.value, '$.name') tool, json_extract(p.value, '$.state.input') input,
+                               json_extract(p.value, '$.time.ran') ran, json_extract(p.value, '$.time.created') made, json_extract(p.value, '$.time.completed') ended
                         from session_message m, json_each(m.data, '$.content') p
                         where m.session_id = ? and m.type = 'assistant' and m.time_updated > ? and json_extract(p.value, '$.type') = 'tool'
                         order by m.seq" session seen)]
-        (take-in! id nil (merge {:at (.-at r)} (sessions/did (.-tool r) (parse (.-input r)))))))))
+        (take-in! id nil (-> (merge {:at (or (.-ran r) (.-made r) (.-at r))} (sessions/did (.-tool r) (parse (.-input r))))
+                             (update :commands (partial mapv #(assoc % :ended (.-ended r))))))))))
 
 (defn- opencode! [file]
   (let [^js s (stat (str file "-wal")) ^js s (or s (stat file)) mark (when s (.-mtimeMs s))]
@@ -235,6 +249,36 @@
                   (names (path/join dir "brain"))))
          dirs))
 
+;; --- commits ------------------------------------------------------------------------------------
+
+(defn- repo-of
+  "The folder of the repository around a folder, which for a worktree elsewhere is the checkout it was made from."
+  [folder]
+  (if-let [[_ main] (when-not (files/root-of folder) (original folder))]
+    main
+    (loop [dir folder]
+      (cond (stat (path/join dir ".git")) dir
+            (= dir (path/dirname dir))    nil
+            :else                         (recur (path/dirname dir))))))
+
+(defn- made-by
+  "Ids of the commits made in `made`, [[folder from to]]. Git has whole seconds. One that was amended since is
+  another commit, and isn't there."
+  [made]
+  (into #{} (mapcat (fn [[folder from to]]
+                      (when-let [repo (repo-of folder)]
+                        (git/made-between repo (js/Math.floor (/ from 1000)) (js/Math.ceil (/ to 1000))))))
+        made))
+
+(defonce ^:private own-commits (atom {})) ; {id [made, version of what git told, commits]}
+
+(defn- commits-of [id made]
+  (when (seq made)
+    (let [now [(count made) (store/version :git)] [before known] (get @own-commits id)]
+      (if (= now before)
+        known
+        (let [found (made-by made)] (swap! own-commits assoc id [now found]) found)))))
+
 ;; --- on the graph --------------------------------------------------------------------------------
 
 (defn- at-times "Ten minutes, or each step of an agent would be an event." [ms] (when ms (* 600000 (js/Math.floor (/ ms 600000)))))
@@ -248,7 +292,7 @@
         (and busy? (or (contains? opencode-live id)
                        (< (- (js/Date.now) (or active 0)) busy-for))) "working"))
 
-(defn- describe [id {:keys [program title cwd branch model parent prs files started active]} state pid]
+(defn- describe [id {:keys [program title cwd branch model parent prs files started active made]} state pid]
   (let [in (some-> cwd place)]
     (store/snapshot id :session (or (not-empty title) (str (sessions/programs program) (when cwd (str " in " (path/basename cwd)))))
                     {:session/program (sessions/programs program)
@@ -261,6 +305,7 @@
                     (concat (when in [["works in" (first in)]])
                             (when parent [["started by" parent]])
                             (when-let [p (some-> pid processes/id-of)] [["runs as" p]])
+                            (for [c (commits-of id made)] ["made" c])
                             (for [[slug n] prs] ["works on" (str "pr:" (str/lower-case slug) "#" n)])
                             (for [[p [does]] files :let [[id copy?] (place p)] :when id]
                               [(if (and copy? (not= "ran a command on" does)) (str does " a copy of") does) id])))))
@@ -272,7 +317,7 @@
     (into {} (for [[id s] sessions
                    :let [pid (second (live id))]]
                ;; :n stands for the files, which would take long to compare
-               [id [(-> (dissoc s :now :files :mark :file) (update :active at-times)) (state-of id s live opencode-live) pid (some-> pid processes/id-of) roots]]))))
+               [id [(-> (dissoc s :now :files :mark :file :open :made) (assoc :commits (commits-of id (:made s))) (update :active at-times)) (state-of id s live opencode-live) pid (some-> pid processes/id-of) roots]]))))
 
 (defn- record!
   "Describes only those of which something changed, a few at a time: there are thousands the first time."
@@ -354,6 +399,7 @@
   [dir]
   (let [file (path/join dir "sessions.json")]
     (reset! copies {})
+    (reset! own-commits {})
     (reset! state (merge {:file file :saved-at 0} (attempt #(from-kept (fs/readFileSync file "utf8")))))))
 
 (defn hooked!
