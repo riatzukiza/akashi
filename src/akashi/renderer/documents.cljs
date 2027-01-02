@@ -212,7 +212,9 @@
       markdown?             ^{:key id} [text-of {:id id :text text :out out :part part :visit visit}]
       :else                 [:div.detail [editor {:id id :name label :text text :read-only read-only}]])))
 
-(defn- middle [{{:keys [id state label markdown? pdf? out modified path]} :page :keys [part visit editing? ready?]}]
+(defn middle
+  "A file. `why` says why it can't be changed here, and `line` is where to go in one that isn't Markdown."
+  [{{:keys [id state label markdown? pdf? out modified path]} :page :keys [part visit editing? ready? line why]}]
   (let [{:keys [text error version read-only draft] :as found} (<sub [:inspection id])
         text? (and text (or version read-only))]
     (case state
@@ -228,10 +230,11 @@
         (not text?)                [:p.muted (or text "There is no text in this.")]
         (or editing? (not markdown?))
         [:div.detail [editor {:id id :name path :text text :version version :modified modified :draft draft
-                              :read-only (or read-only (when-not editing? "press Edit to change it"))}]]
+                              :line line :visit visit
+                              :read-only (or read-only (when-not editing? (or why "press Edit to change it")))}]]
         :else
         [:<>
-         (when draft [:p.notice "You have changes here that aren't saved. " [:button {:on-click #(dispatch! [:document/edit true])} "Go on editing"]])
+         (when (and draft (not why)) [:p.notice "You have changes here that aren't saved. " [:button {:on-click #(dispatch! [:document/edit true])} "Go on editing"]])
          (when read-only [:p.notice (str "Read-only: " read-only)])
          (when-not ready? [:p.notice {:role "status"} "Looking up where the links lead…"])
          ^{:key id} [text-of {:id id :text text :out out :part part :visit visit}]]))))

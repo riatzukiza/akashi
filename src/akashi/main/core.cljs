@@ -128,6 +128,8 @@
                          (.catch (i3/send! [(str "[id=" x "] move container to workspace " agents-workspace)]) (constantly nil)))
                       ms)))))
 
+(rf/reg-fx :walk/open (fn [panels] (doseq [k panels] (windows/open! k {:aside? true}))))
+
 (rf/reg-fx
  :session/look-at ; a file in a worktree, shown where the one it is a copy of would be
  (fn [{:keys [path on-result]}]
@@ -164,14 +166,15 @@
   "Closely while someone looks at them, and now and then for the graph."
   []
   (when (or (contains? (:detached @db/app-db) :documents)
+            (seq (get-in @db/app-db [:walk :views]))
             (< 60000 (- (js/Date.now) @documents-read)))
     (reset! documents-read (js/Date.now))
     (.then (documents/scan!)
            (fn [changed]
              ;; the watchers come first, or what they report would go from us to them each time
              (when (< 30 (js/process.uptime)) (documents/record!))
-             (when-let [id (session/document @db/app-db)]
-               (when (changed (documents/id->path id)) (rf/dispatch [:resource/inspect id])))))))
+             (doseq [id (distinct (cons (session/document @db/app-db) (map :id (get-in @db/app-db [:walk :views]))))]
+               (when (some-> (documents/id->path id) changed) (rf/dispatch [:resource/inspect id])))))))
 
 (rf/reg-fx :desktop/send (fn [commands] (or-toast! (i3/send! commands))))
 (rf/reg-fx :desktop/rename

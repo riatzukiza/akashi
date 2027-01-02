@@ -1,20 +1,27 @@
 (ns akashi.main.api
-  "The graph for other programs, as GraphQL, and only to read. It listens on a socket file in the data folder
+  "The graph for other programs, as GraphQL, and only to read. Agents can also show you things and wait for your
+  answer, see walk.cljc. It listens on a socket file in the data folder
   that only your user can open, and not on a port: a page in a browser can reach those.
   All windows wait while a request is answered, so each has limits."
-  (:require ["fs" :as fs]
+  (:require ["crypto" :as crypto]
+            ["fs" :as fs]
             ["graphql" :as gql]
             ["http" :as http]
             ["path" :as path]
             [akashi.graphs :as graphs]
             [akashi.health :as health]
             [akashi.log :as log]
+            [akashi.main.documents :as documents]
+            [akashi.main.files :as files]
             [akashi.main.index :as index]
             [akashi.main.session :as session]
+            [akashi.main.sessions :as sessions]
             [akashi.main.store :as store]
             [akashi.main.views :as views]
+            [akashi.walk :as walk]
             [clojure.string :as str]
             [datascript.core :as d]
+            [re-frame.core :as rf]
             [re-frame.db :as db]))
 
 (def sdl "
@@ -460,11 +467,75 @@ type Event {
       (@on-hook program session event)
       true)))
 
+;; A walkthrough. Whoever has its number may go on with it, wait for what you say, and end it. Only what is in
+;; your folders or on the graph can be shown, so that this can't have Akashi fetch or open anything else.
+
+(defn- found-view
+  "The view with the :id of what it shows, or {:error why}."
+  [{:keys [file id] :as view}]
+  (let [p     (or file (documents/id->path id))
+        known (when p (documents/landing (files/file-id (path/normalize p))))]
+    (cond
+      (nil? p)                     (if (store/resource id) view {:error (str "There is no " id " on the graph")})
+      (not (path/isAbsolute p))    {:error (str "Give the whole path of " p)}
+      (documents/resource known)   (-> view (dissoc :file) (assoc :id known))
+      ;; in a worktree outside the folders, as a copy of the file that is in one
+      (try (:copy (sessions/look-at p)) (catch :default _ nil))
+      (if (fs/existsSync p) (-> view (dissoc :file) (assoc :id (str "copy:" p) :copy p)) {:error (str "There is no " p)})
+      :else                        {:error (str "There is no " p ", or it is in none of the folders you added")})))
+
+(defn- take-answers!
+  "Resolves to what you said, once you have, or that you ended it. nil if who asked went away first."
+  [id ^js res]
+  (js/Promise.
+   (fn [resolve]
+     (let [k     (js/Symbol "waits")
+           done! (fn [found] (remove-watch db/app-db k) (resolve found))
+           look! (fn []
+                   (let [{:keys [answers ended?] now :id} (:walk @db/app-db)]
+                     (cond
+                       (not= now id) (done! {:walk id :answers [] :ended true})
+                       (seq answers) (do (rf/dispatch-sync [:walk/taken id])
+                                         (done! {:walk id :answers answers :ended (boolean ended?)})))))]
+       (rf/dispatch [:walk/listens id true])
+       (.on res "close" (fn [] (rf/dispatch [:walk/listens id false]) (done! nil)))
+       ;; not from within the event that changed it
+       (add-watch db/app-db k (fn [_ _ old new] (when-not (identical? (:walk old) (:walk new)) (js/setTimeout #(when (contains? (.-watches db/app-db) k) (look!)) 0))))
+       (look!)))))
+
+(defn- walk! [body ^js res]
+  (let [{id :walk :keys [end wait] :as asked} (try (js->clj (js/JSON.parse body) :keywordize-keys true) (catch :default _ nil))
+        open    (:walk @db/app-db)
+        there?  (and id (= id (:id open)))
+        step    (when (map? asked) (dissoc asked :walk :end :wait))
+        problem (when (or (seq step) (nil? id)) (walk/problem step))
+        views   (when-not problem (mapv found-view (:views step)))
+        answer! (fn [id] (.then (take-answers! id res) #(when % (json! res 200 (clj->js %)))))]
+    (cond
+      (nil? body)           (refuse! res 413 "That is too long")
+      (not (map? asked))    (refuse! res 400 "Send JSON")
+      (not (loaded?))       (refuse! res 503 "Akashi is still opening its log. Try again in a moment")
+      (and id (not there?)) (refuse! res 410 "That walkthrough has ended")
+      end                   (do (rf/dispatch-sync [:walk/end]) (json! res 200 #js {:walk id :ended true}))
+      (and id (empty? step)) (answer! id)
+      problem               (refuse! res 400 problem)
+      (and id (:ended? open)) (answer! id) ; which says so, and what you said last
+      (and open (nil? id) (not (:ended? open)))
+      (refuse! res 409 (str "The walkthrough “" (:title open) "” is open. Another can begin once it has ended"))
+      (some :error views)   (refuse! res 400 (some :error views))
+      :else
+      (let [id (or id (.toString (.randomBytes crypto 6) "hex"))]
+        (rf/dispatch-sync [:walk/show id (cond-> step (:views step) (assoc :views views))])
+        (if (false? wait) (json! res 200 #js {:walk id}) (answer! id))))))
+
 (defn- respond! [home ^js req res]
   (case (str (.-method req) " " (.-url req))
     "GET /schema"   (reply! res 200 "text/plain; charset=utf-8" sdl)
     "POST /hook"    (.then (take-in req) #(if (hook! %) (json! res 200 #js {}) (refuse! res 400 "Send JSON with a `session` and an `event`"))
                            (fn [_]))
+    "POST /walk"    (-> (take-in req)
+                        (.then #(walk! % res))
+                        (.catch (fn [e] (when-not (.-headersSent ^js res) (refuse! res 500 (or (ex-message e) (str e)))))))
     "POST /graphql"
     (-> (take-in req)
         (.then (fn [body]
@@ -476,7 +547,7 @@ type Event {
                      (not (loaded?))       (refuse! res 503 "Akashi is still opening its log. Try again in a moment")
                      :else (json! res 200 (answer (about-now home) query (unchecked-get asked "variables")))))))
         (.catch (fn [e] (when-not (.-headersSent ^js res) (refuse! res 500 (or (ex-message e) (str e)))))))
-    (refuse! res 404 "There is POST /graphql, GET /schema and POST /hook")))
+    (refuse! res 404 "There is POST /graphql, GET /schema, POST /walk and POST /hook")))
 
 (defonce ^:private warming (atom nil)) ; the timer
 

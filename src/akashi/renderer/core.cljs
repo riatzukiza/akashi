@@ -6,6 +6,8 @@
             [akashi.renderer.graph :as graph]
             [akashi.renderer.panels :as panels]
             [akashi.renderer.remote :as remote :refer [<sub dispatch!]]
+            [akashi.renderer.walk :as walking]
+            [akashi.walk :as walk]
             [reagent.dom.client :as rdc]))
 
 (defonce ^:private root (delay (rdc/create-root (js/document.getElementById "app"))))
@@ -48,6 +50,8 @@
     (rdc/render @root (cond panel     [panel-window panel]
                             graph     [panel-window graph/view graph {}]
                             inspector [panel-window panels/inspector inspector]
+                            (= walk/guide k)   [panel-window walking/guide]
+                            (walk/panel->n k)  [panel-window walking/view k]
                             :else     [main-window]))))
 
 (defn- on-key [^js e]

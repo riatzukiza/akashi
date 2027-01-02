@@ -19,6 +19,7 @@
             [akashi.patch :as patch]
             [akashi.projection :as projection]
             [akashi.race :as race]
+            [akashi.walk :as walk]
             [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
@@ -36,7 +37,7 @@
     :emacs/summary :emacs/map :emacs/contents
     :documents/view :documents/remote :documents/found :documents/picture :documents/pdf :documents/kinds
     :discord/view :discord/messages :discord/kinds
-    :following
+    :following :walk/guide :walk/view
     :recording :activity :activity/chains :activity/hot :usage
     :race/board :race/totals})
 
@@ -153,7 +154,7 @@
 
 ;; --- app-db ------------------------------------------------------------------
 
-(doseq [k [:following :log :cursor :status :selected :inspections :drafts :shown :held :linking :growing
+(doseq [k [:following :walk :log :cursor :status :selected :inspections :drafts :shown :held :linking :growing
            :search :focus :toast :detached :subviews :workspaces :desktop :emacs :documents :discord :recording :activity :usage :look]]
   (rf/reg-sub k (fn [db _] (get db k))))
 
@@ -275,6 +276,31 @@
 (rf/reg-sub-raw :documents/found (fn [_ [_ text]] (reaction (documents/found @documents/library text))))
 (rf/reg-sub-raw :documents/picture (fn [_ [_ id]] (reaction (documents/picture id))))
 (rf/reg-sub-raw :documents/pdf (fn [_ [_ id]] (reaction (or (documents/pdf id) :none))))
+
+;; --- a walkthrough -------------------------------------------------------------
+
+(defn- called [{:keys [id copy]} nodes] (or (:label (nodes id)) (documents/label (if copy (str "file:" copy) id))))
+
+(rf/reg-sub
+ :walk/guide
+ :<- [:walk] :<- [:nodes-by-id]
+ (fn [[{:keys [title steps views listens? ended?] :as walk} nodes] _]
+   (when (and walk (not ended?))
+     {:title title :steps steps :listens? (boolean listens?)
+      :views (mapv (fn [{:keys [n note] :as view}] {:n n :note note :label (called view nodes)}) views)})))
+
+(rf/reg-sub-raw
+ :walk/view ; by its panel: a file as a :page, as in the view of documents, and anything else as an :entity
+ (fn [_ [_ panel]]
+   (reaction
+    (when-let [{:keys [id copy step] :as view} (some #(when (= panel (:n %)) %) (:views @(rf/subscribe [:walk])))]
+      (merge (select-keys view [:id :note :part :line])
+             {:visit step :ready? true :label (called view @(rf/subscribe [:nodes-by-id]))}
+             (cond
+               copy                     {:page (documents/copy id copy)}
+               (documents/id->path id)  {:page (documents/page @documents/library id) :ready? (some? @documents/library)}
+               :else                    {:entity  @(rf/subscribe [:resource/entity id])
+                                         :problem (some-> (get @(rf/subscribe [:problems]) id) (select-keys [:severity :cause]))}))))))
 
 ;; --- Discord -----------------------------------------------------------------
 

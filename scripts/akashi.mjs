@@ -26,6 +26,9 @@ akashi open                                     open its window
 akashi read <file>                              open a document in its window, if it is in a folder you added
 akashi follow [session|off]                     open what an agent works on, on the i3 workspace "agents"; without a
                                                 session, whichever works
+akashi walk '<JSON>'                            show things beside each other with what you say about them, and print
+                                                what the user answers; - reads the JSON from stdin
+akashi walk wait|end <walk>                     wait for the next answer, or close its windows
 akashi hooks on|off [claude|opencode|antigravity]
                                                 have agents tell Akashi at once when something happens in a session
 akashi install [commit]                         build that commit of this checkout, and run it from now on
@@ -39,9 +42,9 @@ const read = (command, args, options) => execFileSync(command, args, { encoding:
 
 // --- asking --------------------------------------------------------------------
 
-function send(method, url, body) {
+function send(method, url, body, timeout = 30000) {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath: path.join(home, "api.sock"), method, path: url, timeout: 30000 }, (res) => {
+    const req = request({ socketPath: path.join(home, "api.sock"), method, path: url, timeout }, (res) => {
       let text = "";
       res.setEncoding("utf8");
       res.on("data", (chunk) => (text += chunk));
@@ -61,6 +64,19 @@ async function ask(query, variables) {
   const answer = JSON.parse(await send("POST", "/graphql", JSON.stringify({ query, variables: values })));
   console.log(JSON.stringify(answer, null, 2));
   if (answer.errors) process.exitCode = 1;
+}
+
+// Somebody may take long to answer, so this waits for as long as it takes.
+async function walk(what, id) {
+  if (!what || (["wait", "end"].includes(what) && !id)) fail(help);
+  let asked;
+  if (what === "wait" || what === "end") asked = { walk: id, ...(what === "end" && { end: true }) };
+  else try { asked = JSON.parse(what === "-" ? readFileSync(0, "utf8") : what); } catch (e) { fail(`That is no JSON: ${e.message}`); }
+  for (const view of Array.isArray(asked?.views) ? asked.views : [])
+    if (typeof view?.file === "string") view.file = path.resolve(view.file);
+  const answer = JSON.parse(await send("POST", "/walk", JSON.stringify(asked), 0));
+  if (answer.errors) fail(answer.errors.map((e) => e.message).join("\n"));
+  console.log(JSON.stringify(answer, null, 2));
 }
 
 // --- its windows ----------------------------------------------------------------
@@ -330,6 +346,7 @@ switch (what) {
     break;
   case "open": open(); break;
   case "hook": await hook(rest[0]); break;
+  case "walk": await walk(rest[0], rest[1]); break;
   case "hooks": hooks(rest[0], rest[1]); break;
   case "follow": await send("GET", "/schema"); open(`--follow=${rest[0] ?? "all"}`); break;
   case "read": await openDocument(rest[0]); break;

@@ -8,6 +8,7 @@
             [akashi.inspectors :as inspectors]
             [akashi.main.feeds :as feeds]
             [akashi.main.session :as session]
+            [akashi.walk :as walk]
             [akashi.wire :as wire]
             [cljs.reader :as reader]
             [clojure.string :as str]
@@ -40,12 +41,15 @@
    :activity  {:title "Akashi: Activity" :width 1200 :height 800 :minWidth 320 :minHeight 240}
    :race      {:title "Akashi: Race to Zero" :width 1200 :height 850 :minWidth 320 :minHeight 300}
    :layout    {:title "Akashi: Layout" :width 1200 :height 850 :minWidth 520 :minHeight 300}
+   :walk      {:title "Akashi: Walkthrough" :width 560 :height 900 :minWidth 320 :minHeight 300}
    :timeline  {:title "Akashi: Timeline" :width 1000 :height 130 :minWidth 400 :minHeight 110}})
 
 (defn- shape [k]
   (or (shapes k)
       (when-let [id (inspectors/panel->id k)]
         {:title (str "Akashi: " (inspectors/title id)) :width 440 :height 900 :minWidth 280 :minHeight 300})
+      (when-let [n (walk/panel->n k)]
+        {:title (str "Akashi: View " n) :width 900 :height 900 :minWidth 320 :minHeight 200})
       {:title (str "Akashi: Graph " (graphs/panel->id k))
        :width 1200 :height 900 :minWidth 420 :minHeight 300}))
 
@@ -74,6 +78,7 @@
 (defn- closed! [k]
   (swap! windows dissoc k)
   (cond
+    (or (= walk/guide k) (walk/panel->n k)) (rf/dispatch [:walk/closed k])
     (not= :main k) (rf/dispatch [:panel/attach k])
     stays?         (doseq [^js w (vals @windows)] (.close w)) ; panels are no use without the graph
     :else          (.quit app)))

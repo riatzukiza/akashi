@@ -526,6 +526,16 @@
            [fact-chips said]]
           [:div.detail [detail :reader (or editor :reader) entity]]]))]))
 
+(defn look
+  "At what isn't a file, in a window that an agent opened."
+  [{:keys [entity problem]}]
+  (if-not (:resource/kind entity)
+    [:p.muted "This isn't on the graph now."]
+    (let [{:keys [where] :as said} (facts/facts entity (js/Date.now))]
+      [:aside.reader
+       [:div.about [title entity where] (when problem [problem-line problem]) [fact-chips said]]
+       [:div.detail [detail :reader :reader entity]]])))
+
 ;; --- bottom: time ------------------------------------------------------------
 
 (defn- growing

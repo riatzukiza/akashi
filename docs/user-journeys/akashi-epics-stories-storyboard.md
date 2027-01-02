@@ -30,6 +30,7 @@ Epics are in the order of their ids, which says nothing about what comes first.
 ## AK-003: [See what agents and programs are doing](../tickets/agents-and-programs-at-work.md)
 
 - AK-024 story: [Agent sessions on the graph](../tickets/agent-sessions.md)
+- AK-052 story: [An agent walks you through something](../tickets/agent-walkthroughs.md)
 - AK-025 story: [See where two agents change the same thing](../tickets/agents-in-each-others-way.md)
 - AK-026 story: [A view of processes](../tickets/process-view.md)
 - AK-027 story: [Ports and connections on the graph](../tickets/network-on-the-graph.md)

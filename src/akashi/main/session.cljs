@@ -3,7 +3,7 @@
   the selection, the filters. The log stays on disk, and app-db says how far it goes. The graph itself lives in
   DataScript and is only ever written by projecting events.
   The effects that need Electron or i3, :command/execute, :resource/look-up,
-  :window/open, :window/close, :window/look, :document/land, :document/fetch, :document/scan, :desktop/send, :desktop/rename, :desktop/gather and
+  :window/open, :window/close, :window/look, :document/land, :document/fetch, :document/scan, :desktop/send, :desktop/rename, :desktop/gather, :walk/open and
   :emacs/act, :activity/record and :activity/forget, are registered in core, and :query/retry in views."
   (:require [akashi.desktop :as desktop]
             [akashi.emacs :as emacs]
@@ -12,6 +12,7 @@
             [akashi.log :as log]
             [akashi.main.index :as index]
             [akashi.projection :as projection]
+            [akashi.walk :as walk]
             [clojure.string :as str]
             [datascript.core :as d]
             [re-frame.core :as rf]
@@ -61,6 +62,7 @@
     :discord/show :discord/go :discord/choose
     :document/open :document/choose :document/step :document/edit
     :session/follow
+    :walk/answer :walk/end :walk/go
     :activity/record})
 
 (def ^:private stride 1000)
@@ -227,6 +229,7 @@
    :inspections  {}      ; {id live detail} of what is selected or in an inspector
    :drafts       {}      ; {id {:text :version}} of files edited but not saved
    :following    nil     ; {:who id of an agent session or :all, :panels [{:id inspector :shows id :session?}]}, those used last at the end
+   :walk         nil     ; what an agent shows you, see walk.cljc, with its :id, the :workspace and whether the agent :listens?
    :linking      nil     ; {:from id :rel text} while picking a target
    :graphs       [(graphs/blank 1)] ; the graph views, see graphs.cljc
    :subviews     {}      ; {id graph view}, those on the map of workspaces that were changed
@@ -605,9 +608,9 @@
 ;; --- selection ---------------------------------------------------------------
 
 (defn- in-view
-  "Ids of what is selected, in an inspector or read as a document, of which there is live detail."
+  "Ids of what is selected, in an inspector, read as a document or shown by an agent, of which there is live detail."
   [{:keys [selected shown] :as db}]
-  (into #{} (remove nil?) (list* selected (document db) (vals shown))))
+  (into #{} (remove nil?) (list* selected (document db) (concat (vals shown) (map :id (get-in db [:walk :views]))))))
 
 (defn- tidy [db] (update db :inspections select-keys (in-view db)))
 
@@ -828,6 +831,73 @@
           :fx (concat [[:window/open-aside opened] [:dispatch [:resource/inspect session]]]
                       (for [[id path] files]
                         (if path [:session/look-at {:id id :path path :on-result [:resource/inspected id]}] [:dispatch [:resource/inspect id]])))})))))
+
+;; --- a walkthrough ---------------------------------------------------------------
+
+(defn- without-walk
+  "An answer that nobody took yet outlives the windows."
+  [{{:keys [id answers]} :walk :as db}]
+  (tidy (assoc db :walk (when (seq answers) {:id id :ended? true :answers answers}))))
+
+(rf/reg-event-fx
+ :walk/show ; the next step, or the first of another. Each view has the :id of what it shows, and a :copy if that is in a worktree
+ (fn [{:keys [db]} [_ id step]]
+   (let [before (when-not (:ended? (:walk db)) (:walk db))
+         now    (walk/show (when (= id (:id before)) before) step)
+         [old new] (map #(if % (walk/panels %) #{}) [before now])
+         moves? (or (not= old new) (not= (:layout before) (:layout now)))
+         live   (:desktop db)
+         place  (or (:workspace now) (walk/free-name live))
+         at     (:name (some #(when (:focused? %) %) live))]
+     {:db (tidy (assoc db :walk (assoc now :id id :workspace place)))
+      :fx (concat
+           [[:window/close (vec (sort (remove new old)))]
+            [:walk/open (vec (sort (remove old new)))]]
+           (when (:views step)
+             (for [{:keys [id copy]} (:views now)]
+               (if copy
+                 [:session/look-at {:id id :path copy :on-result [:resource/inspected id]}]
+                 [:dispatch [:resource/inspect id]])))
+           (when (and live moves?)
+             [[:desktop/gather (cond-> {:workspace (walk/workspace now place) :others [] :panels (vec new)}
+                                 ;; it took you there when it began, and you may have left since
+                                 (and before at (not= at place)) (assoc :back at))]]))})))
+
+(rf/reg-event-db
+ :walk/answer
+ (fn [db [_ text]]
+   (cond-> db
+     (and (:id (:walk db)) (not (:ended? (:walk db))) (string? text) (not (str/blank? text)) (<= (count text) 20000))
+     (update :walk walk/answer text))))
+
+(rf/reg-event-db
+ :walk/taken ; by the agent, which goes on with what you said
+ (fn [{:keys [walk] :as db} [_ id]]
+   (cond (not= id (:id walk)) db
+         (:ended? walk)       (assoc db :walk nil)
+         :else                (update db :walk assoc :answers [] :listens? false))))
+
+(rf/reg-event-db
+ :walk/listens
+ (fn [db [_ id on?]] (cond-> db (and (= id (:id (:walk db))) (not (:ended? (:walk db)))) (assoc-in [:walk :listens?] on?))))
+
+(defn- end-walk [{:keys [db]} _]
+  (when (and (:walk db) (not (:ended? (:walk db))))
+    {:db (without-walk db) :window/close (vec (sort (walk/panels (:walk db))))}))
+
+(rf/reg-event-fx :walk/end end-walk)
+
+(rf/reg-event-fx
+ :walk/go ; to the window of one of its views
+ (fn [{:keys [db]} [_ panel]]
+   (when (some #(= panel (:n %)) (get-in db [:walk :views])) {:window/open panel})))
+
+(rf/reg-event-fx
+ :walk/closed ; one of its windows, by you
+ (fn [{:keys [db] :as now} [_ panel]]
+   (cond
+     (= walk/guide panel)      (end-walk now nil)
+     (seq (:views (:walk db))) {:db (tidy (update db :walk walk/without-view panel))})))
 
 ;; --- shared by all graph views -----------------------------------------------
 

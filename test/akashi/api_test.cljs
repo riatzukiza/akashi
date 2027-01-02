@@ -7,8 +7,11 @@
             [akashi.log :as log]
             [akashi.main.api :as api]
             [akashi.main.index :as index]
+            [akashi.main.store :as store]
             [akashi.projection :as projection]
-            [cljs.test :refer [async deftest is testing]]))
+            [cljs.test :refer [async deftest is testing]]
+            [re-frame.core :as rf]
+            [re-frame.db :as db]))
 
 (def ^:private now 1000000000000)
 
@@ -178,3 +181,53 @@
           (.then (fn [] (api/stop!)))
           (.catch #(is (nil? %)))
           (.then (fn [] (fs/rmSync home #js {:recursive true}) (done)))))))
+
+(deftest a-walkthrough-over-the-socket
+  (async done
+    (let [home   (fs/mkdtempSync (path/join (os/tmpdir) "akashi-walk-"))
+          file   (api/socket home)
+          before @db/app-db
+          post   (fn [body] (.then (request file "POST" "/walk" (js/JSON.stringify (clj->js body)))
+                                   (fn [[code text]] [code (js->clj (js/JSON.parse text) :keywordize-keys true)])))
+          ;; what `body` gets, when `f` is done while it waits
+          while! (fn [body f]
+                   (let [answer (post body)]
+                     (.then (js/Promise. (fn [resolve] (js/setTimeout #(resolve (f)) 60))) (fn [] answer))))
+          walk   (atom nil)]
+      (doseq [k [:walk/open :window/close :desktop/gather]] (rf/reg-fx k (fn [_])))
+      (store/open! (path/join home "journal"))
+      (reset! db/app-db {:log {:latest 0}})
+      (-> (api/start! home)
+          (.then #(js/Promise.all (into-array (map post [{:say ""} {:say "a" :views [{:file "/nowhere"}]} {:say "a" :views [{:id "pr:o/n#1"}]} {:walk "x"}]))))
+          (.then (fn [found]
+                   (is (= [400 400 400 410] (map first found)))
+                   (is (re-find #"none of the folders" (get-in (second found) [1 :errors 0 :message])))
+                   (post {:say "Look" :wait false})))
+          (.then (fn [[code found]]
+                   (is (= 200 code))
+                   (reset! walk (:walk found))
+                   (post {:say "Mine"})))
+          (.then (fn [[code]]
+                   (is (= 409 code) "one at a time")
+                   (while! {:walk @walk :say "And this"}
+                           #(do (is (true? (get-in @db/app-db [:walk :listens?])))
+                                (rf/dispatch [:walk/answer "Fine"])))))
+          (.then (fn [found]
+                   (is (= [200 {:walk @walk :ended false :answers [{:step 2 :text "Fine"}]}] found))
+                   (is (not (get-in @db/app-db [:walk :listens?])))
+                   (rf/dispatch-sync [:walk/answer "One more thing"])
+                   (post {:walk @walk})))
+          (.then (fn [[_ {:keys [answers]}]]
+                   (is (= ["One more thing"] (map :text answers)) "also what you said while nobody waited")
+                   (while! {:walk @walk} #(rf/dispatch [:walk/end]))))
+          (.then (fn [[_ found]]
+                   (is (= {:walk @walk :ended true :answers []} found))
+                   (post {:walk @walk :say "Still there?"})))
+          (.then (fn [[code]] (is (= 410 code))))
+          (.catch #(is (nil? %)))
+          (.then (fn []
+                   (api/stop!)
+                   (store/close!)
+                   (reset! db/app-db before)
+                   (fs/rmSync home #js {:recursive true})
+                   (done)))))))

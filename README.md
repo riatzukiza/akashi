@@ -261,7 +261,8 @@ akashi schema                   # all there is to ask
   be got to from one, such as all that needs it, and `events` what happened to it.
 - Rules that follow links, like `needed-by`, go through all links there are. With more than a
   million of those they take too long here, as they do in a graph view. `reach` doesn't.
-- It can only be read. Nothing can be changed or run this way.
+- The graph can only be read. Nothing can be changed or run this way. What agents may do is open windows that show
+  you something, see [Walkthroughs](#walkthroughs).
 - It listens on the file `api.sock` in the data folder, which only your user can open, and on no
   port. Without `akashi`, use `curl --unix-socket`, with `POST /graphql` or `GET /schema`.
 - What files, messages and recorded keys say is not on the graph, so it isn't in the answers.
@@ -552,6 +553,20 @@ in, the files they edited, read or ran a command on, the commits they made, thei
   two also when they wait for a permission. Akashi gets the name of the program, the id of the session and the name of
   the event, and nothing else. They are in `~/.claude/settings.json`, in the plugin `~/.config/opencode/plugins/akashi.js`
   and in `~/.gemini/config/hooks.json`. `akashi hooks off` removes them.
+
+### Walkthroughs
+
+An agent can show you several things beside each other and ask what you think of them: `akashi walk` opens a guide
+with what the agent writes, and up to six windows with documents, code or anything on the graph, each at the part it is
+about and with a note above it. You answer in the guide, by a button or in your own words, and the command prints that.
+The skill `akashi-walk` tells agents how. Just ask for a walkthrough.
+
+- With i3 it opens on a workspace of its own, `walkthrough`, and never among windows of yours. It takes you there when it
+  begins. If you go elsewhere, later steps leave you there.
+- You can write at any time. An agent that is at work gets it when it looks again. "End", or closing the guide, tells it to stop.
+- Only what is in your folders, in worktrees of those, or on the graph can be shown. What the agent writes is shown as text:
+  no HTML, no pictures, and links lead nowhere.
+- What you both say is in memory for as long as the walkthrough is open, and never in the log. There is one at a time.
 
 ## GitHub
 

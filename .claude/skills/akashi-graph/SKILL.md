@@ -5,7 +5,8 @@ description: Ask the running Akashi about this machine and its projects - files,
 
 # Asking Akashi
 
-A stable Akashi runs as a service and answers GraphQL about its graph. It can only be read.
+A stable Akashi runs as a service and answers GraphQL about its graph, which can only be read. To show the user
+something in its windows, see the skill `akashi-walk`.
 
 ```sh
 akashi status        # is it there, and is the graph complete?

@@ -321,6 +321,11 @@
                           (into [] (keep #(entry library p %)) (get-in library [:files p :mentions])))
              :in        (->> (get-in library [:in p]) (map #(brief library %)) (sort-by (juxt :folder :label)) vec))))))
 
+(defn copy
+  "Like `page`, for the file `p` in a worktree. What its links would lead to isn't looked up."
+  [id p]
+  {:id id :path p :label (path/basename p) :folder (path/dirname p) :state :file :markdown? (markdown/markdown? p) :out [] :in []})
+
 (defn among
   "[from to] of the links between the documents around a page, of which it is no part itself."
   [library {:keys [id in out]}]
