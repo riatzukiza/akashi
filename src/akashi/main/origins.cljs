@@ -55,12 +55,14 @@
      nodes{nameWithOwner url isPrivate isArchived isFork parent{nameWithOwner url isPrivate isArchived isFork}}}}}")
 
 (defn- list!
-  "Resolves to {slug repository} of all you have a part in, and what those were forked from."
+  "Resolves to {slug repository} of all you have a part in, which are :mine?, and what those were forked from."
   ([] (list! nil {}))
   ([after found]
    (.then (github/graphql (str/replace list-query "%s" (if after (str ",after:" (js/JSON.stringify after)) "")) {})
           (fn [{{{:keys [nodes pageInfo]} :repositories} :viewer}]
-            (let [found (into found (for [repo (remove nil? nodes), r [(:parent repo) (dissoc repo :parent)] :when r] [(slug-of r) r]))]
+            (let [yours (into {} (for [repo nodes :when repo] [(slug-of repo) (assoc (dissoc repo :parent) :mine? true)]))
+                  found (merge (into {} (for [{r :parent} nodes :when r] [(slug-of r) r])) found)
+                  found (merge found yours)]
               (if (:hasNextPage pageInfo) (list! (:endCursor pageInfo) found) found))))))
 
 (defn- has-first?
@@ -86,7 +88,8 @@
 (defn open! "`dir` is where to keep what GitHub said." [dir]
   (let [file (path/join dir "origins.json")
         kept (try (js->clj (js/JSON.parse (fs/readFileSync file "utf8")) :keywordize-keys true) (catch :default _ nil))]
-    (reset! state {:file file :at (:at kept 0) :found (into {} (map vec) (:found kept)) :tried (set (:tried kept)) :listed (into {} (map vec) (:listed kept))})))
+    ;; an earlier version didn't keep which are yours
+    (reset! state {:file file :at (if (some (comp :mine? second) (:listed kept)) (:at kept) 0) :found (into {} (map vec) (:found kept)) :tried (set (:tried kept)) :listed (into {} (map vec) (:listed kept))})))
 
 (defn poll!
   "`projects` is {id folders}. Cheap to call often."
@@ -95,7 +98,7 @@
   (let [{:keys [at tried found]} @state
         unknown (remove (comp found key) projects)
         now     (js/Date.now)]
-    (when (and (seq unknown) (> (- now at) (if (every? (comp tried key) unknown) day retry)))
+    (when (and (or (seq unknown) (and (zero? at) (seq projects))) (> (- now at) (if (every? (comp tried key) unknown) day retry)))
       (swap! state assoc :at now)
       (-> (list!)
           (.then (fn [listed]

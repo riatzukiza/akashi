@@ -526,7 +526,9 @@
                        :github/rules rules
                        ;; so that "no alerts" is not mistaken for "all clear"
                        :github/not-shown
-                       (not-empty (into (cond (nil? rules)          ["Merge rules: not known yet"]
+                       (not-empty (into (cond-> [] (empty? clones) (conj "Files and branches: there is no clone of it in your folders"))
+                                        cat
+                                        [(cond (nil? rules)          ["Merge rules: not known yet"]
                                               (some :hidden? rules) ["Merge rules of other branches: your account may not see them"]
                                               :else                 [])
                                         (for [[k label] [[:workflows "Workflows"]
@@ -538,7 +540,7 @@
                                                          [:advisories "Security advisories"]]
                                               :let [reason (:refused (answers k))]
                                               :when reason]
-                                          (str label ": " reason))))}
+                                          (str label ": " reason))]))}
                       (when parent [["fork of" (repo-id (:nameWithOwner parent))]]))]
      (map #(describe-workflow slug clones failing %) (get-in workflows [:found :workflows]))
      (map #(describe-run slug clones %) (get-in runs [:found :workflow_runs]))
@@ -720,7 +722,7 @@
 (defn- not-cloned [[slug {:keys [nameWithOwner url isPrivate isArchived]}]]
   (store/snapshot (repo-id slug) :github-repo nameWithOwner
                   {:github/repo slug :github/url url :github/private? isPrivate :github/archived? (when isArchived true)
-                   :github/not-shown ["Issues, pull requests and all else: there is no clone of it in your folders"]}
+                   :github/not-shown ["Issues, pull requests and all else: it isn't yours, and there is no clone of it in your folders"]}
                   []))
 
 ;; Survives a hot reload, which would otherwise ask for everything again.
@@ -743,10 +745,10 @@
 
 (defn poll!
   "Cheap to call often: asks GitHub when it is time to, or when remotes changed. `others` is {slug repository}
-  of some without a clone, which are only shown."
+  of some without a clone. Of those that aren't yours only the name is shown: they can have tens of thousands of issues."
   ([on-status] (poll! on-status {}))
   ([on-status others]
-   (let [repos  (clones)
+   (let [repos  (into (clones) (comp (filter (comp :mine? val)) (remove (comp (clones) key)) (map (fn [[slug]] [slug []]))) others)
          others (into (sorted-map) (remove (comp repos key)) others)
          now    (js/Date.now)]
      (when (or (not= repos (:repos @asked)) (not= others (:others @asked)) (> (- now (:at @asked)) (wait-ms repos)))

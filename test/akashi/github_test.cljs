@@ -414,12 +414,17 @@
                          (.finally #(set! github/describe-talks before))))))
           (.then (fn [_]
                    (reset! asked [])
-                   (let [others {"o/n" {:nameWithOwner "O/N"} "o/gone" {:nameWithOwner "O/Gone" :url "https://github.com/O/Gone" :isPrivate true}}
+                   (let [others {"o/n" {:nameWithOwner "O/N"} "o/gone" {:nameWithOwner "O/Gone" :url "https://github.com/O/Gone" :isPrivate true}
+                                 "o/far" {:nameWithOwner "o/far" :mine? true}}
                          before (store/resource "github:o/n")]
                      (.then (github/poll! (fn [& _]) others)
                             (fn []
                               (is (= ["O/Gone" true] ((juxt :resource/label (comp :github/private? :attrs)) (store/resource "github:o/gone"))) "one without a clone is shown")
                               (is (= before (store/resource "github:o/n")) "one with a clone stays as it is")
+                              (is (= ["main" nil] ((juxt :github/base :github/conflicting?) (:attrs (store/resource "pr:o/far#2")))) "of one that is yours all is read")
+                              (is (str/includes? (str (:github/not-shown (:attrs (store/resource "github:o/far")))) "no clone"))
+                              (is (not (str/includes? (str (:github/not-shown (:attrs before))) "no clone")))
+                              (is (nil? (store/resource "pr:o/gone#2")))
                               (is (nil? (github/poll! (fn [& _]) others)) "and it isn't asked again for the same")
                               (.then (github/poll! (fn [& _])) #(is (nil? (store/resource "github:o/gone")))))))))
           (.then (fn [_]

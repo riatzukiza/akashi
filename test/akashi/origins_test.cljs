@@ -44,7 +44,7 @@
                    (is (nil? (origins/of nowhere "/gone/old")) "not by its name")
                    (is (= "me/old" (origins/of nil "/gone/old")) "one without a project goes by its folder")
                    (is (nil? (origins/of nil "/gone")))
-                   (is (= #{"org/fork" "me/old"} (set (keys (origins/used)))))
+                   (is (= {"org/fork" nil "me/old" true} (update-vals (origins/used) :mine?)) "what yours was forked from isn't yours")
                    (let [n (count @asked)]
                      (is (nil? (origins/poll! projects)) "what can't be told isn't asked again and again")
                      (origins/open! root)
