@@ -92,7 +92,8 @@
                 (do (reset! running true)
                     (-> (js/Promise.resolve)
                         (.then f)
-                        (.catch #(js/console.error "poll failed:" %))
+                        ;; what it was at when it was stopped has nowhere to go: the log may be closed
+                        (.catch #(when-not @stopped (js/console.error "poll failed:" %)))
                         (.then (fn []
                                  (reset! running false)
                                  (when-not @stopped

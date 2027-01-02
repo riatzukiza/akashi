@@ -40,3 +40,18 @@
                    (is (= ["no" {:timed-out? false}] failed))
                    (is (< (- (js/Date.now) start) 3000))))
           (.then done)))))
+
+(deftest a-poller-that-was-stopped-is-quiet
+  (async done
+    (let [said (atom 0) before js/console.error fail (atom nil)]
+      (set! js/console.error (fn [& _] (swap! said inc)))
+      (let [{:keys [stop]} (util/poller 1000 #(js/Promise. (fn [_ no] (reset! fail no))))]
+        (js/setTimeout (fn []
+                         (stop)
+                         (@fail (js/Error. "the log is closed"))
+                         (js/setTimeout (fn []
+                                          (set! js/console.error before)
+                                          (is (zero? @said))
+                                          (done))
+                                        10))
+                       10)))))

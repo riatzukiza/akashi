@@ -457,6 +457,7 @@
     (session/on-change! ::disk #(when-not (session/growing?) (disk/note! %)))
     (windows/listen!)
     (.on app "will-quit" (fn []
+                           (doseq [{:keys [stop]} (vals @pollers)] (stop))
                            (api/stop!)
                            (sessions/save!)
                            (background/stop!) ; nothing it has done so far is needed
