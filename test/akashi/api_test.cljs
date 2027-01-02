@@ -166,13 +166,14 @@
                    (is (= [200 api/sdl] [code text]))
                    (is (= [400 413 404] [bare long unknown]))
                    (let [told (atom [])]
-                     (api/listen-to-hooks! #(swap! told conj [%1 %2]))
+                     (api/listen-to-hooks! #(swap! told conj [%1 %2 %3]))
                      (-> (js/Promise.all (into-array (for [body ["{\"session\":\"a-1\",\"event\":\"Stop\"}" "{\"session\":\"../a\",\"event\":\"Stop\"}"
-                                                                 "{\"session\":\"a\",\"event\":{}}" "junk"]]
+                                                                 "{\"session\":\"a\",\"event\":{}}" "junk"
+                                                                 "{\"program\":\"opencode\",\"session\":\"ses_1\",\"event\":\"form.created\"}" "{\"program\":\"x\",\"session\":\"a\",\"event\":\"b\"}"]]
                                                        (request file "POST" "/hook" body))))
                          (.then (fn [answers]
-                                  (is (= [200 400 400 400] (map first answers)))
-                                  (is (= [["a-1" "Stop"]] @told))
+                                  (is (= [200 400 400 400 200 400] (map first answers)))
+                                  (is (= #{["claude" "a-1" "Stop"] ["opencode" "ses_1" "form.created"]} (set @told)))
                                   (api/listen-to-hooks! nil)))))))
           (.then (fn [] (api/stop!)))
           (.catch #(is (nil? %)))

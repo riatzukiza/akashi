@@ -215,7 +215,7 @@
        (catch :default e (rf/dispatch [:toast/error (str "What was read from Discord can't be opened: " (ex-message e))])))
   (origins/open! (.getPath app "userData"))
   (sessions/open! (.getPath app "userData"))
-  (api/listen-to-hooks! (fn [session event] (sessions/hooked! session event) (poke! :sessions)))
+  (api/listen-to-hooks! (fn [program session event] (sessions/hooked! program session event) (poke! :sessions)))
   (sync-roots!)
   (reset! pollers
           {:processes (util/poller 4000
@@ -307,6 +307,22 @@
                    (try (saved/save! file (cond->> (k new) (= :inspectors k) (filterv #(not= #{} (:from %)))))
                         (catch :default e
                           (rf/dispatch [:toast/error (str "Your " what " can't be saved: " (ex-message e))]))))))))
+
+(def ^:private settle-ms "An app that quits closes its windows first, which isn't you who stops following." 3000)
+
+(defn- keep-following!
+  "Whom you follow, but not the windows: they open when there is something to see."
+  []
+  (let [file (path/join (.getPath app "userData") "following.edn") timer (atom nil)
+        who  (saved/load! file #(or (nil? %) (= :all %) (string? %)))]
+    (when who (rf/dispatch-sync [:saved/restore :following {:who who :panels []}]))
+    (add-watch db/app-db ::following
+               (fn [_ _ old new]
+                 (when-not (= (:who (:following old)) (:who (:following new)))
+                   (js/clearTimeout @timer)
+                   (reset! timer (js/setTimeout #(try (saved/save! file (:who (:following @db/app-db)))
+                                                      (catch :default e (rf/dispatch [:toast/error (str "Whom you follow can't be saved: " (ex-message e))])))
+                                                settle-ms)))))))
 
 (defn- save-graph!
   "So that the next start goes on from here. Not while you look at the past: what was there
@@ -452,6 +468,7 @@
           (keep! :graphs graphs/valid? "graph views")
           (keep! :inspectors inspectors/valid? "inspectors")
           (keep! :workspaces desktop/valid? "workspaces")
+          (keep-following!)
           (keep! :recording #(boolean? (:on? %)) "choice to record what you do")
           (start-api!) ; which says so while the log isn't there yet
           loaded)

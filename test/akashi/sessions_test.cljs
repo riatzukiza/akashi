@@ -126,6 +126,15 @@
                      (is (= #{(file "code/app/b.clj")} (links helper "ran a command on")) "only what is there, in such a folder"))
                    (is (= ["Second" "working" "m"] [(:resource/label (store/resource o)) (attr o :session/state) (attr o :session/model)]))
                    (is (= #{(file "code/app/a.clj")} (links o "edited")))
+                   (main/hooked! "opencode" "o" "permission.asked")
+                   (main/hooked! "opencode" "o" "session.tool.success")
+                   (poll!)))
+          (.then (fn []
+                   (is (= "waiting" (attr o :session/state)) "also while another tool of it goes on")
+                   (main/hooked! "opencode" "o" "permission.replied")
+                   (poll!)))
+          (.then (fn []
+                   (is (= "working" (attr o :session/state)))
                    (is (= [] @hands) "what is past isn't in hand")
                    (is (str/includes? (main/inspect (store/resource a)) "SECRET") "the inspector may show it")
                    (is (= {:text "a" :read-only "a copy in a worktree" :copy (p "trees/topic/a.clj")} (main/look-at (p "trees/topic/a.clj"))))

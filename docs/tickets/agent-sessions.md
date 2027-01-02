@@ -20,7 +20,7 @@ As an [orchestrator](../user-journeys/akashi-personas.md#orchestrator), I want e
 ## Acceptance criteria
 
 - [ ] With two sessions in two worktrees and one helper session, the graph has three, linked to the right folders and to each other.
-- [ ] One that waits for an answer is told apart from one that works.
+- [x] One that waits for an answer is told apart from one that works.
 - [x] A search of the whole journal finds no text from a session.
 
 ## What they write
@@ -56,4 +56,5 @@ Begin with files that an agent writes anyway. Asking agents to report themselves
 - [x] Links to the repository on GitHub, for sessions whose folder is gone.
 - [x] Links to the commits a session made.
 - [x] Tell a command that changed a file from one that read it.
+- [x] Hooks, so that it shows at once, and when a session waits for a permission.
 - [x] A filter "Only agents", and an example rule.

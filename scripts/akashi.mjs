@@ -26,7 +26,8 @@ akashi open                                     open its window
 akashi read <file>                              open a document in its window, if it is in a folder you added
 akashi follow [session|off]                     open what an agent works on, on the i3 workspace "agents"; without a
                                                 session, whichever works
-akashi hooks on|off                             have Claude Code tell Akashi at once when something happens in a session
+akashi hooks on|off [claude|opencode|antigravity]
+                                                have agents tell Akashi at once when something happens in a session
 akashi install [commit]                         build that commit of this checkout, and run it from now on
 akashi rollback                                 go back to the release before
 
@@ -83,44 +84,124 @@ async function openDocument(name) {
   open(`--read=${file}`);
 }
 
-// --- hooks of Claude Code -----------------------------------------------------------
+// --- hooks of agents ----------------------------------------------------------------
 
-// Runs beside a session. So it says nothing, never fails, and ends soon, whatever happens.
-async function hook() {
+// Runs beside a session. So it never fails, and ends soon, whatever happens. Antigravity waits for
+// it and wants an answer: one that changes nothing.
+async function hook(program = "claude") {
+  let asked = {};
+  try { asked = JSON.parse(readFileSync(0, "utf8")); } catch { /* this isn't from a hook */ }
+  const event = asked.hook_event_name ?? asked.hookEventName;
+  const session = asked.session_id ?? asked.conversationId;
+  if (program === "antigravity") console.log(event === "Stop" ? '{"decision":"allow"}' : "{}");
   setTimeout(() => process.exit(0), 1000).unref();
-  try {
-    const { session_id: session, hook_event_name: event } = JSON.parse(readFileSync(0, "utf8"));
+  if (session && event) {
     await new Promise((done) => {
       const req = request({ socketPath: path.join(home, "api.sock"), method: "POST", path: "/hook" }, (res) => { res.resume(); res.on("end", done); });
-      req.on("error", done);
-      req.end(JSON.stringify({ session, event })); // what was said stays there
+      req.on("error", done); // no Akashi runs
+      req.end(JSON.stringify({ program, session, event })); // what was said stays there
     });
-  } catch { /* no Akashi runs, or this isn't from a hook */ }
+  }
   process.exit(0);
 }
 
+const command = `${path.join(homedir(), ".local/bin/akashi")} hook`;
+
+// In one step, with what was there kept beside it. What is a link stays one.
+function replace(file, text) {
+  const there = existsSync(file), real = there ? realpathSync(file) : file;
+  if (there) writeFileSync(`${real}.before-akashi`, readFileSync(real), { mode: 0o600 });
+  writeFileSync(`${real}.next`, text, { mode: there ? statSync(real).mode & 0o777 : 0o600 });
+  renameSync(`${real}.next`, real);
+}
+
+const json = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {});
+const pretty = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
 const told = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SubagentStop", "SessionEnd"];
 
-function hooks(way) {
-  if (!["on", "off"].includes(way)) fail(help);
-  const file = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), "settings.json");
-  const before = existsSync(file) ? readFileSync(file, "utf8") : "{}";
-  const settings = JSON.parse(before);
-  const command = `${path.join(homedir(), ".local/bin/akashi")} hook`;
-  const all = settings.hooks ?? {};
+function claudeHooks(folder, on) {
+  const file = path.join(folder, "settings.json"), settings = json(file), all = settings.hooks ?? {};
   for (const event of told) {
     // only ours: others may share a group with it
     const others = (all[event] ?? []).map((group) => ({ ...group, hooks: (group.hooks ?? []).filter((h) => h.command !== command) }))
       .filter((group) => group.hooks.length);
-    if (way === "on") others.push({ hooks: [{ type: "command", command, async: true, timeout: 5 }] });
+    if (on) others.push({ hooks: [{ type: "command", command, async: true, timeout: 5 }] });
     if (others.length) all[event] = others; else delete all[event];
   }
   if (Object.keys(all).length) settings.hooks = all; else delete settings.hooks;
-  const real = existsSync(file) ? realpathSync(file) : file;
-  if (existsSync(file)) writeFileSync(`${real}.before-akashi`, before, { mode: 0o600 });
-  writeFileSync(`${real}.next`, `${JSON.stringify(settings, null, 2)}\n`, { mode: existsSync(file) ? statSync(real).mode & 0o777 : 0o600 });
-  renameSync(`${real}.next`, real);
-  console.log(`Hooks are ${way} in ${file}. It was as in ${real}.before-akashi`);
+  replace(file, pretty(settings));
+  return file;
+}
+
+// Not PreToolUse: there an answer without a decision allows the tool, and you would no longer be asked.
+function antigravityHooks(folder, on) {
+  const file = path.join(folder, "hooks.json"), { akashi: _, ...all } = json(file);
+  const ours = [{ type: "command", command: `${command} antigravity`, timeout: 5 }];
+  if (on) all.akashi = { SessionStart: ours, PreInvocation: ours, PostToolUse: [{ matcher: "*", hooks: ours }], Stop: ours };
+  if (on || existsSync(file)) replace(file, pretty(all));
+  return file;
+}
+
+const mark = "// Made by `akashi hooks on`, and removed by `akashi hooks off`.";
+
+// Runs in the server of OpenCode, so it must not wait for Akashi, nor throw.
+const plugin = () => `${mark}
+// Tells Akashi the id of a session and the name of an event, and nothing else.
+import { request } from "node:http";
+
+const socketPath = ${JSON.stringify(path.join(home, "api.sock"))};
+const told = new Set(["session.created", "session.execution.started", "session.execution.succeeded", "session.execution.failed",
+  "session.execution.interrupted", "session.tool.called", "session.tool.success", "session.tool.failed",
+  "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled"]);
+
+function tell(session, event) {
+  const req = request({ socketPath, method: "POST", path: "/hook", timeout: 1000 }, (res) => res.resume());
+  req.on("error", () => {});
+  req.on("timeout", () => req.destroy());
+  req.end(JSON.stringify({ program: "opencode", session, event }));
+}
+
+export default {
+  id: "akashi",
+  async setup(ctx) {
+    const stop = new AbortController();
+    (async () => {
+      for await (const { type, data } of ctx.event.subscribe({ signal: stop.signal })) {
+        const session = data?.sessionID ?? data?.form?.sessionID;
+        if (session && told.has(type)) try { tell(session, type); } catch { /* it is only news */ }
+      }
+    })().catch(() => {});
+    return () => stop.abort();
+  },
+};
+`;
+
+function opencodeHooks(folder, on) {
+  const file = path.join(folder, "plugins", "akashi.js");
+  if (existsSync(file) && !readFileSync(file, "utf8").startsWith(mark)) throw new Error("somebody else made that file");
+  if (on) {
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(`${file}.next`, plugin());
+    renameSync(`${file}.next`, file);
+  } else rmSync(file, { force: true });
+  return file;
+}
+
+function hooks(way, only) {
+  const agents = {
+    claude: [process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), ".claude"), claudeHooks],
+    opencode: [path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "opencode"), opencodeHooks],
+    antigravity: [path.join(homedir(), ".gemini", "config"), antigravityHooks],
+  };
+  if (!["on", "off"].includes(way) || (only && !agents[only])) fail(help);
+  let failed = false;
+  for (const [name, [folder, change]] of Object.entries(agents)) {
+    if (only ? name !== only : !existsSync(folder)) continue;
+    try { console.log(`${name}: hooks are ${way} in ${change(folder, way === "on")}`); }
+    catch (e) { failed = true; console.error(`${name}: nothing was changed in ${folder}: ${e.message}`); }
+  }
+  if (failed) process.exit(1);
 }
 
 // --- installing ----------------------------------------------------------------
@@ -248,8 +329,8 @@ switch (what) {
     await ask("{status {home event at complete progress {what done total} live things links folders sources {name state detail}}}");
     break;
   case "open": open(); break;
-  case "hook": await hook(); break;
-  case "hooks": hooks(rest[0]); break;
+  case "hook": await hook(rest[0]); break;
+  case "hooks": hooks(rest[0], rest[1]); break;
   case "follow": await send("GET", "/schema"); open(`--follow=${rest[0] ?? "all"}`); break;
   case "read": await openDocument(rest[0]); break;
   case "install": install(rest[0]); break;

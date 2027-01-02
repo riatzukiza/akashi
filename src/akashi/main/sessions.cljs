@@ -286,12 +286,13 @@
 
 (defn- at-times "Ten minutes, or each step of an agent would be an event." [ms] (when ms (* 600000 (js/Math.floor (/ ms 600000)))))
 
-(defonce ^:private asking (atom #{})) ; those of Claude Code that wait for a permission, as their hooks say
+(defonce ^:private asking (atom #{})) ; those that wait for a permission or an answer, as their hooks say
 
 (defn- state-of [id {:keys [busy? waiting? active]} live opencode-live]
   (cond (and (live id) (@asking id))                         "waiting"
         (live id)                                            (first (live id))
         waiting?                                             "waiting"
+        (and busy? (@asking id))                             "waiting"
         (and busy? (or (contains? opencode-live id)
                        (< (- (js/Date.now) (or active 0)) busy-for))) "working"))
 
@@ -410,10 +411,15 @@
   (reduce (fn [m {:keys [project cwd]}] (cond-> m (and project cwd) (update project (fnil conj #{}) cwd))) {} (vals (:sessions @state))))
 
 (defn hooked!
-  "What a hook of Claude Code tells: which session, and what happened in it."
-  [session event]
-  (let [id (claude-id session)]
-    (if (#{"PermissionRequest" "Notification"} event) (swap! asking conj id) (swap! asking disj id))))
+  "What a hook of an agent tells: which session, and what happened in it."
+  [program session event]
+  (case program
+    "claude"   (swap! asking (if (#{"PermissionRequest" "Notification"} event) conj disj) (claude-id session))
+    "opencode" (cond
+                 (#{"permission.asked" "form.created"} event) (swap! asking conj (opencode-id session))
+                 ;; other tools may go on while one waits
+                 (re-find #"^session\.(?!tool)|^permission|^form" event) (swap! asking disj (opencode-id session)))
+    nil)) ; Antigravity notes by itself what waits
 
 (defn- touched
   "[id [[file-id path-of-a-copy]]] of what sessions touched since they had got as far as `before`, the last at the end."

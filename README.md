@@ -547,9 +547,11 @@ in, the files they edited, read or ran a command on, the commits they made, thei
   without a clone here that your account has a part in, issues and pull requests are read too; others are only shown by name.
 - Of one session 300 to 400 files are kept, those it edited first.
 - "Follow it" in the inspector, or `akashi follow`, opens the session and the last three files it touched in windows
-  on the i3 workspace `agents`, and changes them as it goes on. Close one and there is one less.
-- `akashi hooks on` has Claude Code tell Akashi at once when something happens, and when it waits for a permission. A
-  hook passes on the id of the session and the name of the event, and nothing else. `akashi hooks off` removes them.
+  on the i3 workspace `agents`, and changes them as it goes on. Close one and there is one less. It goes on after a restart.
+- `akashi hooks on` has Claude Code, OpenCode and Antigravity tell Akashi at once when something happens, and the first
+  two also when they wait for a permission. Akashi gets the name of the program, the id of the session and the name of
+  the event, and nothing else. They are in `~/.claude/settings.json`, in the plugin `~/.config/opencode/plugins/akashi.js`
+  and in `~/.gemini/config/hooks.json`. `akashi hooks off` removes them.
 
 ## GitHub
 

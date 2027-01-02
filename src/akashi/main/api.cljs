@@ -449,15 +449,15 @@ type Event {
 
 (defonce ^:private on-hook (atom nil))
 
-(defn listen-to-hooks! "`f` gets the id of a session and the name of an event." [f] (reset! on-hook f))
+(defn listen-to-hooks! "`f` gets the name of a program, the id of a session and the name of an event." [f] (reset! on-hook f))
 
 (defn- hook!
   "From `akashi hook`. It changes nothing but when sessions are looked at, and whether one waits."
   [body]
   (let [asked (when body (try (js/JSON.parse body) (catch :default _ nil)))
-        [session event] (when asked [(unchecked-get asked "session") (unchecked-get asked "event")])]
-    (when (and (string? session) (re-matches #"[\w-]{1,100}" session) (string? event) (re-matches #"\w{1,40}" event) @on-hook)
-      (@on-hook session event)
+        [program session event] (when asked [(or (unchecked-get asked "program") "claude") (unchecked-get asked "session") (unchecked-get asked "event")])]
+    (when (and (#{"claude" "opencode" "antigravity"} program) (string? session) (re-matches #"[\w-]{1,100}" session) (string? event) (re-matches #"[\w.]{1,40}" event) @on-hook)
+      (@on-hook program session event)
       true)))
 
 (defn- respond! [home ^js req res]
