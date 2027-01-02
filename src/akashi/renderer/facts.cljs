@@ -109,7 +109,7 @@
 
 (def ^:private order
   "What comes first. The rest follows by name."
-  (zipmap [:docker/status :docker/oom? :docker/unhealthy? :process/zombie?
+  (zipmap [:session/state :docker/status :docker/oom? :docker/unhealthy? :process/zombie?
            :race/state :race/busy? :race/record? :race/yours? :race/beaten? :race/overtaken? :race/superseded?
            :race/cost :race/record :race/holder :race/reference :race/baseline :race/lower-bound :race/known :race/chance :race/tried
            :github/severity :github/state :github/waits-for :github/draft? :github/outdated? :github/failing? :github/status
@@ -204,6 +204,14 @@
       :frame/terminal?  (on :off "in a terminal")
       :frame/layout     (let [n (count (remove :parts (tree-seq :parts :parts v)))]
                           (detail :frame (str n (if (= 1 n) " window" " windows")) "In Emacs"))
+
+      :session/program  (detail :session v "Program")
+      :session/state    (case v "working" (on :busy "working") "waiting" (on :warn "waits for you") nil)
+      :session/folder   (path)
+      :session/branch   (detail :branch v "Branch")
+      :session/model    (detail :number v "Model")
+      :session/started  (detail :clock (str "began " (ago v now)) (.toLocaleString (js/Date. v)))
+      :session/active   (detail :clock (str "active " (ago v now)) "To within ten minutes")
 
       :project/packages       (detail :package v "Packages")
       :project/packages-shown (detail :eye (str v " shown") "Only these packages are on the graph")

@@ -40,11 +40,17 @@
                        :selection #js {:anchor (min (.. view -state -selection -main -head)
                                                     (count text))}}))
 
+(defn- go-to-line! [^js view n]
+  (let [doc  (.. view -state -doc)
+        line (.line doc (min n (.-lines doc)))]
+    (.dispatch view #js {:selection #js {:anchor (.-from line)}
+                         :effects   (.scrollIntoView EditorView (.-from line) #js {:y "center"})})))
+
 (defn- vim-keys [] (if @vim? (vim #js {:status true}) #js []))
 
 (defn- editor*
-  "`props`: :id, :name, :text, :version, :read-only, :modified and a :draft."
-  [{:keys [id name text version read-only draft]}]
+  "`props`: :id, :name, :text, :version, :read-only, :modified, a :draft, and a :line to go to, again with each other :visit."
+  [{:keys [id name text version read-only draft line]}]
   (let [draft   (when (not= text (:text draft)) draft)
         el      (atom nil)
         view    (atom nil)
@@ -121,12 +127,14 @@
                                 (.domEventHandlers EditorView
                                                    #js {:blur (fn [_ _] (keep!) false)})]))})]
           (reset! view v)
-          (.set open v {:save! save! :reload! reload!})))
+          (.set open v {:save! save! :reload! reload!})
+          (when line (go-to-line! v line))))
       :component-did-update
       (fn [this [_ old]]
         (let [{:keys [modified] :as new} (r/props this)
               now (select-keys new [:text :version])]
           (when (not= now (select-keys old [:text :version])) (arrive! now))
+          (when (and (:line new) (not= (:visit new) (:visit old))) (go-to-line! @view (:line new)))
           (when (not= modified (:modified old)) (dispatch! [:resource/inspect id]))))
       :component-will-unmount
       (fn [_]

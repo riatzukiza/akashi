@@ -273,12 +273,12 @@
   [title]
   (re-find #"\b(?!OPT-)[A-Z]+\d+-(?:v\d+-)?\d+\b" (str title)))
 
-(defn- pulls
+(defn- read-pulls
   "By solution, the pull requests GitHub told about that add one. Not those that were turned
   down or taken back: they claim nothing any more."
   []
   (into {}
-        (for [{:keys [attrs edges]} (store/resources-from :github)
+        (for [{:keys [attrs edges]} (store/resources-from :github [:pull-request])
               :when (and (= agents (:github/repo attrs)) (:github/branch attrs) (not= "closed" (:github/state attrs)))
               [rel to] edges
               :let [[_ race version submission]
@@ -295,6 +295,14 @@
             :pr    (:github/number attrs) :state (:github/state attrs)
             :login (:github/author attrs) :at (:github/created attrs)
             :yours? (:github/yours? attrs)}])))
+
+(defonce ^:private pulls-seen (atom nil)) ; [version pulls]
+
+(defn- pulls
+  "Reading thousands of them takes half a second, so only when GitHub told something new."
+  []
+  (let [version (store/version :github)]
+    (second (swap! pulls-seen #(if (= version (first %)) % [version (read-pulls)])))))
 
 ;; --- working out -------------------------------------------------------------
 

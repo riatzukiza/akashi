@@ -62,7 +62,34 @@ jobs:
           key: maven-${{ hashFiles('shadow-cljs.edn', 'package-lock.json') }}
           restore-keys: maven-
       - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: npx shadow-cljs release main renderer --config-merge '{:compiler-options {:warnings-as-errors true}}'
+      - run: npx shadow-cljs release main rebuild renderer --config-merge '{:compiler-options {:warnings-as-errors true}}'
+
+  # Not required for a merge: other programs on these computers can be in the way.
+  olympiad:
+    name: Olympiad
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository
+          key: maven-${{ hashFiles('shadow-cljs.edn', 'package-lock.json') }}
+          restore-keys: maven-
+      # nothing here needs Electron itself, which its install script would download
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run olympiad -- --level unit,integration --slack 2 --retry 2 --verbose --junit out/olympiad/results.xml
+      - run: npm run olympiad -- --level unit,integration --coverage
 
   security:
     name: Security

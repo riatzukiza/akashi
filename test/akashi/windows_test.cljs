@@ -1,6 +1,7 @@
 (ns akashi.windows-test
   "Several windows over the one session, without Electron."
-  (:require [akashi.main.feeds :as feeds]
+  (:require [akashi.logs :as logs]
+            [akashi.main.feeds :as feeds]
             [akashi.main.index :as index]
             [akashi.main.session :as session]
             [akashi.main.views :as views]
@@ -10,8 +11,7 @@
             [cljs.test :refer [async deftest is testing]]
             [datascript.core :as d]
             [re-frame.core :as rf]
-            [re-frame.db :as db]
-            [re-posh.core :as rp]))
+            [re-frame.db :as db]))
 
 (defn- note [n text]
   {:event/seq n :event/at n :event/source :user :event/type :knowledge/note-added
@@ -22,7 +22,7 @@
 
 (defn- receive! [window patches]
   (swap! messages conj [window (set (keys patches))])
-  (doseq [[id p] (wire/read-text (wire/write patches))]
+  (doseq [[id p] (let [receive (wire/receiver) got (volatile! nil)] (wire/write! patches #(vreset! got (receive %))) @got)]
     (swap! shown update-in [window id] patch/patch p)))
 
 (defn- stand-in!
@@ -33,13 +33,19 @@
   (rf/reg-fx :window/open (fn [_]))
   (rf/reg-fx :command/execute (fn [_])))
 
+(def ^:private events-so-far (atom []))
+
+(defn- record! [event]
+  (swap! events-so-far conj event)
+  (rf/dispatch [:events/recorded [event]]))
+
 (defn- start! [events]
+  (reset! events-so-far (vec events))
   (stand-in!)
-  (rp/connect! session/conn)
   (reset! shown {})
   (reset! messages [])
   (feeds/connect! receive!)
-  (session/load! (constantly events)))
+  (session/load! #(logs/growing events-so-far)))
 
 (defn- settled [] (js/Promise. (fn [resolve] (js/setTimeout resolve 150))))
 
@@ -57,7 +63,7 @@
                  (rf/dispatch-sync [:timeline/seek n])
                  (rf/dispatch-sync [:timeline/settle n])
                  (is (= (graph (projection/replay projection/empty-db (subvec events 0 n)))
-                        (graph @session/conn))
+                        (graph @session/graph))
                      (str "at " n)))
                (done))))))
 
@@ -68,15 +74,16 @@
           build  projection/graph]
       (.then (start! events)
              (fn []
-               (let [present @session/conn]
+               (let [present @session/graph]
                  (set! projection/graph (fn [events] (swap! built inc) (build events)))
                  (rf/dispatch-sync [:timeline/seek 5000])
                  (rf/dispatch-sync [:timeline/settle 5000])
+                 (swap! events-so-far conj (note 9001 "new"))
                  (rf/dispatch-sync [:events/recorded [(note 9001 "new")]])
                  (is (= 1 @built))
                  (rf/dispatch-sync [:timeline/live])
                  (is (= 1 @built))
-                 (is (= (:max-eid @session/conn) (inc (:max-eid present))))
+                 (is (= (:max-eid @session/graph) (inc (:max-eid present))))
                  (set! projection/graph build)
                  (done)))))))
 
@@ -88,22 +95,25 @@
         db   (projection/replay projection/empty-db
                                 [(seen 1 "a" #{["in" "b"] ["in" "never seen"]})
                                  (seen 2 "b" #{["in" "a"]})
-                                 (seen 3 "c" #{["in" "b"]})
+                                 (seen 3 "c" #{["in" "b"] ["in" "a"] ["requires" "never seen"]})
                                  {:event/type :resource/removed :event/data {:resource/id "b"}}
                                  (update (note 5 "n") :event/data assoc :about "c")])
-        {:keys [nodes edges drawn]} (index/build db)]
+        {:keys [nodes drawn needs]} (index/build db)]
     (is (= 3 (count nodes)))
     (is (= (d/q '[:find ?id ?kind ?label ?state
                   :where [?e :resource/kind ?kind] [?e :resource/id ?id]
                          [?e :resource/label ?label] [?e :resource/state ?state]] db)
            (set (map (juxt :id :kind :label :state) (vals nodes)))))
-    (is (= 4 (count edges)))
+    (is (= 2 (count drawn)) "only those with something at both ends")
     (is (= (d/q '[:find ?key ?from ?to ?rel ?origin
                   :where [?e :edge/id ?key]
-                         [?e :edge/from ?a] [?a :resource/id ?from]
-                         [?e :edge/to ?b] [?b :resource/id ?to]
+                         [?e :edge/from ?a] [?a :resource/id ?from] [?a :resource/kind]
+                         [?e :edge/to ?b] [?b :resource/id ?to] [?b :resource/kind]
                          [?e :edge/rel ?rel] [?e :edge/origin ?origin]] db)
-           (set (map (fn [[k {:keys [from to rel origin]}]] [k from to rel origin]) edges))))))
+           (set (map (fn [[k {:keys [from to rel origin]}]] [k from to rel origin]) drawn))))
+    (is (= [["c" "never seen"]] (vals needs)) "even of something unknown")
+    (is (= #{[true "in" "a"] [false "about" "note:5"]}
+           (set (map (juxt :out? :rel (comp :id :other)) (views/links db (index/build db) "c")))))))
 
 (deftest resolved-threads-are-settled-with-their-comments
   (let [seen (fn [n id state edges]
@@ -142,7 +152,7 @@
           (is (= "note:1" (get-in @shown [1 2])))
           (is (= "a" (get-in @shown [2 1 :entity :note/text])))
           (is (= "live note:1" (get-in @shown [2 3 :text])))
-          (rf/dispatch [:events/recorded [(note 3 "c")]]))
+          (record! (note 3 "c")))
        #(testing "news reaches every window"
           (is (contains? (get-in @shown [1 1 :nodes]) "note:3"))
           (is (= 3 (get-in @shown [2 2 :total])))
@@ -150,7 +160,7 @@
        #(testing "and so does a look at the past"
           (is (= #{"note:1"} (set (keys (get-in @shown [1 1 :nodes])))))
           (is (true? (get-in @shown [2 2 :past?])))
-          (rf/dispatch [:events/recorded [(note 4 "d")]]))
+          (record! (note 4 "d")))
        #(testing "which stands still while the log grows"
           (is (= #{"note:1"} (set (keys (get-in @shown [1 1 :nodes])))))
           (is (= 4 (get-in @shown [2 2 :total])))
@@ -186,7 +196,7 @@
        #(do (reset! messages [])
             (feeds/restart! (fn [] (rf/dispatch-sync [:graph/replay]))))
        #(do (is (= [] @messages))
-            (rf/dispatch [:events/recorded [(note 2 "b")]]))
+            (record! (note 2 "b")))
        #(is (= 2 (count (get-in @shown [1 1 :nodes]))))])))
 
 (deftest panels-move-out-and-back
@@ -244,6 +254,37 @@
               (rf/dispatch [:panel/detach :inspector]))
          #(is (= #{:inspector-2 :reader} (get-in @shown [1 5])) "a removed one can't be opened")]))))
 
+(deftest following-an-agent
+  (async done
+    (let [opened (atom []) closed (atom [])
+          on!    (fn [& event] (rf/dispatch-sync (vec event)))
+          files  (fn [] (keep #(when-not (:session? %) (:shows %)) (get-in @db/app-db [:following :panels])))]
+      (.then (start! [(note 1 "x")])
+             (fn []
+               (rf/reg-fx :window/open-aside #(swap! opened into %))
+               (rf/reg-fx :window/close #(swap! closed into %))
+               (rf/reg-fx :session/look-at (fn [_]))
+               (on! :session/touched "session:a" [["file:/a" nil]])
+               (is (= [] @opened) "nobody is followed")
+               (on! :session/follow "session:a")
+               (on! :session/touched "session:a" [])
+               (on! :session/touched "session:b" [["file:/z" nil]])
+               (on! :session/touched "session:a" [["file:/a" nil] ["file:/b" "/copy/b"]])
+               (is (= [:inspector-2 :inspector-3 :inspector-4] @opened) "one with the session, and one for each file")
+               (on! :session/touched "session:a" [["file:/c" nil] ["file:/a" nil] ["file:/d" nil]])
+               (is (= ["file:/c" "file:/a" "file:/d"] (files)) "b was left alone longest")
+               (is (= 4 (count @opened)))
+               (on! :resource/select "note:1" nil)
+               (is (= "note:1" (get-in @db/app-db [:shown 1])))
+               (is (= ["file:/c" "file:/a" "file:/d"] (files)) "they keep to the agent")
+               (on! :panel/attach :inspector-4)
+               (is (= 4 (count (:inspectors @db/app-db))) "a window that is closed is gone")
+               (on! :session/follow nil)
+               (is (= 1 (count (:inspectors @db/app-db))))
+               (is (= 3 (count @closed)))
+               (is (nil? (:following @db/app-db)))
+               (done))))))
+
 (deftest the-whole-graph-is-sent-once
   (async done
     (let [part #(get-in @shown [1 1])
@@ -264,7 +305,7 @@
               (rf/dispatch [:graph/toggle-kind 1 :note]))
          #(do (is (= {:nodes {} :edges {}} (part)))
               (is (= #{1} (sent)) "and none of it sent the rest again")
-              (rf/dispatch [:events/recorded [(note 3 "plum")]]))
+              (record! (note 3 "plum")))
          #(is (contains? (get-in @shown [1 2 :nodes]) "note:3") "which is kept up to date meanwhile")]))))
 
 (deftest graph-views-have-controls-of-their-own
@@ -313,7 +354,7 @@
     (is (= 2999 (count (:nodes (views/find-in db "x" {})))) "others still work")))
 
 (deftest windows-only-reach-what-is-meant-for-them
-  (is (thrown-with-msg? js/Error #"No such view" (feeds/watch! 1 1 [:events])))
+  (is (thrown-with-msg? js/Error #"No such view" (feeds/watch! 1 1 [:log])))
   (is (not (session/from-windows :command/done)))
   (is (not (session/from-windows :session/start))))
 
@@ -405,9 +446,11 @@
               (is (= #{id "process:7" "note:3"} (get-in @shown [1 1 :light :nodes])) "a spotlight adds to it")
               (is (= #{:note} (get-in @shown [1 5 :hidden-kinds])))
               (is (nil? (get-in @shown [1 5 :reach])))
+              (rf/dispatch [:graph/layout id :force])
               (rf/dispatch [:graph/reach id 99])
               (rf/dispatch [:graph/reach 1 1]))
          #(do (is (nil? (get-in @shown [1 5 :reach])) "not just any number")
+              (is (= :force (get-in @shown [1 5 :layout])))
               (is (= 3 (count (get-in @shown [1 4 :nodes]))) "nor for a graph about no window"))]))))
 
 (deftest a-graph-about-a-window-that-is-gone-is-empty
@@ -420,7 +463,7 @@
 (deftest filters-on-a-map-are-not-kept
   (let [views  {"window:7@1" 1 "con:94" 1 "frame:1#2" 1 "pane:3" 1 "con:Frame 2/0" 1}
         after  (fn [event]
-                 (reset! db/app-db (assoc session/initial-db :events [] :subviews views :detached #{:desktop :emacs}))
+                 (reset! db/app-db (assoc session/initial-db :log {:latest 0 :earliest 0} :subviews views :detached #{:desktop :emacs}))
                  (rf/dispatch-sync event)
                  (set (keys (:subviews @db/app-db))))]
     (is (= #{"frame:1#2" "pane:3" "con:Frame 2/0"} (after [:panel/attach :desktop])))
@@ -490,3 +533,11 @@
          #(testing "without i3 the open panels are all there is"
             (is (false? (get-in @shown [1 1 :i3?])))
             (is (= 1 (:count (of "panels")))))]))))
+
+(deftest what-a-window-narrows-itself
+  (let [counts {:file 60000 :page 300000}
+        hide   {:does :hide :query "x" :found {:nodes #{"a"}}}]
+    (is (nil? (views/left-to-window #{} [] counts)) "the whole graph is no matter of this")
+    (is (= {:hidden #{:page} :found [hide]} (views/left-to-window #{:page} [hide {:does :color :found {:nodes #{"b"}}}] counts)))
+    (is (nil? (views/left-to-window #{:file :page} [] counts)) "little is left")
+    (is (nil? (views/left-to-window #{:page} [{:does :only :found {:nodes #{"a"}}}] counts)) "nor likely much")))

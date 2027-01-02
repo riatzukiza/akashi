@@ -141,23 +141,23 @@
 
 (deftest commits-in-a-clone-are-linked-there
   (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :git [(store/snapshot "commit:/w/n#abc" :commit "abc" {} [])])
     (let [all (described) pr (first (filter #(= :pull-request (:resource/kind %)) all))]
       (is (= ["commit:o/n#def"] (map :resource/id (filter #(= :commit (:resource/kind %)) all))))
       (is (= #{"commit:/w/n#abc" "commit:/w/n#def" "commit:o/n#def"}
              (set (for [[rel to] (:edges pr) :when (= "has commit" rel)] to)))))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest nothing-disappears-while-history-is-read
   (let [dir (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))
         pr  (fn [n title] (store/snapshot (str "pr:o/n#" n) :pull-request title {:github/repo "o/n"} []))
         all (fn [left] (into #{} (map :resource/label) (github/with-unread "o/n" left [(pr 1 "new")])))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :github [(pr 1 "old") (pr 2 "open") (store/snapshot "pr:x/y#3" :pull-request "elsewhere" {:github/repo "x/y"} [])])
     (is (= #{"new" "open"} (all 5)))
     (is (= #{"new"} (all 0)))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest what-changes-without-an-update-is-laid-over
   (let [thread (fn [id done?] {:id id :isResolved done? :path "a"})]
@@ -185,12 +185,12 @@
         pull (fn [answer] (first (github/describe-pull "o/n" [] {:number 1 :title "t" :state "OPEN"
                                                                  :mergeable answer})))
         flag #(get-in % [:attrs :github/conflicting?])]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (is (nil? (flag (pull "UNKNOWN"))))
     (store/reconcile! :github [(pull "CONFLICTING")])
     (is (true? (flag (pull "UNKNOWN"))))
     (is (nil? (flag (pull "MERGEABLE"))))
-    (fs/rmSync dir #js {:recursive true})))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))
 
 (deftest what-a-pull-request-waits-for
   (let [ruled {:checks #{"Test"} :threads? true}]
@@ -341,14 +341,22 @@
           status (atom nil)
           attrs  #(:attrs (store/resource (str "pr:o/n#" %)))
           waits  #(mapv (comp :github/waits-for attrs) [1 2 3])
-          ;; resolves to what that added to the log
-          poll!  (fn []
+          once!  (fn []
                    (let [n (count (store/events))]
                      (reset! asked [])
                      (reset! @#'github/asked {:repos nil :at 0})
                      (.then (github/poll! (fn [& s] (reset! status s))) #(subvec (store/events) n))))
+          ;; resolves to what that added to the log. Then compares everything, which must not find
+          ;; anything that was missed.
+          poll!  (fn []
+                   (.then (once!)
+                          (fn [new]
+                            (is (= {} @@#'conversations/known) "what was said is on disk")
+                            (let [what @asked how @status]
+                              (reset! @#'github/told nil)
+                              (.then (once!) (fn [more] (is (= [] more)) (reset! asked what) (reset! status how) new))))))
           gh     (gh-with pulls fails asked)]
-      (store/open! (path/join dir "events.edn"))
+      (store/open! (path/join dir "journal"))
       (conversations/open! (path/join dir "github"))
       (store/reconcile! :git [(store/snapshot "repo:/w/n" :repo "n" {:git/repo "/w/n"} [["hosted at" "github:o/n"]])])
       (set! util/exec (fn ([p args] (gh p args)) ([p args _] (gh p args))))
@@ -385,12 +393,47 @@
                    (poll!)))
           (.then (fn [_]
                    (is (= ["main" "nobody"] ((juxt :github/base :github/waits-for) (attrs 2))) "moved to another base, which isn't an update")
+                   (store/update! :git [(store/snapshot "commit:/w/n#abc" :commit "abc" {:git/repo "/w/n"} [])] [])
+                   (swap! pulls update 3 assoc :headRefOid "abc" :updatedAt "2026-01-03")
+                   (poll!)))
+          (.then (fn [_]
+                   (is (contains? (:edges (store/resource "pr:o/n#3")) ["ends at" "commit:/w/n#abc"]))
+                   (let [described (atom 0) before github/describe-talks]
+                     (set! github/describe-talks (fn [& args] (swap! described inc) (apply before args)))
+                     (-> (once!)
+                         (.then (fn [new] (is (= [[] 0] [new @described]) "nothing is described again for nothing")
+                                  (store/update! :git [(store/snapshot "branch:/w/n#c" :branch "c" {:git/repo "/w/n"} [["points to" "commit:/w/n#abc"]])] [])
+                                  (once!)))
+                         (.then (fn [new]
+                                  (is (= 1 @described) "but it is when a clone has another branch")
+                                  (is (= [] new) "though this one makes no difference")
+                                  (is (contains? (:edges (store/resource "pr:o/n#3")) ["comes from" "branch:/w/n#c"]))
+                                  (store/update! :other [(dissoc (store/resource "pr:o/n#1") :source)] [])
+                                  (once!)))
+                         (.then (fn [_] (is (= :github (store/source-of "pr:o/n#1")) "nobody else keeps it")))
+                         (.finally #(set! github/describe-talks before))))))
+          (.then (fn [_]
+                   (reset! asked [])
+                   (let [others {"o/n" {:nameWithOwner "O/N"} "o/gone" {:nameWithOwner "O/Gone" :url "https://github.com/O/Gone" :isPrivate true}
+                                 "o/far" {:nameWithOwner "o/far" :mine? true}}
+                         before (store/resource "github:o/n")]
+                     (.then (github/poll! (fn [& _]) others)
+                            (fn []
+                              (is (= ["O/Gone" true] ((juxt :resource/label (comp :github/private? :attrs)) (store/resource "github:o/gone"))) "one without a clone is shown")
+                              (is (= before (store/resource "github:o/n")) "one with a clone stays as it is")
+                              (is (= ["main" nil] ((juxt :github/base :github/conflicting?) (:attrs (store/resource "pr:o/far#2")))) "of one that is yours all is read")
+                              (is (str/includes? (str (:github/not-shown (:attrs (store/resource "github:o/far")))) "no clone"))
+                              (is (not (str/includes? (str (:github/not-shown (:attrs before))) "no clone")))
+                              (is (nil? (store/resource "pr:o/gone#2")))
+                              (is (nil? (github/poll! (fn [& _]) others)) "and it isn't asked again for the same")
+                              (.then (github/poll! (fn [& _])) #(is (nil? (store/resource "github:o/gone")))))))))
+          (.then (fn [_]
                    (is (not-any? #(= "stacked on" (first %)) (:edges (store/resource "pr:o/n#2"))))))
           (.catch #(is (nil? %)))
           (.finally (fn []
                       (set! util/exec exec)
                       (conversations/open! nil)
-                      (fs/rmSync dir #js {:recursive true})
+                      (do (store/close!) (fs/rmSync dir #js {:recursive true}))
                       (done)))))))
 
 (deftest only-github-pages-are-opened
@@ -409,10 +452,10 @@
         from  (fn [head]
                 (let [pull {:number 1 :title "x" :state "MERGED" :viewerDidAuthor true :headRefName head :baseRefName "main" :headRefOid "abc"}]
                   (set (keep (fn [[rel to]] (when (= "comes from" rel) to)) (:edges (first (github/describe-pull "o/n" ["/w/n" "/w/fork"] pull)))))))]
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/reconcile! :git (for [[clone sha] [["/w/n" "other"] ["/w/fork" "abc"]]]
                              (store/snapshot (str "branch:" clone "#main") :branch "main" {} [["points to" (str "commit:" clone "#" sha)]])))
     (is (= #{"branch:/w/n#fix" "branch:/w/fork#fix"} (from "fix")))
     (is (= #{"branch:/w/fork#main"} (from "main")) "from a fork, so not any branch of that name")
-    (store/open! (path/join dir "empty.edn"))
-    (fs/rmSync dir #js {:recursive true})))
+    (store/open! (path/join dir "empty"))
+    (do (store/close!) (fs/rmSync dir #js {:recursive true}))))

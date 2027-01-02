@@ -44,6 +44,7 @@
    :message      {:color "#a3a9d6" :size 4  :label "Discord messages"}
    :attachment   {:color "#d6a3c9" :size 4  :label "Discord files"}
    :member       {:color "#c4b5fd" :size 7  :label "Discord members"}
+   :session      {:color "#ff8f6b" :size 9  :label "Agent sessions"}
    :note      {:color "#f2ede1" :size 8   :label "Notes"}})
 
 (def problem-color {:failing "#ff4b4b" :stopped "#c98a2b"})
@@ -53,7 +54,7 @@
    :project :package :namespace
    :github-repo :issue :pull-request :comment :review :thread :person :workflow :run :runner :alert
    :race :case :solution :category :desktop :window :frame :buffer :layer :elisp :command :shortcut :site :page
-   :server :channel :message :attachment :member :note])
+   :server :channel :message :attachment :member :session :note])
 
 (def presets
   [["Only dependencies" #{:project :package :namespace}]
@@ -62,4 +63,5 @@
    ["Only Race to Zero" #{:race :case :solution :category :issue :pull-request :person}]
    ["Only documents" #{:directory :file :site :page :github-repo :issue :pull-request}]
    ["Only Discord" #{:server :channel :message :attachment :member :site :page :github-repo :issue :pull-request :commit}]
+   ["Only agents" #{:session :directory :file :process :pull-request :repo :branch}]
    ["Only what you use" #{:layer :command :shortcut :desktop}]])

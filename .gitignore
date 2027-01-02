@@ -8,6 +8,8 @@ out/
 .dev/
 app/main.js
 app/main.js.map
+app/rebuild.js
+app/rebuild.js.map
 app/cljs-runtime/
 app/public/js/
 app/public/pdf/

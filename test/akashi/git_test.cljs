@@ -4,6 +4,7 @@
             ["fs" :as fs]
             ["os" :as os]
             ["path" :as path]
+            [akashi.main.files :as files]
             [akashi.main.git :as git]
             [akashi.main.github :as github]
             [akashi.main.store :as store]
@@ -12,7 +13,7 @@
             [clojure.string :as str]))
 
 (defn- tmp [] (fs/realpathSync (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))))
-(defn- rm [d] (fs/rmSync d #js {:recursive true :force true}))
+(defn- rm [d] (store/close!) (fs/rmSync d #js {:recursive true :force true}))
 
 (defn- git! [dir & args]
   (str/trim (str (cp/execFileSync "git" (clj->js (into ["-C" dir "-c" "user.name=T" "-c" "user.email=t@example.com" "-c" "commit.gpgsign=false"
@@ -41,7 +42,9 @@
 (defn- finish [promise root done]
   (-> promise
       (.catch #(is (nil? %)))
-      (.finally (fn [] (store/open! (path/join root "empty.edn")) (rm root) (done)))))
+      (.finally (fn [] (store/open! (path/join root "empty")) (rm root) (done)))))
+
+(defn- asked-for "Which command of git this is." [args] (nth (drop-while #(not= "-C" %) args) 2))
 
 (deftest the-head-of-git-status
   (is (= {:head "topic" :sha "abc" :upstream "origin/topic" :ahead 2 :behind 13 :changes []}
@@ -51,7 +54,7 @@
 (deftest what-is-checked-out
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from one two three] (source! root)
           dir  (clone! root from "clone")]
       (-> (git/scan dir)
@@ -90,7 +93,7 @@
 (deftest nothing-to-compare-to
   (async done
     (let [root (tmp) dir (path/join root "own")]
-      (store/open! (path/join root "events.edn"))
+      (store/open! (path/join root "journal"))
       (fs/mkdirSync dir)
       (git! dir "init" "-q" "-b" "main")
       (-> (git/scan dir)
@@ -110,7 +113,7 @@
 (deftest a-shallow-clone-cannot-be-counted
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from _ _ three] (source! root)
           dir  (clone! root from "clone" "--depth" "1")]
       (commit! dir "Mine")
@@ -132,7 +135,7 @@
 (deftest what-a-repository-pins
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from one _ three] (source! root)
           whole (path/join root "whole")
           part  (path/join whole "parts/a b")
@@ -175,7 +178,7 @@
 (deftest a-clone-that-github-is-ahead-of
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from _ _ three] (source! root)
           dir  (clone! root from "clone")
           says (fn [slug sha] (store/update! :github [(first (github/describe slug [dir] {:nameWithOwner slug :defaultBranchRef {:name "main" :target {:oid sha}}} {} {}))] []))
@@ -202,10 +205,32 @@
                    (is (= 1 (get-in (store/resource (str "repo:" dir)) [:attrs :git/behind-default])))))
           (finish root done)))))
 
+(deftest a-commit-kept-short-is-told-in-full
+  (let [parse    @#'git/parse-commit
+        describe @#'git/describe-commit
+        record   (fn [parents subject names]
+                   (str (str/join "\u0000" ["abcdef0123" parents "Zoë" "1700000000" subject]) "\u001f"
+                        (when (seq names) (str "\u0000\n" (str/join "\u0000" names) "\u0000"))))
+        told     (fn [& args] (describe (parse "/r" (apply record args))))
+        changed  (fn [c] (set (keep (fn [[rel to]] (when (= "changed" rel) to)) (:edges c))))]
+    (let [c (told "p1 p2" "Añadir 日本語 🎉" ["a b.txt" "dir/ünï\nline.txt"])]
+      (is (= "commit:/r#abcdef0123" (:resource/id c)))
+      (is (= "abcdef0 Añadir 日本語 🎉" (:resource/label c)))
+      (is (= {:git/repo "/r" :git/sha "abcdef0123" :git/subject "Añadir 日本語 🎉" :git/author "Zoë"
+              :git/committed 1700000000000 :git/files-changed 2} (:attrs c)))
+      (is (= #{"file:/r/a b.txt" "file:/r/dir/ünï\nline.txt"} (changed c)))
+      (is (= #{["child of" "commit:/r#p1"] ["child of" "commit:/r#p2"]} (set (filter #(= "child of" (first %)) (:edges c))))))
+    (let [c (told "" "" [])]
+      (is (= #{} (:edges c)) "the first one, that changed nothing")
+      (is (= ["" 0] (map (:attrs c) [:git/subject :git/files-changed]))))
+    (let [c (told "p" "Large" (map #(str "f" %) (range 1000)))]
+      (is (= 1000 (get-in c [:attrs :git/files-changed])))
+      (is (= 200 (count (changed c))) "not all are linked"))))
+
 (deftest git-is-asked-again-only-when-something-changed
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from one] (source! root)
           dir  (clone! root from "clone")
           exec util/exec asked (atom [])]
@@ -213,16 +238,16 @@
       (-> (git/scan dir)
           (.then (fn [found]
                    (set! util/exec (fn ([program args] (exec program args))
-                                     ([program args options] (swap! asked conj (nth args 5)) (exec program args options))))
+                                     ([program args options] (swap! asked conj (asked-for args)) (exec program args options))))
                    (.then (git/scan dir) #(is (= (set found) (set %)) "the same, or it would be recorded again"))))
-          (.then #(is (= ["for-each-ref" "status"] (sort @asked))))
+          (.then #(is (= ["config" "for-each-ref" "status"] (sort @asked))))
           (.finally #(set! util/exec exec))
           (finish root done)))))
 
 (deftest one-failing-question-leaves-the-rest
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from _ _ three] (source! root)
           dir  (clone! root from "clone")
           exec util/exec error js/console.error]
@@ -231,7 +256,7 @@
       (set! js/console.error (fn []))
       (set! util/exec (fn ([program args] (exec program args))
                         ([program args options]
-                         (if (or (= "ls-tree" (nth args 5)) (some #{"--not" "--count"} args))
+                         (if (or (= "ls-tree" (asked-for args)) (some #{"--not" "--count"} args))
                            (js/Promise.reject (js/Error. "no"))
                            (exec program args options)))))
       (-> (git/scan dir)
@@ -245,7 +270,7 @@
 (deftest what-is-fetched-without-a-branch
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from] (source! root)
           dir  (clone! root from "clone")
           _    (git! from "checkout" "-q" "-b" "theirs")
@@ -262,7 +287,7 @@
 (deftest one-that-cannot-be-read-leaves-the-others
   (async done
     (let [root (tmp)
-          _    (store/open! (path/join root "events.edn"))
+          _    (store/open! (path/join root "journal"))
           [from] (source! root)
           dir  (clone! root from "clone")
           lock (path/join dir ".git")
@@ -274,4 +299,168 @@
           (.then git/poll!)
           (.then #(is (= #{"One" "Two" "Three"} (subjects (store/resources-from :git)))))
           (.finally (fn [] (set! js/console.error error) (fs/chmodSync lock 0700)))
+          (finish root done)))))
+
+(defn- on-graph! [& dirs]
+  (store/reconcile! :files (for [d dirs] (store/snapshot (str "file:" d) :directory "x" {:file/path d} []))))
+
+(defn- steps
+  "Does each, one after the other. They may return a promise."
+  [& fs]
+  (reduce (fn [p f] (.then p (fn [_] (f)))) (js/Promise.resolve) fs))
+
+(defn- poll-and-check!
+  "Polls, and then compares everything, which must not find anything that was missed."
+  []
+  (steps git/poll!
+         #(let [before (count (store/events))]
+            (reset! @#'git/recorded nil)
+            (doseq [state [@#'git/looked @#'git/files-of @#'git/older @#'git/led-to]] (reset! state {}))
+            (.then (git/poll!) (fn [] (is (= before (count (store/events))) "nothing was missed"))))))
+
+(deftest commits-made-between-two-times
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "journal"))
+          [dir & shas] (source! root)
+          at   (js/parseInt (git! dir "log" "-1" "--format=%ct") 10)
+          ids  (set (map #(git/commit-id dir %) shas))]
+      (is (= [] (git/made-between dir 0 at)) "git wasn't asked about it yet")
+      (store/reconcile! :files [(store/snapshot (str "file:" dir) :directory dir {:file/path dir} [])])
+      (-> (git/poll!)
+          (.then (fn []
+                   (is (= ids (set (git/made-between dir (- at 60) at))))
+                   (is (= [] (git/made-between dir (inc at) (+ at 60))))
+                   (is (= [] (git/made-between dir 0 (- at 60))))))
+          (finish root done)))))
+
+(deftest only-what-changed-is-recorded
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "journal"))
+          [from] (source! root)
+          dir  (clone! root from "clone")
+          here (fn [kind] (set (keep #(when (= dir (get-in % [:attrs :git/repo])) (:resource/label %)) (store/resources-from :git [kind]))))
+          file (str "file:" (path/join dir "a/b.txt"))]
+      (on-graph! root from dir)
+      (store/emit! :you [[:workspace/root-added {:path root}]])
+      (-> (steps
+           poll-and-check!
+           #(is (= #{"main"} (here :branch)))
+           (fn [] (git! dir "checkout" "-q" "-b" "topic") (commit! dir "Mine"))
+           git/poll!
+           #(do (is (= #{"main" "topic"} (here :branch)))
+                (is (= 4 (count (here :commit)))))
+           poll-and-check!
+           (fn [] (git! dir "checkout" "-q" "main") (git! dir "branch" "-D" "topic"))
+           git/poll!
+           #(do (is (= #{"main"} (here :branch)) "what is gone is removed")
+                (is (= 3 (count (here :commit))) "with its commits"))
+           poll-and-check!
+           (fn []
+             (fs/mkdirSync (path/join dir "a"))
+             (fs/writeFileSync (path/join dir "a/b.txt") "x")
+             (git! dir "add" "-A") (commit! dir "With a file"))
+           git/poll!
+           #(is (= :git (store/source-of file)) "nobody else has it")
+           #(store/update! :files [(store/snapshot file :file "b.txt" {:file/path (subs file 5) :file/size 1} [])] [])
+           git/poll! git/poll!
+           #(is (= :files (store/source-of file)) "and then it is left to who knows more")
+           #(store/update! :files [] [file])
+           git/poll!
+           #(is (= :git (store/source-of file)) "until that one doesn't")
+           (fn [] (git! dir "reset" "-q" "--hard" "HEAD~1"))
+           git/poll!
+           #(is (nil? (store/source-of file)))
+           poll-and-check!
+           #(on-graph! root from)
+           git/poll!
+           #(do (is (= #{} (here :repo) (here :branch) (here :commit)) "no longer on the graph")
+                (is (= #{"One" "Two" "Three"} (subjects (store/resources-from :git)))))
+           poll-and-check!)
+          (finish root done)))))
+
+(deftest one-where-nothing-happens-is-left-alone
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "journal"))
+          [from] (source! root)
+          exec util/exec now js/Date.now later (atom 0) asked (atom 0)
+          pass (fn [ms] (swap! later + ms))
+          asks (fn [n why] (fn [] (reset! asked 0) (.then (git/poll!) #(is (= n (pos? @asked)) why))))]
+      (on-graph! from)
+      (set! js/Date.now #(+ (.call now js/Date) @later))
+      (set! util/exec (fn ([program args] (exec program args))
+                        ([program args options] (swap! asked inc) (exec program args options))))
+      (-> (steps
+           (asks true "the first time")
+           (asks true "for a while it is asked about each time")
+           #(pass 130000)
+           (asks true "as that was long ago")
+           (asks false "nothing happened")
+           #(pass 10000)
+           (asks false "still")
+           (fn [] (commit! from "Four"))
+           (asks true "git wrote something")
+           #(is (contains? (subjects (store/resources-from :git)) "Four"))
+           #(pass 130000)
+           (asks true "") (asks false "")
+           #(swap! @#'files/touched conj (path/join from "some/where/new.txt"))
+           (asks true "a file in it changed")
+           #(pass 130000)
+           (asks true "") (asks false "")
+           #(store/reconcile! :github [(store/snapshot "pr:x#1" :pull-request "x" {} [["ends at" (str "commit:" from "#0000000000000000000000000000000000000001")]])])
+           (asks true "something leads to a commit of it")
+           #(pass 130000)
+           (asks true "") (asks false "")
+           (fn [] (fs/writeFileSync (path/join from "unseen.txt") "x") (pass 60000))
+           (asks true "now and then in any case")
+           #(is (= 1 (get-in (store/resource (str "repo:" from)) [:attrs :git/changes]))))
+          (.finally (fn [] (set! util/exec exec) (set! js/Date.now now)))
+          (finish root done)))))
+
+(deftest what-stays-broken-is-said-once
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "journal"))
+          [from _ _ three] (source! root)
+          head (path/join from ".git" "HEAD")
+          error js/console.error said (atom [])
+          known #(subjects (store/resources-from :git))]
+      (on-graph! from)
+      (-> (steps
+           git/poll!
+           (fn []
+             (set! js/console.error (fn [& xs] (swap! said conj xs)))
+             (fs/writeFileSync head "nonsense"))
+           git/poll! git/poll! git/poll!
+           #(do (is (= 1 (count @said)))
+                (is (= #{"One" "Two" "Three"} (known)) "what was known stays"))
+           ;; also when nothing was seen of it since the start
+           #(do (reset! @#'git/looked {}) (git/poll!))
+           #(do (is (= 1 (count @said))) (is (= #{"One" "Two" "Three"} (known))))
+           (fn [] (fs/writeFileSync head "ref: refs/heads/main\n"))
+           poll-and-check!
+           #(is (= (str "commit:" from "#" three) (first (links "has checked out" (store/resource (str "repo:" from)))))))
+          (.finally (fn [] (set! js/console.error error)))
+          (finish root done)))))
+
+(deftest the-watcher-tells-where-something-changed
+  (async done
+    (let [root (tmp)
+          _    (store/open! (path/join root "journal"))
+          dir  (path/join root "watched")
+          file (path/join dir "a.txt")
+          wait (fn wait [n ok?] (if (or (zero? n) (ok?)) (js/Promise.resolve (ok?)) (.then (js/Promise. #(js/setTimeout % 50)) #(wait (dec n) ok?))))
+          ready (atom false)]
+      (fs/mkdirSync dir)
+      (fs/writeFileSync file "x")
+      (store/emit! :you [[:workspace/root-added {:path dir}]])
+      (files/sync-roots! (path/join root "private") #(reset! ready true))
+      (-> (wait 100 #(and @ready (some? (store/source-of (str "file:" file)))))
+          (.then (fn [_] (files/touched!) (fs/writeFileSync file "longer") (wait 100 #(contains? @@#'files/touched file))))
+          (.then #(is (true? %)))
+          (.then #(is (= #{dir} (@#'git/around [dir (str dir "-not")] (files/touched!)))))
+          (.then #(is (= #{} (files/touched!)) "each is told once"))
+          (.finally files/stop!)
           (finish root done)))))

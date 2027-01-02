@@ -11,7 +11,6 @@
             [akashi.main.emacs :as emacs]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
-            [akashi.main.log :as log]
             [akashi.main.markdown :as markdown]
             [akashi.main.mounts :as mounts]
             [akashi.main.processes :as processes]
@@ -22,7 +21,7 @@
             [clojure.string :as str]))
 
 (defn- tmp [] (fs/realpathSync (fs/mkdtempSync (path/join (os/tmpdir) "akashi-test-"))))
-(defn- rm [d] (fs/rmSync d #js {:recursive true :force true}))
+(defn- rm [d] (store/close!) (fs/rmSync d #js {:recursive true :force true}))
 
 (defn- file-snapshot [p]
   (store/snapshot (files/file-id p) :file (path/basename p) {:file/path p} []))
@@ -32,24 +31,9 @@
   [dir]
   (let [root (path/join dir "work")]
     (fs/mkdirSync root)
-    (store/open! (path/join dir "events.edn"))
+    (store/open! (path/join dir "journal"))
     (store/emit! :user [[:workspace/root-added {:path root}]])
     root))
-
-(deftest log-survives-a-torn-write
-  (let [dir (tmp) file (path/join dir "events.edn")]
-    (store/open! file)
-    (store/emit! :user [[:workspace/root-added {:path "/é"}] [:workspace/root-added {:path "/b"}]])
-    (fs/appendFileSync file "{:event/seq 3, :event/a")
-    (is (= [1 2] (map :event/seq (log/open! file))))
-    (store/open! file)
-    (store/emit! :user [[:workspace/root-removed {:path "/b"}]])
-    (is (= [1 2 3] (map :event/seq (log/open! file))))
-    (is (= #{"/é"} (store/roots)))
-    (testing "damage in the middle is reported"
-      (fs/writeFileSync file "{:broken\n{:event/seq 2}\n")
-      (is (thrown-with-msg? js/Error #"line 1" (log/open! file))))
-    (rm dir)))
 
 (deftest a-few-at-a-time
   (async done
@@ -105,34 +89,6 @@
                    (is (< (js/Math.abs (- (:age me) (.uptime js/process))) 2)))))
         (.catch #(is (nil? %)))
         (.finally done))))
-
-(deftest old-history-is-trimmed-on-open
-  (let [dir (tmp) file (path/join dir "events.edn")
-        day (* 24 60 60 1000) now (js/Date.now)
-        event (fn [n days-ago source type data]
-                {:event/seq n :event/at (- now (* days-ago day)) :event/source source
-                 :event/type type :event/data data})
-        seen  (fn [n days-ago]
-                (event n days-ago :files :resource/observed
-                       (store/snapshot "file:/a" :file "a" {:file/size n} [])))
-        old   (mapv #(seen % 40) (range 1 1200))
-        note  (event 1200 35 :user :knowledge/note-added {:resource/id "note:1" :text "keep"})
-        fresh [(seen 1201 2) (seen 1202 1)]]
-    (log/open! file)
-    (log/append! file (concat old [note] fresh))
-    (store/open! file)
-    (let [on-disk (log/open! file)]
-      (is (= [0 1199 1200 1201 1202] (map :event/seq on-disk) (map :event/seq (store/events))))
-      (is (= {:through 1200 :dropped 1198} (:event/data (first on-disk))))
-      (is (= 0600 (bit-and 0777 (.-mode (fs/statSync file)))))
-      (is (= ["events.edn"] (vec (fs/readdirSync dir)))))
-    (store/emit! :user [[:knowledge/tagged {:resource/id "file:/a" :tag "t"}]])
-    (is (= 1203 (:event/seq (peek (log/open! file)))) "numbering continues")
-    (testing "too little to be worth a rewrite"
-      (let [before (fs/readFileSync file "utf8")]
-        (store/open! file)
-        (is (= before (fs/readFileSync file "utf8")))))
-    (rm dir)))
 
 (deftest container-environment-is-not-recorded
   (let [s (docker/describe-container
@@ -266,7 +222,7 @@
             (.then (fn [{:keys [error]}]
                      (is (re-find #"changed on disk" error))
                      (is (= "secret\r\nthree\r\n" (disk)))
-                     (is (not (re-find #"secret|mine" (fs/readFileSync (path/join dir "events.edn") "utf8")))
+                     (is (not (re-find #"secret|mine" (pr-str (store/events))))
                          "contents are never recorded")))
             (.catch #(is (nil? %)))
             (.finally (fn [] (rm dir) (done))))))))

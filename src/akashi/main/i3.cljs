@@ -165,8 +165,9 @@
 
 (defn gather!
   "Brings back a remembered workspace, once the `panels` that were just opened are there.
-  Gives up when asked for another one meanwhile, which is then the one to end up at."
-  [panel-of {:keys [workspace others panels]}]
+  Gives up when asked for another one meanwhile, which is then the one to end up at. That is the one that is
+  brought back, or `back`, the name of another."
+  [panel-of {:keys [workspace others panels back]}]
   (letfn [(ready [tries]
             (.then (look! panel-of)
                    (fn [live]
@@ -181,11 +182,15 @@
                (let [[places sizes] (desktop/gather live workspace others)]
                  (.then (send! places)
                         ;; a window may refuse a size, which is no reason to complain
-                        #(.catch (send! sizes) (constantly nil)))))))))
+                        #(-> (send! sizes)
+                             (.catch (constantly nil))
+                             (.then (fn [] (when back (send! [(desktop/show back)]))))))))))))
 
 (defn- window [id]
   (or (desktop/find-window (:live @state) id)
       (throw (js/Error. "That window is no longer open"))))
+
+(defn running? [] (some? (:i3 @state)))
 
 (defn find-x
   "The window with this X id, or nil."

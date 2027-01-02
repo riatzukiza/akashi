@@ -104,7 +104,11 @@
 ;; --- what is known -----------------------------------------------------------
 
 (defonce ^:private folder (atom nil))
+;; What people said of thousands takes half a gigabyte, so it is only in memory while it is used.
 (defonce ^:private known (atom {}))    ; {slug {:issues {number node} :pulls {number node}}}
+(defonce ^:private unsaved (atom #{})) ; those of them that aren't like that in their file
+(defonce ^:private digests (atom {}))  ; {slug what it takes to find out what is new, see `digest`}
+(defonce ^:private versions (atom {})) ; {slug how often anything in it changed}
 (defonce ^:private complete-at (atom {})) ; {[slug kind] how many more GitHub counted than there are, when nothing was left to read}
 
 (defn open!
@@ -112,7 +116,10 @@
   something may be reading meanwhile."
   [dir]
   (when (not= dir @folder)
-    (reset! folder dir) (reset! known {}) (reset! complete-at {})))
+    (doseq [state [known digests complete-at]] (reset! state {}))
+    (reset! unsaved #{})
+    (swap! versions update-vals inc)
+    (reset! folder dir)))
 
 (defn- file-of [slug] (path/join @folder (str (str/replace slug "/" "+") ".json")))
 
@@ -133,13 +140,39 @@
         (swap! known assoc slug found)
         found)))
 
+(defn- digest [{:keys [issues pulls]}]
+  {:issues  (update-vals issues :updatedAt)
+   :pulls   (update-vals pulls :updatedAt)
+   :lacking (into [] (comp (remove :baseRefName) (map :id)) (vals pulls))})
+
+(defn- digest-of [slug]
+  (or (@digests slug)
+      (let [found (digest (of-repo slug))] (swap! digests assoc slug found) found)))
+
+(defn revision "Another one once anything in a repository is different." [slug] (get @versions slug 0))
+
+(defn- change! [slug f & args]
+  (of-repo slug)
+  (swap! known update slug #(apply f % args))
+  (swap! unsaved conj slug)
+  (swap! digests dissoc slug)
+  (swap! versions update slug (fnil inc 0)))
+
+(defn release!
+  "Takes a repository out of memory. Its file has it, or else it stays."
+  [slug]
+  (when (and @folder (not (@unsaved slug)))
+    (digest-of slug)
+    (swap! known dissoc slug)))
+
 (defn- save! [slug]
-  (when @folder
+  (when (and @folder (@unsaved slug))
     (let [file (file-of slug) tmp (str file ".tmp")]
       (fs/mkdirSync @folder #js {:recursive true :mode 0700})
       (fs/writeFileSync tmp (js/JSON.stringify (clj->js (assoc (update-vals (@known slug) vals) :version version)))
                         #js {:mode 0600})
-      (fs/renameSync tmp file))))
+      (fs/renameSync tmp file)
+      (swap! unsaved disj slug))))
 
 ;; --- catching up -------------------------------------------------------------
 
@@ -156,8 +189,8 @@
   which shows in how many there are."
   [graphql slug k]
   (let [[owner repo] (str/split slug #"/")
-        before (k (of-repo slug))
-        same?  #(= (:updatedAt %) (:updatedAt (before (:number %))))]
+        before (k (digest-of slug))
+        same?  #(= (:updatedAt %) (get before (:number %) ::none))]
     (letfn [(page [after found]
               (.then (graphql (list-query k) (cond-> {:o owner :n repo} after (assoc :after after)))
                      (fn [answer]
@@ -182,7 +215,7 @@
        (fn [left k]
          (.then (news graphql slug k)
                 (fn [{:keys [total stale gone]}]
-                  (when (seq gone) (swap! known update-in [slug k] #(apply dissoc % gone)))
+                  (when (seq gone) (change! slug update k #(apply dissoc % gone)))
                   (let [listed (into {} (map (juxt :number :updatedAt)) stale)
                         ;; one that changed since the list was made counts as not read yet: it would be
                         ;; listed above others that weren't, and hide them
@@ -191,11 +224,11 @@
                         later (- (count stale) (count now))]
                     (.then (one-by-one (fn [_ some-of]
                                          (read-all! graphql (kinds k)
-                                                    #(swap! known update-in [slug k] into (by-number (map as-of %)))
+                                                    #(change! slug update k into (by-number (map as-of %)))
                                                     (map :id some-of)))
                                        nil (partition-all in-one-go now))
                            (fn []
-                             (when (zero? later) (swap! complete-at assoc [slug k] (- total (count (k (of-repo slug))))))
+                             (when (zero? later) (swap! complete-at assoc [slug k] (- total (count (k (digest-of slug))))))
                              (when (or (seq now) (seq gone)) (save! slug))
                              (+ left later)))))))
        0 [:issues :pulls])
@@ -206,14 +239,14 @@
   "Asks for what the pull requests in an older file lack, a hundred at a time. What came in
   before one fails is kept."
   [graphql slug]
-  (let [missing (remove :baseRefName (vals (:pulls (of-repo slug))))
+  (let [missing (:lacking (digest-of slug))
         add     (fn [pulls {:keys [number] :as found}]
                   (cond-> pulls (contains? pulls number) (update number merge found)))]
     (if (empty? missing)
       (js/Promise.resolve)
       (-> (one-by-one (fn [_ some-of]
                         (.then (graphql (str "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequest{number " added-since "}}}")
-                                        (map #(vector "ids[]" (:id %)) some-of))
-                               (fn [{:keys [nodes]}] (swap! known update-in [slug :pulls] #(reduce add % nodes)))))
+                                        (map #(vector "ids[]" %) some-of))
+                               (fn [{:keys [nodes]}] (change! slug update :pulls #(reduce add % nodes)))))
                       nil (partition-all 100 missing))
           (.finally #(save! slug))))))

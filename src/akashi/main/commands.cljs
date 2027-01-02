@@ -18,6 +18,7 @@
             [akashi.main.i3 :as i3]
             [akashi.main.processes :as processes]
             [akashi.main.review :as review]
+            [akashi.main.sessions :as sessions]
             [akashi.main.store :as store]
             [clojure.string :as str]))
 
@@ -85,7 +86,7 @@
     nil))
 
 (defn- git-in [resource & args]
-  (apply git/git (get-in resource [:attrs :git/repo]) args))
+  (apply git/act! (get-in resource [:attrs :git/repo]) args))
 
 (defn- pick [m & ks] (select-keys m ks))
 
@@ -205,6 +206,7 @@
                    (:github-repo :issue :pull-request :comment :review :thread :workflow :run :alert) (review/inspect r)
                    (:race :case :solution) (race/inspect r)
                    :message                (discord/inspect r)
+                   :session                (sessions/inspect r)
                    nil))))
       (.then (fn [found] (if (map? found) found {:text found})))
       (.catch (fn [e] {:error (ex-message e)}))))

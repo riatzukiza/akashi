@@ -125,11 +125,12 @@
                 label]])])]))
 
 (defn- problems []
-  (let [{causes :cause folders :folder projects :project} (<sub [:problems/groups])
+  (let [{causes :cause folders :folder projects :project part? :part?} (<sub [:problems/groups])
         failing  (reduce + (map :failing causes))]
     (when (seq causes)
       [:section.problems
-       [:h2 (if (pos? failing) (str "Problems, " failing " failing now") "Problems")]
+       [:h2 (if (pos? failing) (str "Problems, " failing " failing now") "Problems")
+        (when part? " so far")]
        [:ul (for [g causes] ^{:key (:title g)} [problem-group :cause g])]
        (when (seq folders)
          [:<>
@@ -253,6 +254,10 @@
       [[:eye "Go to this window" [:window/focus id]]
        [:trash "Close this window" (cmd :window/close)]]
 
+      :session
+      [[:eye "Follow it: open what it works on, on the workspace “agents”" [:session/follow id]]
+       [:trash "Stop following" [:session/follow nil]]]
+
       :note
       [[:trash "Delete note" (cmd :knowledge/remove-note)]]
 
@@ -273,7 +278,7 @@
 
 (def ^:private has-detail
   #{:file :process :repo :branch :commit :container :window
-    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert :race :case :solution :message})
+    :github-repo :issue :pull-request :comment :review :thread :workflow :run :alert :race :case :solution :message :session})
 
 (defn- toolbar
   "Every action in one row. Those that need text open a form under it, one at a time.
@@ -440,8 +445,10 @@
       [:p.muted (str "It is open to edit in " (if (= :documents owner) "Documents" (inspectors/title owner)) ".")]
       look                    ^{:key id} [review/look id look]
       (and text (or version read-only))
-      [editor {:id id :name (or path file label) :text text :version version
-               :read-only read-only :modified modified :draft draft}]
+      [:<>
+       (when-let [copy (:copy found)] [:p.muted (str "As it is in the worktree: " copy)])
+       [editor {:id id :name (or path file label) :text text :version version
+               :read-only read-only :modified modified :draft draft}]]
       :else [inspection kind found])))
 
 (defn- problem-line [{:keys [severity cause circle]}]
@@ -519,12 +526,36 @@
            [fact-chips said]]
           [:div.detail [detail :reader (or editor :reader) entity]]]))]))
 
+(defn look
+  "At what isn't a file, in a window that an agent opened."
+  [{:keys [entity problem]}]
+  (if-not (:resource/kind entity)
+    [:p.muted "This isn't on the graph now."]
+    (let [{:keys [where] :as said} (facts/facts entity (js/Date.now))]
+      [:aside.reader
+       [:div.about [title entity where] (when problem [problem-line problem]) [fact-chips said]]
+       [:div.detail [detail :reader :reader entity]]])))
+
 ;; --- bottom: time ------------------------------------------------------------
+
+(defn- growing
+  "In place of the timeline while only a part of the graph is there."
+  [{:keys [what done of shown]}]
+  [:footer.timeline
+   [:progress (cond-> {:aria-label what} (and done of) (assoc :max of :value done))]
+   [:div.timeline-text
+    [:span.grow what]
+    [:span.count (if (and shown (pos? shown))
+                   (str (.toLocaleString shown "en") " things are here so far")
+                   "The first things will be here soon")]
+    [detach-button :timeline]]])
 
 (defn- timeline []
   (r/with-let [draft (r/atom nil) ; where you are dragging to, ahead of the main process
                settle! #(reset! draft nil)]
-    (when-let [{:keys [start total shown past? event]} (<sub [:timeline])]
+    (when-let [{:keys [start total shown past? event] now :growing} (<sub [:timeline])]
+     (if now
+      [growing now]
       [:footer.timeline {:class (when past? "past")}
        [:input {:type          "range"
                 :min           start
@@ -546,7 +577,7 @@
         [:span.count (str shown " of " total " events")]
         (when past?
           [:button {:on-click #(dispatch! [:timeline/live])} "Return to now"])
-        [detach-button :timeline]]])))
+        [detach-button :timeline]]]))))
 
 ;; --- anywhere ----------------------------------------------------------------
 

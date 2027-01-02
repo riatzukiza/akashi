@@ -3,13 +3,14 @@
   nested rules, global excludes and tracked files all behave as they do in git."
   (:require ["child_process" :as cp]
             ["path" :as path]
+            [akashi.main.guard :as guard]
             [akashi.main.util :as util]
             [clojure.string :as str]))
 
 (def ^:private max-buffer (* 16 1024 1024))
 
 (defn- args [dir more]
-  (clj->js (into ["-c" "core.fsmonitor=false" "-C" dir] more)))
+  (clj->js (into guard/flags (into ["-C" dir] more))))
 
 (defn- nul-lines [s] (remove str/blank? (str/split s #"\u0000")))
 
@@ -22,7 +23,7 @@
     (->> (cp/execFileSync "git"
                           (args dir ["ls-files" "--others" "--ignored" "--exclude-standard"
                                      "--directory" "-z"])
-                          #js {:encoding "utf8" :maxBuffer max-buffer :timeout 10000
+                          #js {:encoding "utf8" :env (guard/env) :maxBuffer max-buffer :timeout 10000
                                :stdio #js ["ignore" "pipe" "ignore"]})
          nul-lines
          (into #{} (map #(path/resolve dir %))))
@@ -31,7 +32,7 @@
 (defn look-up
   "The same, but resolves to them, so that nothing waits for git meanwhile."
   [dir]
-  (-> (util/exec "git" (args dir ["ls-files" "--others" "--ignored" "--exclude-standard" "--directory" "-z"]))
+  (-> (util/exec "git" (args dir ["ls-files" "--others" "--ignored" "--exclude-standard" "--directory" "-z"]) {:env (guard/env)})
       (.then (fn [out] (into #{} (map #(path/resolve dir %)) (nul-lines out))))
       (.catch (constantly #{}))))
 
@@ -41,13 +42,13 @@
   tracked file in it would otherwise make it look wanted."
   [dir]
   (try
-    (cp/execFileSync "git" (args dir ["check-ignore" "--no-index" "-q" dir]) #js {:timeout 10000 :stdio "ignore"})
+    (cp/execFileSync "git" (args dir ["check-ignore" "--no-index" "-q" dir]) #js {:timeout 10000 :stdio "ignore" :env (guard/env)})
     true
     (catch :default _ false)))
 
 (defn- check-in [repo paths]
   ;; exits with 1 when nothing matches; any failure means nothing gets hidden
-  (.then (util/exec "git" (args repo ["check-ignore" "-z" "--stdin"]) {:timeout 10000 :input (str/join "\u0000" paths)})
+  (.then (util/exec "git" (args repo ["check-ignore" "-z" "--stdin"]) {:timeout 10000 :env (guard/env) :input (str/join "\u0000" paths)})
          nul-lines
          (constantly nil)))
 

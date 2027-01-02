@@ -340,8 +340,6 @@
     result))
 
 (defn poll! []
-  (->> (store/resources-from :files)
-       (filter #(= :file (:resource/kind %)))
-       (map #(get-in % [:attrs :file/path]))
+  (->> (files/known :file)
        describe
        (store/reconcile! :deps)))

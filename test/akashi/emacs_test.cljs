@@ -179,7 +179,8 @@
                      (if before
                        (set! (.. process -env -EMACS_SOCKET_NAME) before)
                        (js-delete (.-env process) "EMACS_SOCKET_NAME"))
-                     (fs/rmSync dir #js {:recursive true :force true})
+                     ;; Emacs may save something there until it has ended
+                     (fs/rmSync dir #js {:recursive true :force true :maxRetries 10})
                      (done))))))))
 
 (deftest while-emacs-is-in-the-middle-of-something

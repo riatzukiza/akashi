@@ -1,4 +1,4 @@
-helloxx# Akashi
+# Akashi
 
 A desktop graph of what is on your machine (files, processes, git repositories,
 Docker containers and images, and with i3 your windows), what your projects depend on, what happens to them on
@@ -8,8 +8,11 @@ state.
 
 ## Run it
 
-Needs Node 22.13+, Java 21+, and `git`. Docker is optional, and so is the GitHub
+Needs Node 22.15+, Java 21+, and `git`. Docker is optional, and so is the GitHub
 CLI, `gh`, logged in with `gh auth login`.
+
+`npm install` builds the lock of the log for your version of Electron if it comes without one,
+which needs Python 3 and a C++ compiler.
 
 ```sh
 npm install
@@ -23,11 +26,67 @@ npm run dev                     # compiles, opens the app, updates it on save
 npm test
 ```
 
+To see whether the app is still as quick as it should be, run the trials of
+[Olympiad](#olympiad): `npm run olympiad`.
+
 `npm run dev` hot reloads the interface, styles and main-process code while keeping
 your selection and graph layout. It restarts the app when `app/preload.js` changes, or
 when you press Enter, which you need after editing window options or startup code.
 Compile errors show in the window or the terminal. It keeps its own log in `.dev/`.
 Arguments after `--` go to Electron.
+
+Or keep it running with [pm2](https://pm2.keymetrics.io) instead, without a terminal:
+
+```sh
+pm2 start ecosystem.config.js   # from a terminal on your desktop, as it opens a window
+pm2 logs akashi-dev             # compile errors, and what the app says
+pm2 restart akashi-dev          # also after you closed the window
+pm2 send 0 ''                   # the same as Enter: restarts only the app. 0 is its id in `pm2 list`
+pm2 stop akashi-dev             # waits until the graph is saved
+```
+
+After logging in again, use `pm2 restart akashi-dev --update-env`, or it looks for the old display.
+
+### A stable one beside it
+
+The development app restarts and breaks while you work on it. A second Akashi can run beside it: a
+release build of one commit, as a service of systemd, with its own log in `~/.local/share/akashi/home`.
+It needs no window, and other programs can [ask it about the graph](#asking-from-other-programs).
+
+```sh
+npm run stable                  # builds the last commit of this checkout, and installs `akashi`
+npm run stable -- main          # or another commit
+systemctl --user start akashi-stable
+akashi status                   # whether it runs, and what of the graph is there
+akashi open                     # opens its window; closing that leaves it running
+akashi read docs/README.md      # opens a document, if it is in a folder you added
+akashi rollback                 # back to the release before
+journalctl --user -u akashi-stable
+```
+
+To start it along with i3, put this in its config:
+
+```
+exec --no-startup-id "systemctl --user import-environment DISPLAY XAUTHORITY && systemctl --user restart akashi-stable.service"
+```
+
+- `npm run stable` only takes what is committed. Releases are in `~/.local/share/akashi/releases`,
+  the last three of them. A new one restarts the service if it runs.
+- It also links the skills in `.claude/skills` into `~/.claude/skills`, so that agents find them
+  whatever they work on.
+- It starts with an empty graph. To go on from that of the development app, copy `github`, then the
+  databases, and the log last, before the first start. From then on they are apart: a folder, note or
+  tag added in one is not in the other.
+
+  ```sh
+  from=.dev to=~/.local/share/akashi/home
+  cp -a $from/github $to/
+  for db in graph journal-known; do sqlite3 "file:$from/$db.db?mode=ro" ".backup $to/$db.db"; done
+  cp -a $from/journal $to/
+  ```
+- Both look at the same machine, so that is done twice, and both use up the same GitHub limit.
+- Chromium's sandbox needs a helper that belongs to root. `npm run stable` uses the one of this
+  checkout if it is [set up](#run-it), and otherwise says how to make one for all releases.
 
 On some Linux systems Electron aborts with "SUID sandbox helper binary was found, but
 is not configured correctly". Fix it once per Electron install:
@@ -37,13 +96,16 @@ sudo chown root:root node_modules/electron/dist/chrome-sandbox
 sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
 ```
 
+`AKASHI_DAEMON=1` lets the app start and go on without a window, `AKASHI_API=1` has it answer other
+programs, and `AKASHI_NAME` is what its windows are called, to tell two apart.
+
 Set `AKASHI_HOME=/some/dir` to keep the event log somewhere other than Electron's
 user data directory, for example to try things out without touching your real log.
 
 ## How it works
 
 ```
- adapters ──► store/emit! ──► events.edn                           main process
+ adapters ──► store/emit! ──► journal/                             main process
  commands ──►     │           (append-only)
     ▲             ▼
     │        projection ──► DataScript ──► views ──► feeds
@@ -64,9 +126,19 @@ user data directory, for example to try things out without touching your real lo
   timeline or one of several graphs to a window of its own; closing that window puts it back.
 - **Events are the source of truth** (`event.cljc`, Malli schemas). An adapter
   reports a complete snapshot of a resource, and only differences are recorded.
+- **The log is a journal of [clio](https://github.com/open-hax/clio)** (`store.cljs`), in the folder
+  `journal`. It is read from disk when needed. What each source told last is in `journal-known.db`
+  (`known.cljs`), which is made from the log again when it is missing or out of date.
 - **The graph is a fold** (`projection.cljc`). A long log is folded in
   plain maps and made a database once (`graph`), which has to give what transacting each
   event gives (`replay`). Time travel does the same, or goes on from the nearest checkpoint. What you wrote about a resource outlives the resource.
+- **The graph is saved** in `graph.db` beside the log (`disk.cljs`), every five minutes and when you
+  quit, so that a start only plays the events since, and only the parts in use are in memory. It is
+  made from the log again when the code that makes it changed, or when it is damaged or deleted.
+- **A long log is gone through in another process** (`rebuild.cljs`, started by `background.cljs`): to
+  take over an old log, or to make the graph anew. Meanwhile you have a part of the graph
+  (`partial.cljs`), what is on this computer first and up to some 60,000 things, and the timeline
+  waits. Then all of the graph takes its place, along with what has happened since.
 - **Commands name resources by id** (`command.cljc`). The main process looks up the
   path, pid or container itself, asks before anything destructive, and records
   the outcome as an event.
@@ -83,14 +155,30 @@ user data directory, for example to try things out without touching your real lo
 | something to do with a window | an event with `reg-window!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/desktop.cljs` |
 | something for Emacs to do | a case in `main/emacs-act.el`, an event with `reg-pane!` in `session.cljs`, listed in `from-windows`, and a button in `renderer/emacs.cljs` |
 | a source of activity | something that calls `take-in!` in `main/activity.cljs`, a lane in `renderer/activity.cljs`, and what can cause it in `causes-of` in `activity.cljc` |
+| a question other programs can ask | the schema and `root` in `main/api.cljs` |
 | a kind of knowledge | a schema in `event.cljc` and a `project*` method |
 
 ## Several graphs
 
 "+" above a graph adds another that starts out the same. Each has its own name, filters,
 layout and camera; the selection, the search and the moment on the timeline are shared.
-Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Layout and camera
-are not: they last as long as the window that shows the graph.
+Names, hidden kinds and rules are kept in `graphs.edn` beside the log. Where things are and the
+camera are not: they last as long as the window that shows the graph.
+
+The menu beside "Filters" says how a graph is arranged. "By place" packs everything into what
+it belongs to, a file into its folder. "By links" lets links pull their ends together while all
+else pushes apart (`force.cljs`), so what has much to do with each other ends up side by side.
+Five or more of a kind whose only link is the same one to the same thing, like the files of a
+folder, are drawn as one bundle that says how many are in it (`bundles.cljs`). So are those
+with a little more hanging from them, up to 10 things each; what holds more stays in view. Click it to open
+it, and "Fold again" to close all. A bundle stands out when anything in it does.
+Links that only show when you select something, like who wrote a comment, hardly pull. A large
+graph takes a few seconds to settle, and stays as it was until then. One of more than 10,000
+things, a bundle being one, stays by place, so filter it first. This choice is kept as well.
+
+By place, only very large balls fold: 500 or more of a kind that belong to the same thing and
+hold little themselves, such as the web pages of a site or the messages of a channel, whatever
+else links to them. They open and close the same way.
 
 Up to 60 things are drawn further apart, so that each has room for its label, and never
 fill the window by getting very large.
@@ -155,6 +243,32 @@ the overview, the maps, the activity and the race, can send to one inspector.
   that `?selected` means and that the closer look (⤢) shows.
 - A file can be edited in one place at a time; other inspectors with it say where.
 - Which inspectors there are and what they take from is kept in `inspectors.edn` beside the log.
+
+## Asking from other programs
+
+With `AKASHI_API=1`, which the [stable one](#a-stable-one-beside-it) has, Akashi answers
+[GraphQL](https://graphql.org) about the graph as it is now (`api.cljs`).
+
+```sh
+akashi ask '{problems {cause total resources(first: 3) {id label}}}'
+akashi ask 'query($q: String!) {find(where: $q) {totalNodes nodes {id label}}}' \
+  '{"q": "[?node :git/behind-default ?n] [(> ?n 100)]"}'
+akashi schema                   # all there is to ask
+```
+
+- `find` takes the same queries as the rules of a [graph](#several-graphs), and `vocabulary` lists
+  what they can use. `search` goes by name, `path` tells how two things are linked, `reach` what can
+  be got to from one, such as all that needs it, and `events` what happened to it.
+- Rules that follow links, like `needed-by`, go through all links there are. With more than a
+  million of those they take too long here, as they do in a graph view. `reach` doesn't.
+- The graph can only be read. Nothing can be changed or run this way. What agents may do is open windows that show
+  you something, see [Walkthroughs](#walkthroughs).
+- It listens on the file `api.sock` in the data folder, which only your user can open, and on no
+  port. Without `akashi`, use `curl --unix-socket`, with `POST /graphql` or `GET /schema`.
+- What files, messages and recorded keys say is not on the graph, so it isn't in the answers.
+  Your notes are, and names and attributes, many of them written by others: titles, branches, files.
+- All windows wait while it works on an answer, so it stops after 3 seconds or 5000 things.
+- While `status` says that the graph is not `complete`, as after a first start, things are missing.
 
 ## Workspaces
 
@@ -403,8 +517,56 @@ that is behind.
 - A repository *pins* one commit of each submodule. Its inspector lists how far each of those is behind
   the default branch of the submodule. That may be on purpose, so it is not a problem. It is unknown for a
   submodule that isn't cloned, is shallow, or doesn't have the commit.
+- A repository where nothing happened for two minutes is asked about every half to whole minute, and within
+  seconds once git writes to it or a file changes that Akashi watches. So only a change to a file that isn't
+  watched, or to a branch that isn't checked out and has a `/` in its name, can take that long to show.
 - Commits you made without a branch are there as long as you have them checked out, the last 30.
 - "Add a rule…" has examples for clones that are behind and submodules pinned to an old commit.
+- Looking at a repository runs no program that its own settings name, such as a filter. Filters you set up for
+  all repositories, like that of Git LFS, still run. Without a filter that only the repository has, a file can count as
+  changed although it isn't. Files changed inside a submodule count there, not in the repository around it.
+- What you tell Akashi to do, such as a commit, runs hooks and filters as in a terminal.
+
+## Agent sessions
+
+Sessions of Claude Code, OpenCode and Antigravity are on the graph, past and running, with the folder they work
+in, the files they edited, read or ran a command on, the commits they made, their pull requests, and the helpers they started.
+"Only agents" shows them by themselves.
+
+- It reads the files that these programs keep anyway, every two seconds, and only what was added.
+- What was said is never in the log: titles, paths, branches and times are. The inspector reads the last
+  messages from those files when you look.
+- "Ran a command on" is a guess: the command names a file that is there. If that file was last written while the
+  command ran, it says "edited". So may a file that you saved in that moment, and for sessions of long ago an edit
+  is missed when the file was changed again since.
+- A session "made" the commits that came into a repository while it ran `git commit` there. One that was amended or
+  rebased later is another commit, and isn't linked.
+- A file in a worktree outside your folders counts as "a copy of" the one in the checkout it was made from.
+- A session of OpenCode "worked in a clone of" a repository on GitHub, also when its folder is gone. OpenCode notes a sum
+  of the address of the remote, or the first commit, and GitHub is asked through `gh` which of your repositories that is:
+  once, and again after a day if there are some it can't tell. Of those
+  without a clone here that your account has a part in, issues and pull requests are read too; others are only shown by name.
+- Of one session 300 to 400 files are kept, those it edited first.
+- "Follow it" in the inspector, or `akashi follow`, opens the session and the last three files it touched in windows
+  on the i3 workspace `agents`, and changes them as it goes on. Close one and there is one less. It goes on after a restart.
+- `akashi hooks on` has Claude Code, OpenCode and Antigravity tell Akashi at once when something happens, and the first
+  two also when they wait for a permission. Akashi gets the name of the program, the id of the session and the name of
+  the event, and nothing else. They are in `~/.claude/settings.json`, in the plugin `~/.config/opencode/plugins/akashi.js`
+  and in `~/.gemini/config/hooks.json`. `akashi hooks off` removes them.
+
+### Walkthroughs
+
+An agent can show you several things beside each other and ask what you think of them: `akashi walk` opens a guide
+with what the agent writes, and up to six windows with documents, code or anything on the graph, each at the part it is
+about and with a note above it. You answer in the guide, by a button or in your own words, and the command prints that.
+The skill `akashi-walk` tells agents how. Just ask for a walkthrough.
+
+- With i3 it opens on a workspace of its own, `walkthrough`, and never among windows of yours. It takes you there when it
+  begins. If you go elsewhere, later steps leave you there.
+- You can write at any time. An agent that is at work gets it when it looks again. "End", or closing the guide, tells it to stop.
+- Only what is in your folders, in worktrees of those, or on the graph can be shown. What the agent writes is shown as text:
+  no HTML, no pictures, and links lead nowhere.
+- What you both say is in memory for as long as the walkthrough is open, and never in the log. There is one at a time.
 
 ## GitHub
 
@@ -568,20 +730,87 @@ names, the programs that windows belong to, workspace names and layouts, the mod
 text and readable only by your user. Command lines, environments, window titles, the names of Emacs buffers,
 other file contents and container logs are shown in the inspector or on the map of workspaces but never written.
 
+`graph.db` and `journal-known.db` beside the log have the same in them, and are also readable only by your user.
+
+Earlier versions kept the log in `events.edn`. The first start copies it to `journal`, which can take a few
+minutes, in which you can use what is there already, and needs about three times its size on disk. The old file is never changed. What is recorded after that
+is only in `journal`. Delete `events.edn` once you don't want to go back.
+
 Key presses are never in this log. If you record your activity, they are in files of their
 own: see [Activity](#activity).
 
 The text of issues, pull requests, comments, reviews and alerts, and diffs, are fetched from GitHub
 when you select one, and not written either. Leaked secrets themselves are never asked for.
 
+## Olympiad
+
+Tests say whether the app does the right thing, and the trials of Olympiad whether it does it quickly
+enough. They measure, and fail if what they measured isn't within bounds.
+
+```sh
+npm run olympiad                                # all of them
+npm run olympiad -- github                      # those with that in their name
+npm run olympiad -- --level unit --tag layout   # or by level, tag, suite: see --help
+npm run olympiad -- --last-failed -v            # those that were outside, with all that was measured
+npm run olympiad -- github-trial/nothing --profile   # where its time goes
+npm run olympiad -- --coverage                  # which functions no trial measures; -v names them
+npm run olympiad:app                            # builds the app for the e2e trials, after each change
+```
+
+There are three levels. `unit` is about functions by themselves, `integration` about some of the app
+with made-up repositories and answers of GitHub, and `e2e` about all of it, on a screen that nobody sees,
+which needs `Xvfb`. All of it happens in new folders with made-up data. The app in an `e2e` trial
+finds none of your programs but `git`, though it does list your processes, as it always does. Each
+trial has a process of its own, and one runs at a time.
+
+The trials are in `trials/`, in namespaces that end in `-trial`. A trial looks like code, and is data:
+
+```clojure
+(defaction ask-git "One round of looking at all clones." [] (git/poll!))
+
+(deftrial nothing-new
+  "Where nothing happened for a while nobody is asked."
+  {:level :integration :tags #{:git :idle}}
+  (given [dir   (world/folder)
+          repos (world/clones dir {:repos 12 :commits 1500})]
+    (world/ask-git))
+  (perform
+    (sample :again {:times 15 :warmup 3} (world/ask-git)))
+  (cleanup (world/clean-up dir))
+  (expect (<= (median :again :cpu-ms) 5)
+          (= (sum :again :events) 0)))
+```
+
+What it does is done by actions, which are functions made with `defaction`. Around them go `sample`,
+which measures, `let`, `repeat`, `parallel`, `until`, `record`, `pause` and `gc`. Measured are `:wall-ms`,
+`:cpu-ms`, `:blocked-ms` (the longest that nothing else got a turn), `:gc-ms`, `:heap-mb` and what the code
+counts with `tally!`. A bound can be about a number, or about another measurement, as in `(<= (median
+:at-once :wall-ms) (median :one-by-one :wall-ms))`, which holds on any computer. Prefer those, and counts.
+Times are made comparable first: each trial finds out how fast the computer is just then.
+
+As trials are data, a choice of them can be a file, to change and to run elsewhere:
+
+```sh
+npm run olympiad -- --tag github --export plan.edn
+npm run olympiad -- --plan plan.edn
+```
+
+Such a plan can only name actions that are in the code (`--actions` lists them). `--explain` says what it
+would do. `--save-baseline` keeps what was measured, and `--compare` fails what takes a quarter longer than
+then, or as much as `--tolerance` says. `--junit`, `--json` and `--edn` write the results to a file.
+
+`olympiad/` has Olympiad itself, which knows nothing of Akashi.
+
 ## Checks on pull requests
 
-`.github/workflows/checks.yml` runs three jobs: **Test**, **Build** (a release build; in
+`.github/workflows/checks.yml` runs three jobs that are required: **Test**, **Build** (a release build; in
 both, a compiler warning is an error) and **Security** (known vulnerabilities in npm
 packages, and secrets anywhere in the history). Dependabot proposes updates weekly.
+A fourth, **Olympiad**, measures at the levels `unit` and `integration` and is not a requirement, as
+those computers are shared.
 
 `.github/ruleset.json` makes them a requirement: `main` only changes through a pull
-request that is up to date, passes all three and has no open review threads. To apply it:
+request that is up to date, passes those three and has no open review threads. To apply it:
 
     gh api repos/OWNER/akashi/rulesets --input .github/ruleset.json
 
@@ -613,7 +842,10 @@ GitHub only enforces rulesets on public repositories and on paid plans.
 - Processes are not available on Windows.
 - Missing folders are only checked when Docker runs on this machine, and not for
   temporary folders such as `/tmp`.
-- `datascript` is pinned to 1.5.4: newer versions break posh (see `posh_test.cljs`).
+- DataScript is a copy of Logseq's fork with a few changes, in `vendor/` (see its README), as only that
+  can keep a graph on disk from ClojureScript. Updates have to be taken over by hand.
+- When the graph has to be made anew, the whole log is gone through, for which a log of some
+  800,000 events no longer has enough memory.
 
 ## License
 

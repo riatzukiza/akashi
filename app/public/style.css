@@ -54,6 +54,7 @@ select { font: inherit; color: inherit; padding: 4px 6px; border: 1px solid var(
 .fit { position: absolute; right: 12px; bottom: 12px; }
 div.fit { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; left: 8px; right: 8px; bottom: 8px; font-size: 12px; pointer-events: none; }
 div.fit button { pointer-events: auto; }
+.too-much { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); max-width: 90%; margin: 0; padding: 4px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px; pointer-events: none; }
 
 .sidebar, .inspector {
   display: flex; flex-direction: column; gap: 20px;
@@ -261,7 +262,7 @@ pre {
 
 .timeline { padding: 10px 16px; border-top: 1px solid var(--line); background: var(--panel); }
 .timeline.past { background: #2b2415; }
-.timeline input { width: 100%; margin: 0; }
+.timeline input, .timeline progress { width: 100%; margin: 0; }
 .timeline-text { display: flex; align-items: center; gap: 12px; min-height: 28px; }
 
 .banner {
@@ -731,3 +732,23 @@ button.recording { border-color: var(--danger); }
 .message .chip .icon { flex: none; width: 13px; height: 13px; }
 .message .chip.away { border-style: dashed; color: var(--muted); }
 .discord-graph { min-width: 0; min-height: 0; display: flex; }
+
+/* a walkthrough: what an agent writes, and the things it is about */
+.window > .walk, .window > .walk-view { flex: 1; min-width: 0; }
+.walk { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--panel); }
+.walk > header { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.walk h1 { font-size: 16px; } .walk > p { padding: 12px 16px; }
+.walk .said { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; outline-offset: -2px; }
+.walk .said > * + *, .walk .before > section { margin-top: 16px; }
+.walk .before > section { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.walk .prose { font-size: 14.5px; line-height: 1.55; overflow-wrap: anywhere; }
+.walk .prose > * + * { margin-top: 10px; }
+.walk .answer { margin-top: 10px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--raised); white-space: pre-wrap; overflow-wrap: anywhere; }
+.walk .row { width: 100%; text-align: left; } .walk .row-text { min-width: 0; } .walk .place { display: block; font-size: 12px; color: var(--muted); white-space: normal; }
+.walk > footer { flex: none; display: grid; gap: 8px; padding: 10px 16px; border-top: 1px solid var(--line); }
+.walk .choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.walk .reply { display: flex; align-items: end; gap: 8px; } .walk .reply textarea { flex: 1; min-width: 0; resize: vertical; }
+.documents > .from-agent { flex: none; padding: 8px 16px; border-left: 3px solid var(--accent); background: var(--raised); white-space: pre-wrap; max-height: 30%; overflow: auto; }
+.walk-view .linked { grid-template: minmax(0, 1fr) / minmax(0, 1fr); padding: 0; }
+.walk-view .linked > article { grid-area: 1 / 1; border: 0; border-radius: 0; }
+.walk-view .reader { flex: 1; min-height: 0; }

@@ -1,5 +1,6 @@
 (ns akashi.views-test
-  (:require [akashi.main.index :as index]
+  (:require [akashi.log :as log]
+            [akashi.main.index :as index]
             [akashi.main.views :as views]
             [akashi.projection :as projection]
             [cljs.test :refer [deftest is]]))
@@ -20,14 +21,12 @@
 
 (deftest what-happened-to-one-thing
   (let [event (fn [n data] {:event/seq n :event/type :x :event/data data})
-        log   (mapv event (range) [{:resource/id "a"} {:from "a" :to "a"} {:from "b" :to "a"} {:resource/id "b"}
-                                   {:command {:resource/id "a"}} {:about "b" :resource/id "n"}])
-        seqs  (fn [log n id] (mapv :event/seq (views/history log n id)))]
-    (is (= [2 1 0] (seqs (subvec log 0 3) 3 "a")))
-    (is (= [4 2 1 0] (seqs log 6 "a")) "the log grew")
-    (is (= [2] (seqs log 3 "b")) "as of an earlier moment")
-    (is (= [] (seqs log 6 "z") (seqs [] 0 "a")))
-    (is (= [1] (seqs [(event 0 {:resource/id "b"}) (event 1 {:resource/id "a"})] 2 "a")) "another log")))
+        log   (log/in-memory (map event (rest (range)) [{:resource/id "a"} {:from "a" :to "a"} {:from "b" :to "a"} {:resource/id "b"}
+                                                        {:command {:resource/id "a"}} {:about "b" :resource/id "n"}]))
+        seqs  (fn [n id] (mapv :event/seq (views/history log n id)))]
+    (is (= [5 3 2 1] (seqs 6 "a")))
+    (is (= [3] (seqs 3 "b")) "as of an earlier moment")
+    (is (= [] (seqs 6 "z")))))
 
 (deftest links-of-one-thing
   (let [seen (fn [id edges] {:event/type :resource/observed :event/at 1

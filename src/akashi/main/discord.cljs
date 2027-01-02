@@ -336,10 +336,10 @@
   issues that are known to be pull requests by now."
   [clones]
   (let [refs (messages/refs)
-        gone (for [id refs :when (and (str/starts-with? id "issue:") (= :discord (:source (store/resource id)))
-                                      (not= :discord (:source (store/resource (str/replace id #"^issue:" "pr:")) :discord)))]
+        gone (for [id refs :when (and (str/starts-with? id "issue:") (= :discord (store/source-of id))
+                                      (not= :discord (or (store/source-of (str/replace id #"^issue:" "pr:")) :discord)))]
                id)
-        lost (remove #(or (store/resource %) (str/starts-with? % "discord:")) refs)]
+        lost (remove #(or (store/source-of %) (str/starts-with? % "discord:")) refs)]
     (tell! (describe-links clones lost refs) gone)))
 
 (defn record!
@@ -349,7 +349,7 @@
     (let [channels (messages/channels)
           names    (into {} (map (juxt :id :name)) channels)
           ;; the log was begun anew, or another one is used
-          _        (when (and (seq channels) (empty? (store/resources-from :discord))) (messages/ungraph!))
+          _        (when (and (seq channels) (not (store/any-from? :discord))) (messages/ungraph!))
           found    (messages/to-graph at-once)
           clones   (if (or (seq found) (< mend-ms (- (js/Date.now) @mended))) (github/clones) {})]
       (tell! (concat (map describe-guild (messages/guilds))

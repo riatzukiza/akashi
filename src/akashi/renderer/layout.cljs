@@ -43,6 +43,7 @@
    :channel      [[:out "in"]]
    :message      [[:out "in"]]
    :attachment   [[:out "attached to"]]
+   :session      [[:out "started by"] [:out "works in"]]
    :note         [[:out "about"]]})
 
 (def ^:private peers
@@ -189,8 +190,19 @@
   (let [ids (patch/changed-keys nodes (:nodes scene))
         ks  (patch/changed-keys edges (:edges scene))
         ids (filterv (fn [id] (not (keyword-identical? (:kind (get nodes id)) (:kind (get (:nodes scene) id))))) ids)]
-    (when-not (or (< many (+ (count ids) (count ks)))
-                  (some #(and (contains? nodes %) (contains? (:nodes scene) %)) ids))
+    (cond
+      (or (< many (+ (count ids) (count ks)))
+          (some #(and (contains? nodes %) (contains? (:nodes scene) %)) ids))
+      nil
+
+      ;; a label, a state, or links that say nothing of this: no need to copy anything
+      (and (empty? ids)
+           (not-any? #(not= (:scale (get nodes %)) (:scale (get (:nodes scene) %))) (patch/changed-keys nodes (:nodes scene)))
+           (not-any? #(let [{:keys [rel]} (or (get edges %) (get (:edges scene) %))]
+                        (or (.has homes-by-rel rel) (.has peer-kinds rel))) ks))
+      (assoc (select-keys before [:kinds :best :up :ringed :sizes]) :moved (js/Set.))
+
+      :else
       (let [kinds (js/Map. (:kinds before))
             best  (js/Map. (:best before))
             moved (js/Set. (into-array ids))
@@ -198,6 +210,10 @@
             redo  (js/Set.) ; of those, the ones that lost what told us
             peer? (fn [id] (contains? peers (or (.get kinds id) (.get ^js (:kinds before) id))))
             chain (volatile! (some peer? ids))]
+        ;; another size, so what is around it has to make room
+        (doseq [id (patch/changed-keys nodes (:nodes scene))
+                :when (not= (:scale (get nodes id)) (:scale (get (:nodes scene) id)))]
+          (.add moved id))
         (doseq [id ids]
           (if-let [node (get (:nodes scene) id)]
             (.set kinds id (:kind node))
@@ -235,6 +251,16 @@
             {:kinds kinds :best best :up up :ringed ringed :moved moved
              :sizes (into (:sizes before)
                           (keep #(when-let [kind (.get kinds %)] [kind (kind-size kind)])) ids)}))))))
+
+(defn belongings
+  "{:up {id home}}, a js/Map, with :moved, a js/Set of those for which that is different since
+  `before`, the last result, or nil when it was worked out anew. For use without a layout."
+  [{:keys [nodes edges] :as scene} before]
+  (let [none (constantly 0)]
+    (merge (or (when before (rehome before scene none))
+               (let [kinds (kinds-of nodes), best (homes-by-relation kinds edges)]
+                 (assoc (all-homes best kinds edges) :kinds kinds :best best :sizes {} :moved nil)))
+           {:nodes nodes :edges edges})))
 
 (defn parts
   "What can be looked at on its own: all that holds something, as {:id :held :areas} with
@@ -593,15 +619,16 @@
   {:id id :r r :extent r :discs #js [#js [0 0 r]] :parts parts})
 
 (defn- build-area
-  "The area of `id`, given those of what belongs to it and its earlier version, if any."
-  [id kind-size inner before {:keys [gap growth growth-max step] :as options}]
-  (let [held (transduce (map (comp inc :held)) + 0 inner)
+  "The area of `id`, given those of what belongs to it and its earlier version, if any.
+  `stands-for` is how many it is drawn for."
+  [id kind-size stands-for inner before {:keys [gap growth growth-max step] :as options}]
+  (let [held (transduce (map #(+ (:stands-for % 1) (:held %))) + 0 inner)
         size (when kind-size
                ;; what holds a lot is a landmark, and should look like one
                (+ kind-size (min growth-max (* growth (js/Math.sqrt held)))))
         self (when size (assoc (disc id (+ size gap) nil) :size size))]
     (if (empty? inner)
-      (assoc self :held 0)
+      (cond-> (assoc self :held 0) stands-for (assoc :stands-for stands-for))
       (let [{single true groups false} (group-by (comp zero? :held) inner)
             ;; its own small things stay close around it, bigger areas go outside those
             [core-r core] (pack (cond->> (biggest-first single) self (cons self)))
@@ -619,15 +646,15 @@
 
 (defn- area
   "Reuses the area in `seen` unless it is among the `dirty`, all if nil. Notes each one there."
-  [id ^js children size-of ^js seen ^js dirty options]
+  [id ^js children {:keys [size-of stands-for] :as how} ^js seen ^js dirty options]
   (let [k   (area-key id)
         old (.get seen k)]
     (if (and old dirty (not (.has dirty k)))
       old
       (let [inner (if-let [^js ids (.get children k)]
-                    (.map ids #(area % children size-of seen dirty options))
+                    (.map ids #(area % children how seen dirty options))
                     #js [])
-            new   (build-area id (when-not (vector? id) (size-of id)) (vec inner) old options)]
+            new   (build-area id (when-not (vector? id) (size-of id)) (stands-for id) (vec inner) old options)]
         (.set seen k new)
         new))))
 
@@ -720,14 +747,15 @@
 
 (defn arrange
   "Returns {:parents, :places {id {:x :y :size}}, :span, :homes, :areas}, where :homes has the
-  :parents as a js/Map. `kind-size` gives the radius of a kind. Passing the :areas of the last
+  :parents as a js/Map. `kind-size` gives the radius of a kind, which the :scale of a node multiplies. Passing the :areas of the last
   layout spares working out again what stayed the same, and keeps the rest where it was.
   `options` replace some of the `defaults`; only pass :areas that were worked out with the same ones."
   ([scene kind-size] (arrange scene kind-size nil))
   ([scene kind-size areas] (arrange scene kind-size areas nil))
   ([{:keys [nodes edges] :as scene} kind-size {:keys [layout] :as areas} options]
    (let [options (merge defaults options)
-         size-of #(kind-size (:kind (get nodes %)))
+         how     {:size-of    #(let [{:keys [kind scale]} (get nodes %)] (* (kind-size kind) (or scale 1)))
+                  :stands-for #(let [{:keys [bundle scale]} (get nodes %)] (when scale bundle))}
          change  (when (and (:seen areas) (seq nodes) (seq (:nodes areas))
                             (every? (fn [[kind size]] (= size (kind-size kind))) (:sizes areas)))
                    (rehome areas scene kind-size))
@@ -742,7 +770,7 @@
              children (children-of up nodes)
              ;; areas there were before still say where things were
              seen   (js/Map. (:seen areas))
-             root   (area [:all] children size-of seen nil options)]
+             root   (area [:all] children how seen nil options)]
          (.forEach seen (fn [_ k] (when-not (or (.has kinds k) (.has children k)) (.delete seen k))))
          (finish {:parents (patch/stem (from-js up))
                   :places  (positions root nil nil nil)
@@ -764,7 +792,7 @@
              gone   (filterv #(not (contains? nodes %)) ids)
              _      (.forEach dirty #(when-not (or (.has children %) (contains? nodes %)) (.delete seen %)))
              _      (doseq [id gone] (.delete seen id))
-             root   (area [:all] children size-of seen dirty options)
+             root   (area [:all] children how seen dirty options)
              before (:parents layout)]
          (finish {:parents (patch/from (reduce (fn [m id] (if-let [home (.get up id)] (assoc m id home) (dissoc m id))) before ids)
                                        before ids)

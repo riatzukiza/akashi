@@ -216,7 +216,7 @@
 
 (def ^:private quiet
   "Sources of news that are not something you did, or are told by their own entries."
-  #{:processes :i3 :emacs :docker :deps :race :activity :log})
+  #{:processes :i3 :emacs :docker :deps :race :activity :sessions :log})
 
 (defn graph-news!
   "What changed on the graph, for what was recorded to be linked to."

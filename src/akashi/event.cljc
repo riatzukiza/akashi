@@ -1,7 +1,8 @@
 (ns akashi.event
   "The event vocabulary. The log of these events is the only source of truth;
   everything else (DataScript, the graph, main's `known` map) is a fold over it."
-  (:require [malli.core :as m]
+  (:require [clio.law.schema :as schema]
+            [malli.core :as m]
             [malli.error :as me]))
 
 (def ResourceId [:string {:min 3}])
@@ -22,6 +23,7 @@
    :command :shortcut ; that you use
    :site :page ; on the web
    :server :channel :message :attachment :member ; of Discord
+   :session ; of an agent
    :note])
 
 (def Snapshot
@@ -60,12 +62,17 @@
    :knowledge/untagged      Tagging
    :knowledge/related       Relation
    :knowledge/unrelated     Relation
-   ;; always the first event of a log that has been trimmed: up to and including
-   ;; seq `through`, only what is needed to rebuild the graph is left
-   :log/trimmed             [:map {:closed true} [:through pos-int?] [:dropped pos-int?]]
+   ;; only in a log taken over from before it was a journal, as its first event: up to and
+   ;; including seq `through`, only what is needed to rebuild the graph is left
+   :log/trimmed             [:map {:closed true} [:through [:int {:min 1}]] [:dropped [:int {:min 1}]]]
    ;; the audit trail: what the user asked the system to do, and how it went
    :command/succeeded       [:map {:closed true} [:command :map]]
    :command/failed          [:map {:closed true} [:command :map] [:error :string]]})
+
+(def catalog
+  "The same for the journal, which keeps each version of this beside the events made by it. So
+  it has to be plain data, without functions."
+  (into {} (map (fn [[type data]] [type (schema/event-schema type data)])) data-schemas))
 
 (def Event
   (into [:multi {:dispatch :event/type}]
@@ -73,7 +80,7 @@
           [type [:map {:closed true}
                  [:event/seq nat-int?]
                  [:event/at pos-int?]
-                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :discord :log]]
+                 [:event/source [:enum :user :files :processes :git :docker :deps :github :race :i3 :emacs :activity :documents :discord :sessions :log]]
                  [:event/type [:= type]]
                  [:event/data data]]])))
 
