@@ -25,7 +25,7 @@ As a [DevSecOps engineer](../user-journeys/akashi-personas.md#devsecops-engineer
 
 ## Blockers
 
-Whether the computers you talk to may ever be recorded is the owner's decision. This ticket says no.
+The owner decided on 2027-01-01 that the computers you talk to are only shown, and never recorded.
 
 ## Constraints
 

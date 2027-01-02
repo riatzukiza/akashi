@@ -23,7 +23,7 @@ Clio throws when it has to make a folder durable on anything but Linux (`extern/
 
 ## Blockers
 
-Which of the two is the owner's decision. The second is small. The first takes a change in Clio, and CI on those systems to keep it working.
+The owner decided on 2027-01-01 to say so for now, which is the second. The second is small. The first takes a change in Clio, and CI on those systems to keep it working.
 
 ## Constraints
 

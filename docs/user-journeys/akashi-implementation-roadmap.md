@@ -6,13 +6,15 @@ Nobody has estimated any of this. The tickets are [drafts](akashi-epics-stories-
 
 ## For the owner to decide
 
-| Question | Proposal | What waits for it |
+Decided on 2027-01-01: all of them as proposed. The table stays, as it says what follows from each.
+
+| Question | Decision | What waits for it |
 |---|---|---|
 | Who comes first? | The six in [the personas](akashi-personas.md#who-comes-first) | the order of phases 3 to 6 |
 | Is Akashi for Linux only? | Say so for now | [Akashi starts on macOS and Windows, or says that it won't](../tickets/journal-beyond-linux.md) |
 | Does how you look at things belong in the log? | Small files first, the graph later | [Akashi is on its own graph](../tickets/akashi-on-its-own-graph.md) |
 | Which agents first, and may Akashi read their session files? | Yes, without putting their text in the log | [Agent sessions on the graph](../tickets/agent-sessions.md) |
-| May an agent change or start anything through the API? | No, until it is known who asks | [People and agents may do what you allow](../tickets/who-may-do-what.md) |
+| May an agent change or start anything through the API? | No, until it is known who asks. Only opening windows that [walk you through something](../tickets/agent-walkthroughs.md) is allowed | [People and agents may do what you allow](../tickets/who-may-do-what.md) |
 | May Akashi need a server with PostgreSQL, for Axxium? | Find out first what it can do | [Find out what Axxium can do for Akashi](../tickets/axxium-fit.md) and what follows |
 | May pages that you visit be recorded, and where? Which browser first? | Off by default, in files that can be deleted | [Open tabs, and how you got to them](../tickets/browser-tabs.md) |
 | May Akashi ever write to GitHub? | No, as now | moving issues on the [board](../tickets/ticket-board.md) |

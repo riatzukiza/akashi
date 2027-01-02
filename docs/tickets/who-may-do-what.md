@@ -33,7 +33,7 @@ More stories follow once it is known what there is to build on.
 
 ## Blockers
 
-The vision note names Axxium. By its README that is a server with a PostgreSQL database. Whether Akashi may need one is the owner's decision.
+The vision note names Axxium. By its README that is a server with a PostgreSQL database. The owner decided on 2027-01-01 to find out first what it can do.
 
 ## Related tickets
 

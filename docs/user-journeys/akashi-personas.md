@@ -18,7 +18,7 @@ The ids (P-01 and so on) don't change when the order does. Link to the heading.
 
 ## Who comes first
 
-A proposal, for the owner to decide. Six of the forty primary personas, in this order:
+Decided by the owner on 2027-01-01. Six of the forty primary personas, in this order:
 
 1. **[Orchestrator](#orchestrator).** To understand what your agents do without reading long session logs is
    the heart of the vision, and no other tool on the machine has files, processes, branches and pull requests in one place.

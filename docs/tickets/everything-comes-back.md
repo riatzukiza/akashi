@@ -31,4 +31,4 @@ It is done when these stories are:
 ## Blockers
 
 The vision note wants "everything" of the state in the graph. The code leaves it out of the log on purpose: it is "how you look at things, not
-something that happened". Which of these goes is the owner's decision. Only [Akashi is on its own graph](akashi-on-its-own-graph.md) waits for that.
+something that happened". The owner decided on 2027-01-01: small files first, the graph later. Only [Akashi is on its own graph](akashi-on-its-own-graph.md) waits for that.
