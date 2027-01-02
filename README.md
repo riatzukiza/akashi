@@ -541,6 +541,9 @@ in, the files they edited, read or ran a command on, the commits they made, thei
 - A session "made" the commits that came into a repository while it ran `git commit` there. One that was amended or
   rebased later is another commit, and isn't linked.
 - A file in a worktree outside your folders counts as "a copy of" the one in the checkout it was made from.
+- A session of OpenCode "worked in a clone of" a repository on GitHub, also when its folder is gone. OpenCode notes a sum
+  of the address of the remote, or the first commit, and GitHub is asked through `gh` which of your repositories that is:
+  once, and again after a day if there are some it can't tell. Those without a clone here are only shown by name.
 - Of one session 300 to 400 files are kept, those it edited first.
 - "Follow it" in the inspector, or `akashi follow`, opens the session and the last three files it touched in windows
   on the i3 workspace `agents`, and changes them as it goes on. Close one and there is one less.

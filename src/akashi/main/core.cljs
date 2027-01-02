@@ -28,6 +28,7 @@
             [akashi.main.messages :as messages]
             [akashi.main.old-log :as old-log]
             [akashi.main.partial :as partial]
+            [akashi.main.origins :as origins]
             [akashi.main.processes :as processes]
             [akashi.main.race :as race]
             [akashi.main.remote :as remote]
@@ -212,6 +213,7 @@
   (conversations/open! (path/join (.getPath app "userData") "github"))
   (try (messages/open! (path/join (.getPath app "userData") "discord" "messages.db"))
        (catch :default e (rf/dispatch [:toast/error (str "What was read from Discord can't be opened: " (ex-message e))])))
+  (origins/open! (.getPath app "userData"))
   (sessions/open! (.getPath app "userData"))
   (api/listen-to-hooks! (fn [session event] (sessions/hooked! session event) (poke! :sessions)))
   (sync-roots!)
@@ -235,7 +237,9 @@
                                    #(github/poll!
                                      (fn [state detail]
                                        (set-status! :github (cond-> {:state state}
-                                                              detail (assoc :detail detail))))))
+                                                              detail (assoc :detail detail))))
+                                     (origins/used)))
+           :origins   (util/poller 30000 #(origins/poll! (sessions/projects)))
            :discord   (util/poller 1000
                                    #(when (messages/open?)
                                       (discord/poll!

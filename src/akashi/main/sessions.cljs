@@ -8,6 +8,8 @@
             ["path" :as path]
             [akashi.main.files :as files]
             [akashi.main.git :as git]
+            [akashi.main.github :as github]
+            [akashi.main.origins :as origins]
             [akashi.main.processes :as processes]
             [akashi.main.store :as store]
             [akashi.main.util :as util]
@@ -194,16 +196,17 @@
   (let [^js s (stat (str file "-wal")) ^js s (or s (stat file)) mark (when s (.-mtimeMs s))]
     (when (and s (not= mark (:opencode-mark @state)))
       (let [now  (js/Date.now)
-            rows (vec (with-db file #(% "select id, parent_id, directory, title, model, time_created, time_updated, time_busy, time_idle from session_v2")))
+            rows (vec (with-db file #(% "select id, project_id, parent_id, directory, title, model, time_created, time_updated, time_busy, time_idle from session_v2")))
             talked (into #{} (map (fn [^js r] (.-id r))) (with-db file #(% "select distinct session_id id from session_message")))
             news (doall
                   (for [^js r rows
                         :let [id (opencode-id (.-id r)) before (get-in @state [:sessions id]) updated (.-time_updated r)
-                              model (.-model r)]
-                        :when (not= [updated (.-time_idle r)] (:mark before))]
+                              model (.-model r)
+                              project (when (not= "global" (.-project_id r)) (.-project_id r))] ; that is for no repository
+                        :when (or (not= [updated (.-time_idle r)] (:mark before)) (not= project (:project before)))]
                     (do (swap! state (fn [st]
                                        (-> (update-in st [:sessions id] merge
-                                                      (cond-> {:program "opencode" :cwd (.-directory r) :started (.-time_created r) :active updated
+                                                      (cond-> {:program "opencode" :cwd (.-directory r) :project project :started (.-time_created r) :active updated
                                                                :mark [updated (.-time_idle r)]
                                                                :busy? (and (some? (.-time_busy r)) (> (.-time_busy r) (or (.-time_idle r) 0)))}
                                                         (.-title r) (assoc :title (.-title r))
@@ -292,7 +295,7 @@
         (and busy? (or (contains? opencode-live id)
                        (< (- (js/Date.now) (or active 0)) busy-for))) "working"))
 
-(defn- describe [id {:keys [program title cwd branch model parent prs files started active made]} state pid]
+(defn- describe [id {:keys [program title cwd project branch model parent prs files started active made]} state pid]
   (let [in (some-> cwd place)]
     (store/snapshot id :session (or (not-empty title) (str (sessions/programs program) (when cwd (str " in " (path/basename cwd)))))
                     {:session/program (sessions/programs program)
@@ -303,6 +306,7 @@
                      :session/started started
                      :session/active  (at-times active)}
                     (concat (when in [["works in" (first in)]])
+                            (when-let [slug (origins/of project cwd)] [["worked in a clone of" (github/repo-id slug)]])
                             (when parent [["started by" parent]])
                             (when-let [p (some-> pid processes/id-of)] [["runs as" p]])
                             (for [c (commits-of id made)] ["made" c])
@@ -317,7 +321,7 @@
     (into {} (for [[id s] sessions
                    :let [pid (second (live id))]]
                ;; :n stands for the files, which would take long to compare
-               [id [(-> (dissoc s :now :files :mark :file :open :made) (assoc :commits (commits-of id (:made s))) (update :active at-times)) (state-of id s live opencode-live) pid (some-> pid processes/id-of) roots]]))))
+               [id [(-> (dissoc s :now :files :mark :file :open :made) (assoc :commits (commits-of id (:made s))) (update :active at-times)) (state-of id s live opencode-live) pid (some-> pid processes/id-of) roots (origins/of (:project s) (:cwd s))]]))))
 
 (defn- record!
   "Describes only those of which something changed, a few at a time: there are thousands the first time."
@@ -401,6 +405,9 @@
     (reset! copies {})
     (reset! own-commits {})
     (reset! state (merge {:file file :saved-at 0} (attempt #(from-kept (fs/readFileSync file "utf8")))))))
+
+(defn projects "{id folders} of the projects that OpenCode tells apart." []
+  (reduce (fn [m {:keys [project cwd]}] (cond-> m (and project cwd) (update project (fnil conj #{}) cwd))) {} (vals (:sessions @state))))
 
 (defn hooked!
   "What a hook of Claude Code tells: which session, and what happened in it."

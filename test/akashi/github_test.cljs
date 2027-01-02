@@ -413,6 +413,16 @@
                          (.then (fn [_] (is (= :github (store/source-of "pr:o/n#1")) "nobody else keeps it")))
                          (.finally #(set! github/describe-talks before))))))
           (.then (fn [_]
+                   (reset! asked [])
+                   (let [others {"o/n" {:nameWithOwner "O/N"} "o/gone" {:nameWithOwner "O/Gone" :url "https://github.com/O/Gone" :isPrivate true}}
+                         before (store/resource "github:o/n")]
+                     (.then (github/poll! (fn [& _]) others)
+                            (fn []
+                              (is (= ["O/Gone" true] ((juxt :resource/label (comp :github/private? :attrs)) (store/resource "github:o/gone"))) "one without a clone is shown")
+                              (is (= before (store/resource "github:o/n")) "one with a clone stays as it is")
+                              (is (nil? (github/poll! (fn [& _]) others)) "and it isn't asked again for the same")
+                              (.then (github/poll! (fn [& _])) #(is (nil? (store/resource "github:o/gone")))))))))
+          (.then (fn [_]
                    (is (not-any? #(= "stacked on" (first %)) (:edges (store/resource "pr:o/n#2"))))))
           (.catch #(is (nil? %)))
           (.finally (fn []

@@ -53,6 +53,7 @@ Begin with files that an agent writes anyway. Asking agents to report themselves
 - [x] Find out what the first agent writes, and write that down here.
 - [x] Kinds `:session`, and an adapter.
 - [x] Links to processes, folders, files and pull requests.
+- [x] Links to the repository on GitHub, for sessions whose folder is gone.
 - [x] Links to the commits a session made.
 - [x] Tell a command that changed a file from one that read it.
 - [x] A filter "Only agents", and an example rule.

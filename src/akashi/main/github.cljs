@@ -717,6 +717,12 @@
   [repos]
   (max 120000 (* 30000 (count repos))))
 
+(defn- not-cloned [[slug {:keys [nameWithOwner url isPrivate isArchived]}]]
+  (store/snapshot (repo-id slug) :github-repo nameWithOwner
+                  {:github/repo slug :github/url url :github/private? isPrivate :github/archived? (when isArchived true)
+                   :github/not-shown ["Issues, pull requests and all else: there is no clone of it in your folders"]}
+                  []))
+
 ;; Survives a hot reload, which would otherwise ask for everything again.
 (defonce ^:private asked (atom {:repos nil :at 0}))
 
@@ -736,41 +742,45 @@
                       :parts   (into {} (for [[k part] parts] [k (dissoc part :news)]))})))))
 
 (defn poll!
-  "Cheap to call often: asks GitHub when it is time to, or when remotes changed."
-  [on-status]
-  (let [repos (clones)
-        now   (js/Date.now)]
-    (when (or (not= repos (:repos @asked)) (> (- now (:at @asked)) (wait-ms repos)))
-      (reset! asked {:repos repos :at now})
-      (let [slugs   (vec (keys repos))
-            version (store/version :github)
-            {:keys [parts] :as before} @told
-            ;; if anyone else told of what was GitHub's, all is compared
-            before  (if (and (= version (:version before)) (= slugs (:slugs before))) parts {})]
-        ;; one repository at a time, which is what GitHub asks of its clients
-        (-> (reduce (fn [waiting [slug dirs]]
-                      (.then waiting
-                             (fn [acc]
-                               (-> (scan slug dirs before)
-                                   (.then (fn [{:keys [parts left troubles]}]
-                                            (-> acc
-                                                (update :troubles into (map #(str slug ": " %)) troubles)
-                                                (update :parts into (sort-by key parts))
-                                                (update :left + left))))
-                                   (.catch (fn [e]
+  "Cheap to call often: asks GitHub when it is time to, or when remotes changed. `others` is {slug repository}
+  of some without a clone, which are only shown."
+  ([on-status] (poll! on-status {}))
+  ([on-status others]
+   (let [repos  (clones)
+         others (into (sorted-map) (remove (comp repos key)) others)
+         now    (js/Date.now)]
+     (when (or (not= repos (:repos @asked)) (not= others (:others @asked)) (> (- now (:at @asked)) (wait-ms repos)))
+       (reset! asked {:repos repos :others others :at now})
+       (let [slugs   (vec (keys repos))
+             version (store/version :github)
+             {:keys [parts] :as before} @told
+             ;; if anyone else told of what was GitHub's, all is compared
+             before  (if (and (= version (:version before)) (= slugs (:slugs before))) parts {})]
+         ;; one repository at a time, which is what GitHub asks of its clients
+         (-> (reduce (fn [waiting [slug dirs]]
+                       (.then waiting
+                              (fn [acc]
+                                (-> (scan slug dirs before)
+                                    (.then (fn [{:keys [parts left troubles]}]
                                              (-> acc
-                                                 (update :parts into (or (seq (filter (fn [[[s]]] (= s slug)) before))
-                                                                         {[slug :talks] (part (last-known slug) nil)}))
-                                                 (update :errors conj (str slug ": " (ex-message e))))))))))
-                    (js/Promise.resolve {:parts [] :errors [] :troubles [] :left 0})
-                    repos)
-            (.then (fn [{:keys [parts errors troubles left]}]
-                     ;; a long history comes in parts, each shown before the next is asked for
-                     (when (and (pos? left) (empty? errors)) (swap! asked assoc :at 0))
-                     (record! parts slugs version)
-                     (if-let [all (seq (concat errors troubles))]
-                       (on-status :unavailable (str/join "\n" all))
-                       (on-status :ok nil)))))))))
+                                                 (update :troubles into (map #(str slug ": " %)) troubles)
+                                                 (update :parts into (sort-by key parts))
+                                                 (update :left + left))))
+                                    (.catch (fn [e]
+                                              (-> acc
+                                                  (update :parts into (or (seq (filter (fn [[[s]]] (= s slug)) before))
+                                                                          {[slug :talks] (part (last-known slug) nil)}))
+                                                  (update :errors conj (str slug ": " (ex-message e))))))))))
+                     (js/Promise.resolve {:parts [] :errors [] :troubles [] :left 0})
+                     repos)
+             (.then (fn [{:keys [parts errors troubles left]}]
+                      ;; a long history comes in parts, each shown before the next is asked for
+                      (when (and (pos? left) (empty? errors)) (swap! asked assoc :at 0))
+                      ;; first, as one that was renamed may have a clone under its other name
+                      (record! (concat {[:others :rest] (part (map not-cloned others) nil)} parts) slugs version)
+                      (if-let [all (seq (concat errors troubles))]
+                        (on-status :unavailable (str/join "\n" all))
+                        (on-status :ok nil))))))))))
 
 ;; --- one resource ------------------------------------------------------------
 

@@ -101,9 +101,9 @@
         (.run (.prepare db "insert into conversation_summaries values ('g', 'Third', ?, '2027-01-01 10:00:00+00:00', 'CASCADE_RUN_STATUS_IDLE', 1, '')") (str "[\"file://" repo "\"]"))
         (.close db))
       (let [db (DatabaseSync. (p "opencode.db")) now (js/Date.now)]
-        (.exec db "create table session_v2 (id text, parent_id text, directory text, title text, model text, time_created integer, time_updated integer, time_busy integer, time_idle integer);
+        (.exec db "create table session_v2 (id text, project_id text, parent_id text, directory text, title text, model text, time_created integer, time_updated integer, time_busy integer, time_idle integer);
                    create table session_message (session_id text, type text, seq integer, time_created integer, time_updated integer, data text)")
-        (.run (.prepare db "insert into session_v2 values ('o', null, ?, 'Second', '{\"id\":\"m\"}', ?, ?, ?, null)") repo now now now)
+        (.run (.prepare db "insert into session_v2 values ('o', 'global', null, ?, 'Second', '{\"id\":\"m\"}', ?, ?, ?, null)") repo now now now)
         (.run (.prepare db "insert into session_message values ('o', 'assistant', 1, ?, ?, ?)") now now
               (js/JSON.stringify (clj->js {:content [{:type "text" :text "SECRET"}
                                                      {:type "tool" :name "patch" :state {:input {:patchText "*** Update File: a.clj\n+SECRET"}}}]})))
